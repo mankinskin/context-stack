@@ -4,7 +4,7 @@ The source contains 30 user turns. The line ranges below stop before the next tu
 
 | Turn | Lines | User excerpt | User question | Answer content | Coverage |
 |---|---:|---|---|---|---|
-| T1 | 1–41 | “i have implemented an experimental algorithm” | Explain the fragment DAG as an interpretable LM and why it was not tried. | Suffix structures, sparsity, attribution, hybrid generation. | THY-01, THY-06, CLM-01–06, GOAL-01/03/12, DEC-01/15 |
+| T1 | 1–41 | “i have implemented an experimental algorithm” | Explain the fragment DAG as an interpretable LM and why it was not tried. | Suffix structures, sparsity, attribution, hybrid generation. | THY-01, THY-06, CLM-01–06, GOAL-01/03/12/17, DEC-01/15 |
 | T2 | 42–91 | “as an ngram model, infinigram does” | Compare explicit positional containment with Infini-gram; recursive context semantics. | Flat suffix array vs explicit links; fixed-point distributional proposal. | THY-01/06, CLM-03/44–46, GOAL-10/12, DEC-10 |
 | T3 | 92–127 | “why has this exact approach not yet” | Ask why it remains unexplored. | Hardware/history and NP-hardness narrative; some claims speculative. | THY-03, CLM-11–14/67, GOAL-03, DEC-19 |
 | T4 | 128–166 | “why is finding optimal hierarchical covers” | Ask why optimal overlapping covers are NP-hard. | Set Cover/SCS/smallest grammar analogies. | THY-03, CLM-04/12–14, GOAL-03, DEC-02 |
@@ -31,8 +31,8 @@ The source contains 30 user turns. The line ranges below stop before the next tu
 | T25 | 1436–1506 | “where would these slot bindings be” | Top-down binding storage. | Edge filters for unary; parent table for coupled bindings. | THY-08, CLM-52/54, GOAL-08/09, DEC-13/14 |
 | T26 | 1507–1591 | “the major benefit of the hasse” | Avoid duplicate binding rules. | Shared relation nodes and port wiring. | THY-08, CLM-52–54, GOAL-09, DEC-14 |
 | T27 | 1592–1649 | “what would a hasse node with” | Hybrid AND+OR nodes. | Idiom/specialization overrides and pruning. | THY-08/10, CLM-55/56, GOAL-06/08/09, DEC-15 |
-| T28 | 1650–1705 | “if we want to implement an online” | Exact test oracle and test cases. | Brute force boxes + FCA + canonical comparison. | THY-09, CLM-57/61, GOAL-05/17, DEC-04/10 |
-| T29 | 1706–1975 | “I am writing the online engine and offline oracle” | Rust reference oracle. | Grid, face closure, FCA and canonical structs. | THY-05/07/09, CLM-25/58–62/64, GOAL-05/17, DEC-04/05/10 |
+| T28 | 1650–1705 | “if we want to implement an online” | Exact test oracle and test cases. | Brute force boxes + FCA + canonical comparison. | THY-09, CLM-57/61, GOAL-05, DEC-04/10 |
+| T29 | 1706–1975 | “I am writing the online engine and offline oracle” | Rust reference oracle. | Grid, face closure, FCA and canonical structs. | THY-05/07/09, CLM-25/58–62/64, GOAL-05, DEC-04/05/10 |
 | T30 | 1976–2062 | “Please explain what exactly the port mappings” | Explain edge port mappings. | Parent-slot to child-port wiring examples. | THY-08, CLM-52/54/61, GOAL-09, DEC-13/14 |
 
 ## Threads and joins

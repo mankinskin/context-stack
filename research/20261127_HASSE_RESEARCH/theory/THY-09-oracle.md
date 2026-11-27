@@ -35,8 +35,8 @@ The v3 oracle explicitly warns that structural validation cannot prove every max
 
 ## Verdict
 
-Brute force is a suitable correctness reference after its semantics are formalized. The supplied sketch needs corrections before authority; CLM-57–62. GOAL-05/17 add small exhaustive cases and exact graph signatures.
+Brute force is a suitable correctness reference after its semantics are formalized. The supplied sketch needs corrections before authority; CLM-57–62. GOAL-05 adds small exhaustive cases and exact graph signatures.
 
 ## Used by
 
-GOAL-04, GOAL-05, GOAL-07, GOAL-09, GOAL-17.
+GOAL-04, GOAL-05, GOAL-07, GOAL-09.

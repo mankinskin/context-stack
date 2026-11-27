@@ -56,8 +56,9 @@ enum EmptyPolicy { Symbol }
 - **GOAL-04/AT-3 — DEC-05/A:** grids `G1=[[EMPTY,a],[a,a]]` and `G2=[[a,EMPTY],[a,a]]`; `EMPTY` matches only `EMPTY`, so full 2×2 fragment key equality is false. Lane: new oracle layer.
 - **GOAL-04/AT-4 — DEC-04/A:** two 2×4 grids `d a a b / d a a b` and `d a a c / d a a c`, testing the 2×2 `a` box at origin `(0,1)`. Assert candidate fails all-signed-face closure, and a boundary occurrence in two grids uses distinct `Boundary(grid_id,side)` values, not in-grid EMPTY. Lane: exhaustive small inputs.
 - **GOAL-04/AT-5 — DEC-07/A:** `abcabca` embedded as a 1×7 grid; per-prefix online final graph after symbol 7 has `abca@0,abca@3`, and no `abc`; compare with GOAL-05/AT-1. Lane: new oracle layer.
+- **GOAL-04/AT-6 — DEC-04/B + DEC-07/C:** corner join on the THY-04 tile corpus `G3=abcabc/defdef/ghighi`, `G4=ab/de`, `G5=bc/ef`, `G6=de/gh`, `G7=ef/hi`. A probe from the corner postfix `(1,1)` of `ab/de@G3(0,0)` finds `ef/hi@G3(1,1)` across the already-covered cell `(1,1)`; the pair covers exactly 7 cells of the 3×3 box, missing `(2,0)` and `(0,2)`. The exact cover of `abc/def/ghi` is `{ab/de@(0,0), bc/ef@(1,0), de/gh@(0,1), ef/hi@(1,1)}` (9 cells, `(1,1)` shared by all four), and the root cover of G3 is `{abc/def/ghi@(0,0), abc/def/ghi@(3,0)}`. Lane: exhaustive small inputs.
 
 ## 5. Dependencies
 
-- **Dependencies:** GOAL-01, GOAL-05, GOAL-17.
+- **Dependencies:** GOAL-01, GOAL-05.
 - **Open questions:** DEC-04, DEC-05, DEC-06, DEC-07, DEC-08.

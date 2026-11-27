@@ -18,19 +18,19 @@ The repository is not a blank slate: the positioned 1D literal graph, oracle, se
 | GOAL-02 | Model periodic runs compactly | CLM-08–10/68 | Partial: `a^n` currently keeps linear nodes | 1 | [periodic runs](goals/02-periodic-runs/README.md) |
 | GOAL-03 | Compare against CDAWG/suffix structures | CLM-05, CLM-11–16 | New benchmark study | 1 | [benchmarking](goals/03-benchmarking/README.md) |
 | GOAL-04 | Induce 2D then 3D literal fragments | CLM-17–20/64 | New | 2 | [dD induction](goals/04-dd-induction/README.md) |
-| GOAL-05 | Build a trustworthy small-input oracle | CLM-25/57–62/64 | Partial: 1D oracle exists; dD/FCA oracle new | 2 | [oracle](goals/05-oracle/README.md) |
+| GOAL-05 | Build a trustworthy small-input oracle, correcting and porting the supplied Rust oracle sketch | CLM-25/57–62/64 | Partial: 1D oracle exists; dD/FCA oracle new | 2 | [oracle](goals/05-oracle/README.md) |
 | GOAL-06 | Unify literal, abstract, template and relation node forms | CLM-42–49/55 | New; literal embeds as zero-slot base case | 3 | [unified node](goals/06-unified-node/README.md) |
 | GOAL-07 | Induce exact and optionally soft classes | CLM-39–40/44–46/51 | New | 4 | [classes](goals/07-classes/README.md) |
 | GOAL-08 | Add typed gapped templates and long-range bindings | CLM-39–40/50 | New | 4 | [templates](goals/08-templates/README.md) |
 | GOAL-09 | Represent shared multi-slot relations and port wiring | CLM-41–43/52–54 | New | 5 | [relations](goals/09-relations/README.md) |
 | GOAL-10 | Experiment with inside/outside distributional semantics | CLM-39–40/44–46/51 | New | 5 | [distributional semantics](goals/10-distributional/README.md) |
-| GOAL-11 | Investigate tier-2/3 schemas, symmetries and semantic atoms | CLM-41–42/47–49 | New research | 6 | [higher tiers](goals/11-higher-tiers/README.md) |
+| GOAL-11 | Investigate tier-2/3 schemas and transformation/symmetry orbits | CLM-41–42/47–49 | New research | 6 | [higher tiers](goals/11-higher-tiers/README.md) |
 | GOAL-12 | Test provenance-aware text generation and hybrid decoding | CLM-37–40/67 | New | 6 | [text generation](goals/12-text-generation/README.md) |
 | GOAL-13 | Compile dD structure for voxel compression/rendering | CLM-28–32 | New | 3 | [voxel rendering](goals/13-voxel-rendering/README.md) |
 | GOAL-14 | Explore procedural generation/WFC-like use | CLM-63 | New | 4 | [procedural generation](goals/14-procedural-generation/README.md) |
 | GOAL-15 | Evaluate a chess-specific representation | CLM-36 | New; separate domain encoding | 3 | [chess](goals/15-chess/README.md) |
 | GOAL-16 | Parallelize candidate discovery; measure GPU value | CLM-21/24/33–35/65–66 | New research, not a promised speedup | 3 | [parallel induction](goals/16-parallel-induction/README.md) |
-| GOAL-17 | Reproduce and correct the supplied Rust oracle sketch | CLM-25/57–62/64 | New dD oracle test lane | 2 | [oracle implementation](goals/17-oracle-implementation/README.md) |
+| GOAL-17 | Add semantic atoms (VQ codes, clustered embedding IDs) as a reversible layer over literal spans (DEC-01/D) | — | New sidecar; literal atoms stay Unicode scalars | 1 | [semantic atoms](goals/17-semantic-atoms/README.md) |
 
 ## Argument map by goal cluster
 
@@ -52,6 +52,8 @@ The user threads converge on inside/outside, AND/OR, boundary/interface, slots, 
 
 (analysis) FCA gives exact closure only relative to a declared incidence table; distributional similarity is a separate weighted model. Shared k-ary relation nodes can deduplicate bindings, but pairwise projections may lose correlations (GOAL-07/09, CLM-44–46/51–54).
 
+The early suggestion to build the DAG over semantic atoms such as VQ-VAE codes or clustered embedding IDs [T1, L29–29](../20261127_HASSE_CONVERSATION.md#L29) is a choice of atom alphabet (DEC-01), not a higher tier. (analysis) Codes are lossy, so GOAL-17 keeps them as a separate layer that maps back to literal spans and never replaces literal identity.
+
 ### Applications and execution
 
 Text generation, voxel rendering, procedural generation, chess and GPU induction branch from the literal/dD base [T1, L1–1](../20261127_HASSE_CONVERSATION.md#L1), [T10, L465–465](../20261127_HASSE_CONVERSATION.md#L465), [T12, L555–555](../20261127_HASSE_CONVERSATION.md#L555), [T13, L610–610](../20261127_HASSE_CONVERSATION.md#L610). (analysis) They are separate experiments; success in one does not validate the others.
@@ -62,9 +64,10 @@ Text generation, voxel rendering, procedural generation, chess and GPU induction
 
 - GOAL-01 yields a reproducible 1D query model: enumerate occurrences and contexts, reconstruct positioned maximal covers, validate retention, and compare online reads with oracle snapshots.
 - GOAL-02 yields compact run nodes or a proven reason not to compress them; GOAL-03 yields memory/time/query curves against suffix structures on identical corpora.
-- GOAL-04/05 yield exact 2D/3D boxes, occurrence coordinates, Pareto covers and per-prefix online-vs-offline comparisons, with explicit EMPTY and boundary behavior.
+- GOAL-04/05 yield exact 2D/3D boxes, occurrence coordinates, Pareto covers and per-prefix online-vs-offline comparisons, with explicit EMPTY and boundary behavior; GOAL-05 also replaces the conversation's Rust oracle sketch with a corrected, bounds-checked reference.
 - GOAL-06–09 yield classes and templates that answer typed substitution and coupled-binding queries without duplicating tuples; edge provenance and port wiring make valid assignments inspectable.
 - GOAL-10/11 yield auditable distributions and optional higher-order schema/symmetry hypotheses, kept distinct from exact literal facts.
+- GOAL-17 yields a semantic-code graph whose every occurrence expands to an exact literal source span, with an unchanged literal graph.
 - GOAL-12 offers corpus-grounded continuations with source paths and measurable coherence; it does not promise zero hallucination.
 - GOAL-13/14 output a tested runtime voxel format or procedural samples from constraints; GOAL-15 proposes legal chess moves scored by empirical patterns and a conventional legal-move/search layer.
 - GOAL-16 reports candidate throughput, transfer and graph-merge costs against CPU baselines; no GPU benefit is assumed.

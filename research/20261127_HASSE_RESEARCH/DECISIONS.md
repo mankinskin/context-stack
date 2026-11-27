@@ -4,13 +4,14 @@ Options within each DEC answer the same question. Select paths only after the st
 
 ## DEC-01 — What is an input symbol?
 
-**Question:** What unit does literal content and offset arithmetic use? Conversation: [T1, L1–20](../20261127_HASSE_CONVERSATION.md#L1), [T29, L1890–1910](../20261127_HASSE_CONVERSATION.md#L1890). Goals: GOAL-01/04/12. Claims: CLM-03, CLM-60.
+**Question:** What unit does literal content and offset arithmetic use? Conversation: [T1, L1–20](../20261127_HASSE_CONVERSATION.md#L1), [T1, L29–29](../20261127_HASSE_CONVERSATION.md#L29), [T29, L1890–1910](../20261127_HASSE_CONVERSATION.md#L1890). Goals: GOAL-01/04/12/17. Claims: CLM-03, CLM-60.
 
 - **DEC-01/A (Unicode scalar values):** Use `char`-like scalar atoms; offsets count scalars. Pros: matches ngrams v3's stated char offsets; simple text handling. Cons: grapheme clusters and token semantics are not captured.
 - **DEC-01/B (bytes):** Use bytes and byte offsets. Pros: exact UTF-8 storage and efficient slicing. Cons: fragments can split codepoints and differ from v3 fixture semantics.
 - **DEC-01/C (domain symbols/tokens):** Caller supplies discrete symbols, including words, moves or voxels. Pros: supports all domains. Cons: tokenization becomes a required external contract and corpus comparisons need normalization.
+- **DEC-01/D (semantic atom layer over literal spans):** Keep the literal unit from /A, /B or /C and add caller-provided semantic atoms (VQ-VAE codes, clustered embedding IDs, tags) as a separate alphabet whose occurrences map reversibly to literal source spans (GOAL-17). Pros: fuzzy generalization without losing exact literal identity. Cons: a second graph and a versioned codebook to maintain; codes are lossy, so semantic matches never replace literal ones.
 
-**Deciding experiment:** run 1D fixtures with ASCII, `é`, a combining sequence and emoji under scalar/byte/token modes; require exact round-trip and documented offset outputs. **Dependencies:** none; decide before GOAL-01/04 and any oracle.
+**Deciding experiment:** run 1D fixtures with ASCII, `é`, a combining sequence and emoji under scalar/byte/token modes; require exact round-trip and documented offset outputs. For /D, map every semantic occurrence back to its literal span and assert an empty literal graph diff (GOAL-17/AT-1–AT-2). **Dependencies:** none; decide before GOAL-01/04 and any oracle.
 
 ## DEC-02 — What selects a literal node?
 
@@ -33,7 +34,7 @@ Options within each DEC answer the same question. Select paths only after the st
 
 ## DEC-04 — What is dD closure?
 
-**Question:** Which face condition determines retained boxes? Conversation: [T7, L265–288](../20261127_HASSE_CONVERSATION.md#L265), [T8, L365–377](../20261127_HASSE_CONVERSATION.md#L365). Goals: GOAL-04/05/17. Claims: CLM-17/18/25/64.
+**Question:** Which face condition determines retained boxes? Conversation: [T7, L265–288](../20261127_HASSE_CONVERSATION.md#L265), [T8, L365–377](../20261127_HASSE_CONVERSATION.md#L365). Goals: GOAL-04/05. Claims: CLM-17/18/25/64.
 
 - **DEC-04/A (all signed-face diversity):** Every one of `2d` immediate outer face contexts must vary across occurrences. Pros: direct lift of the proposed rule. Cons: potentially too strict; boundary labels and corner interaction need definition.
 - **DEC-04/B (maximal box extensions):** Retain iff no common nonempty one-cell extension exists along any signed axis, comparing exact occurrence sets. Pros: operationally tests extendability. Cons: may differ from face-signature diversity and needs outside-boundary handling.

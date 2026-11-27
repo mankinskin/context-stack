@@ -41,6 +41,14 @@ The final oracle has atoms, input root and `abca`, but no `abc`; this matches th
 
 The bottom-right cell of H at `(4,1)` is `d`; its orthant postfix touches both positive faces. The 2×2 corner join at `(4,1)` reads `d y / g z` from raw G0: `d` overlaps H, while `y`, `g`, and `z` are newly probed. A larger candidate may be accepted only after every uncovered cell is checked against raw input.
 
+The conversation defines a dD postfix as any sub-box touching at least one positive face, probed largest-first beyond the match [T8, L336–342](../../20261127_HASSE_CONVERSATION.md#L336), and requires corner-join probes to cross already-covered cells while checking the raw grid [T8, L365–369](../../20261127_HASSE_CONVERSATION.md#L365). (analysis) Orthant postfix and corner join on a repeated 3×3 tile `T=abc/def/ghi`: corpus `G3=abcabc/defdef/ghighi` (6×3, T at `(0,0)` and `(3,0)`) plus `G4=ab/de`, `G5=bc/ef`, `G6=de/gh`, `G7=ef/hi`, so each 2×2 sub-box of T also occurs outside T. Coordinates below are inside T.
+
+- `A=ab/de` is the 2×2 match at `(0,0)`. Its right orthant postfix is the 1×2 strip `b/e` at `(1,0)`; its lower cell `e` at `(1,1)` is the corner postfix touching both positive faces. Probe these beyond A while checking raw G3, not only retained nodes.
+- `B=ef/hi` is the 2×2 match at `(1,1)`. It agrees with A on the shared corner cell `(1,1)=e`. A and B have the 3×3 bounding box `(0,0)…(2,2)` but cover 4+4−1=7 cells, meeting only at `(1,1)`; cells `(2,0)=c` and `(0,2)=g` need further child occurrences (or atoms).
+- For the full 3×3 parent T, the four 2×2 boxes `ab/de@(0,0)`, `bc/ef@(1,0)`, `de/gh@(0,1)`, `ef/hi@(1,1)` cover all 9 cells: corners once, edge-centre cells `(1,0)`, `(0,1)`, `(2,1)`, `(1,2)` twice and `(1,1)` four times (4+8+4=16 cell incidences). None contains another. Under DEC-04/B, T and these four boxes are retained, sub-boxes of width or height 3 are not (each has a common one-cell extension in G3), and every other retained sub-box of T fits inside one of the four, so T's maximal cover is exactly these four positioned occurrences.
+
+Reconstruction counts each shared cell once and stores every positioned occurrence. Exact equality on overlaps is mandatory: B is rejected if its top-left cell differs from A's bottom-right cell. Covered cells do not stop probing: the probe from `(1,1)` crosses a cell already covered by A.
+
 For the face/EMPTY case, let `G1=aaEMPTY/aab` and `G2=aab/aaEMPTY` (each width 3, height 2). The repeated 2×2 fragment `aa/aa` begins at `(0,0)` in both. Its positive-x face slices are `[EMPTY,b]` and `[b,EMPTY]`; the negative-x and both y faces touch the grid boundary. With per-input boundary identities, all four signed contexts differ and the candidate passes the proposed face rule; a single `None` boundary value collapses those pairs. The full boundary calculation is in THY-05 and the code defect in CLM-25.
 ## Relation to the implementation
 

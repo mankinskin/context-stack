@@ -38,4 +38,4 @@ The signed-face rule is plausible but unproven; EMPTY-as-symbol is an implementa
 
 ## Used by
 
-GOAL-04, GOAL-05, GOAL-13, GOAL-15, GOAL-17.
+GOAL-04, GOAL-05, GOAL-13, GOAL-15.

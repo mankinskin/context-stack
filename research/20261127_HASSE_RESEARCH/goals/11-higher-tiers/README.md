@@ -1,18 +1,18 @@
-# GOAL-11 — Higher tiers, transformations and semantic atoms
+# GOAL-11 — Higher tiers, schemas and transformation orbits
 
 ## 1. Motivation
 
-The author asks for tiers above classes, relational schemas and one hierarchy across dimension and multiplicity [T16, L774–789](../../../20261127_HASSE_CONVERSATION.md#L774), including semantic atoms and symmetry examples. Claims CLM-41/42/47/48; see THY-07/08. The tier examples and transformation proposals are separate from class evidence [T16, L795–807](../../../20261127_HASSE_CONVERSATION.md#L795).
+The author asks for tiers above classes, relational schemas and one hierarchy across dimension and multiplicity [T16, L774–789](../../../20261127_HASSE_CONVERSATION.md#L774), including symmetry examples. Claims CLM-41/42/47/48; see THY-07/08. The tier examples and transformation proposals are separate from class evidence [T16, L795–807](../../../20261127_HASSE_CONVERSATION.md#L795).
 
 ## 2. Current state in the repo
 
 - **Exists:** discrete literal atoms and positioned composites [trace model](../../../../context-trace/src/positioned/model/vertex.rs#L20-L47).
-- **Partial:** no semantic atom vocabulary, meta-schema, transformation orbit or tier-3 mechanism.
+- **Partial:** no meta-schema, transformation orbit or tier-3 mechanism.
 - **New:** an exploratory schema registry; tier 3 remains out of production scope until a finite induction rule exists.
 
 ## 3. Concrete changes
 
-**Common:** represent levels as `Literal → Class → Relation/Template → MetaSchema`, with typed instance/specialization references. Semantic atoms (token clusters, VQ codes, tags) are caller-provided symbols and are not assumed to be learned by the literal graph.
+**Common:** represent levels as `Literal → Class → Relation/Template → MetaSchema`, with typed instance/specialization references.
 
 **DEC-09/A (research prototype):** add `Schema { id, parameters, rules, evidence }`; transformations carry explicit coordinate maps, e.g. rotation/reflection. No mixed order until DEC-08 proof.
 

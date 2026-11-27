@@ -7,9 +7,9 @@ flowchart TD
   R[Current repo: positioned 1D graph/search/insert/read/v3 oracle DONE] --> G1[GOAL-01 baseline contract]
   G1 --> G2[GOAL-02 periodic run study]
   G1 --> G3[GOAL-03 CDAWG/suffix benchmark]
-  G1 --> G5[GOAL-05 exhaustive oracle]
+  G1 --> G5[GOAL-05 exhaustive oracle incl. corrected Rust sketch]
+  G1 --> G17[GOAL-17 semantic atom layer]
   G5 --> G4[GOAL-04 dD literal induction]
-  G5 --> G17[GOAL-17 correct Rust oracle sketch]
   G1 --> G6[GOAL-06 typed unified extension]
   G5 --> G6
   G6 --> G7[GOAL-07 classes]
@@ -17,6 +17,7 @@ flowchart TD
   G7 --> G9[GOAL-09 relations]
   G8 --> G9
   G7 --> G10[GOAL-10 distributional semantics]
+  G10 -. optional cluster IDs .-> G17
   G9 --> G11[GOAL-11 higher tiers]
   G8 --> G12[GOAL-12 text generation]
   G4 --> G13[GOAL-13 voxel runtime]
@@ -30,16 +31,16 @@ flowchart TD
 ## Phases and gates
 
 - **Phase 0 — Baseline and contract.** GOAL-01 records repo-exact formulas and current examples. Entry: current v3 oracle and reader tests pass in the selected workspace. Exit: GOAL-01/AT-1 through AT-4, including `abcabca`, `ababa`, and `a^n` worked states. No changes to the existing public layers.
-- **Phase 1 — Oracle correctness.** Implement GOAL-05 and GOAL-17 before any dD online work. Entry: Phase 0. Exit: GOAL-05/AT-1–AT-4 and GOAL-17/AT-1–AT-4; all fixtures canonicalize consistently and Unicode/boundary tests pass.
+- **Phase 1 — Oracle correctness.** Implement GOAL-05, including the corrected Rust oracle sketch, before any dD online work. Entry: Phase 0. Exit: GOAL-05/AT-1–AT-4 and GOAL-05/AT-6–AT-9; all fixtures canonicalize consistently and Unicode/boundary tests pass.
 - **Phase 2 — 1D research branches.** GOAL-02 periodic compression and GOAL-03 baselines can run in parallel after Phase 0. Exit: GOAL-02/AT-1–AT-2; GOAL-03/AT-1–AT-2. DEC-03/B (run family) can be dropped if DEC-03/A (explicit lengths) fits the memory target; GOAL-02 becomes unnecessary then.
 - **Phase 3 — dD literal model.** Implement GOAL-04 against GOAL-05 oracle. Entry: Phase 1 and DEC-04/05/06 selected. Exit: GOAL-04/AT-1–AT-4 for Pareto frontier, orthant probe, EMPTY, boundaries. DEC-07/A vs /B vs /C changes candidate search order but not oracle results; use batched offline path /C first, then online corner sweep /A if equivalent.
 - **Phase 4 — Unified typed node and abstraction.** GOAL-06 is independent after Phase 1; GOAL-07/08 may proceed in parallel once type/edge contracts freeze. Exit: GOAL-06/AT-1–AT-4, GOAL-07/AT-1–AT-4, GOAL-08/AT-1–AT-4. DEC-08/A would require a proof and may block this phase; DEC-08/C is default after the literal extension exists; DEC-08/B is an alternative typed graph in one extension store. DEC-11/B makes online class induction unnecessary for initial implementation.
-- **Phase 5 — Relations and semantics.** GOAL-09 depends on GOAL-07 and GOAL-08. GOAL-10 can run in parallel as a scored sidecar after GOAL-01. GOAL-11 follows GOAL-09. Exit: GOAL-09/AT-1–AT-4 and the corresponding GOAL-10/11 tests. If DEC-10/A creates unacceptable concept counts, optional fuzzy links remain an independent annotation rather than replacing FCA.
+- **Phase 5 — Relations and semantics.** GOAL-09 depends on GOAL-07 and GOAL-08. GOAL-10 can run in parallel as a scored sidecar after GOAL-01. GOAL-11 follows GOAL-09. GOAL-17 can run as a sidecar after GOAL-01 once DEC-01/D is chosen; GOAL-10 cluster IDs are an optional input. Exit: GOAL-09/AT-1–AT-4 and the corresponding GOAL-10/11/17 tests. If DEC-10/A creates unacceptable concept counts, optional fuzzy links remain an independent annotation rather than replacing FCA.
 - **Phase 6 — Applications.** GOAL-12 depends on typed slots/relations; GOAL-13/14/15 depend on dD core but are separate droppable branches. GOAL-16 can prototype candidate hashes after GOAL-05, but GPU code only follows GOAL-04 profiling. Exit gates are the application AT IDs, not model-level correctness claims.
 
 ## Decision-dependent ordering
 
-- **DEC-01/A (Unicode scalar values), DEC-01/B (bytes), DEC-01/C (domain symbols/tokens):** choose in Phase 0; changing the unit after fixture construction invalidates offsets, hashes and oracle keys.
+- **DEC-01/A (Unicode scalar values), DEC-01/B (bytes), DEC-01/C (domain symbols/tokens), DEC-01/D (semantic atom layer over literal spans):** choose /A, /B or /C in Phase 0; changing the unit after fixture construction invalidates offsets, hashes and oracle keys. /D adds GOAL-17 later without changing the literal unit.
 - **DEC-02/A (explicit maximal-repeat selection), DEC-02/B (repo G6/settle contract), DEC-02/C (two separate predicates):** /A needs an occurrence-context oracle; /B reuses the online read lane; /C compares both and is the initial recommendation.
 - **DEC-03/A (explicit lengths), DEC-03/B (run family):** /A keeps GOAL-02 as a scaling experiment; /B requires virtual-node expansion before serializing or answering exact occurrence queries.
 - **DEC-04/A (all signed-face diversity), DEC-04/B (maximal box extensions), DEC-04/C (repo 1D criterion only):** /A and /B must pass oracle comparison before GOAL-04 online induction; /C permits geometry/cover enumeration but leaves dD selection undecided.
@@ -61,6 +62,6 @@ flowchart TD
 
 ## Parallel and droppable work
 
-- In Phase 2, GOAL-02 and GOAL-03 are independent; GOAL-10 can prototype signatures once GOAL-01 contract is stable.
+- In Phase 2, GOAL-02 and GOAL-03 are independent; GOAL-10 can prototype signatures once GOAL-01 contract is stable. GOAL-17 is independent of all other goals except GOAL-01.
 - In Phase 4, GOAL-07 and GOAL-08 can be designed in parallel but share GOAL-06's type/edge contract. GOAL-13, GOAL-14 and GOAL-15 are separate application branches after GOAL-04.
-- If DEC-03/A (explicit lengths) is sufficient, GOAL-02 compression code is droppable. If DEC-16/C (hybrid retrieval/constraint layer) is chosen, standalone generation goals may be dropped in favor of hybrid use. If DEC-17/A (SVO/SVDAG), DEC-17/B (instances/BVH), or DEC-17/C (brick atlas) shows no benefit, voxel compiler experiments can stop without changing the research graph. If DEC-18/C (board motifs plus legal engine) is selected, chess is an evaluator experiment, not full board induction.
+- If DEC-03/A (explicit lengths) is sufficient, GOAL-02 compression code is droppable. If DEC-16/C (hybrid retrieval/constraint layer) is chosen, standalone generation goals may be dropped in favor of hybrid use. If DEC-17/A (SVO/SVDAG), DEC-17/B (instances/BVH), or DEC-17/C (brick atlas) shows no benefit, voxel compiler experiments can stop without changing the research graph. If DEC-18/C (board motifs plus legal engine) is selected, chess is an evaluator experiment, not full board induction. If DEC-01/D (semantic atom layer over literal spans) is not chosen, GOAL-17 is droppable without affecting the literal graph.
