@@ -47,10 +47,12 @@ use crate::{
     ErrorKind,
     ErrorResponse,
     Event,
+    EventSink,
     Outcome,
     Request,
     Response,
     Topic,
+    progress::unique_request_id,
     store::{
         GraphStore,
         ServerInfo,
@@ -229,7 +231,8 @@ impl RemoteBackend {
     }
 
     /// Read one text through the streamed `POST /v1/graphs/{g}/read`
-    /// route (no JSON encoding of the text; for large inputs).
+    /// route (no JSON encoding of the text; for large inputs). `id` tags
+    /// the request (its progress events and the response).
     pub fn read_text(
         &self,
         graph: &str,
@@ -237,6 +240,7 @@ impl RemoteBackend {
         text: &str,
         split: Split,
         create: bool,
+        id: Option<u64>,
     ) -> Response {
         let split = match split {
             Split::None => "none",
@@ -255,7 +259,10 @@ impl RemoteBackend {
         if let Some(label) = label {
             request = request.query("label", label);
         }
-        self.reply(None, request.send_string(text))
+        if let Some(id) = id {
+            request = request.query("id", &id.to_string());
+        }
+        self.reply(id, request.send_string(text))
     }
 
     /// `GET /v1/health` with the default timeouts.
@@ -327,6 +334,26 @@ impl RemoteBackend {
             thread: Some(thread),
         })
     }
+
+    /// Watch the `read_progress` events of `graph` tagged with request
+    /// `id` (untagged events and those of other requests are dropped).
+    pub fn watch_request(
+        &self,
+        graph: &str,
+        id: u64,
+        mut on_event: impl FnMut(Event) + Send + 'static,
+    ) -> Result<EventWatcher, ErrorResponse> {
+        self.watch(graph, &[Topic::ReadProgress], move |event| {
+            if let Event::ReadProgress {
+                request: Some(request),
+                ..
+            } = &event
+                && *request == id
+            {
+                on_event(event);
+            }
+        })
+    }
 }
 
 impl Backend for RemoteBackend {
@@ -352,6 +379,39 @@ impl Backend for RemoteBackend {
             .set("Content-Type", "application/json")
             .send_string(&body);
         self.reply(id, result)
+    }
+
+    /// Runs the request under a fresh wire id (a caller's id may be shared
+    /// by concurrent calls) and forwards the progress events of exactly
+    /// that id; the response carries the caller's id. Events still in
+    /// flight when the response arrives may be dropped.
+    fn execute_observed(
+        &self,
+        request: Request,
+        on_event: EventSink,
+    ) -> Response {
+        let Some(graph) = request.command.graph().map(str::to_string) else {
+            return self.execute(request);
+        };
+        let Request { id, command } = request;
+        let wire = unique_request_id();
+        let watcher = self
+            .watch_request(&graph, wire, move |event| on_event(&event))
+            .map_err(|err| {
+                tracing::warn!(
+                    "no read progress from {}: {}",
+                    self.url,
+                    err.message
+                )
+            })
+            .ok();
+        let mut response = self.execute(Request {
+            id: Some(wire),
+            command,
+        });
+        drop(watcher);
+        response.id = id;
+        response
     }
 }
 

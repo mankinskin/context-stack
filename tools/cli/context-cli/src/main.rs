@@ -123,11 +123,7 @@ struct Prepared {
 /// A request id unlikely to collide with other clients' (matches progress
 /// events of a remote read to this process).
 fn request_id() -> u64 {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or_default();
-    (u64::from(std::process::id()) << 32) | u64::from(nanos)
+    context_api::unique_request_id()
 }
 
 /// Run a command remotely, showing read progress from the server's events

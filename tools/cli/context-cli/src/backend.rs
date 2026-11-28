@@ -186,7 +186,7 @@ fn execute_remote_with(
     for group in groups {
         let response = match group.as_slice() {
             [Input::Text { text, label }] if text.len() > threshold =>
-                remote.read_text(graph, label.as_deref(), text, *split, *create),
+                remote.read_text(graph, label.as_deref(), text, *split, *create, None),
             _ => remote.execute(Request {
                 id,
                 command: Command::Read {
@@ -336,6 +336,94 @@ mod tests {
             5,
         );
         assert!(!response.is_ok());
+
+        stop.send(()).unwrap();
+        runtime.block_on(task).unwrap().unwrap();
+    }
+
+    /// Concurrent observed requests with the same caller id each see only
+    /// their own progress (fresh wire ids); the caller's id is restored.
+    #[test]
+    fn observed_remote_requests_get_fresh_ids() {
+        use std::sync::{
+            Arc,
+            Mutex,
+        };
+
+        use context_api::Event;
+
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let mut config = context_http::ServerConfig::new(dir.path());
+        config.addr = "127.0.0.1:0".parse().unwrap();
+        let server = runtime
+            .block_on(context_http::Server::bind(config))
+            .unwrap();
+        let remote = RemoteBackend::new(server.url(), None);
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let task = runtime.spawn(server.run(async {
+            let _ = stopped.await;
+        }));
+
+        let observe = |id: Option<u64>, graph: &str, label: &str, create: bool| {
+            let events = Arc::new(Mutex::new(Vec::<Event>::new()));
+            let sink = events.clone();
+            let text: String = (0..2500u32)
+                .map(|n| char::from(b'a' + (n * 7 % 13) as u8))
+                .collect();
+            let response = remote.execute_observed(
+                Request {
+                    id,
+                    command: Command::Read {
+                        graph: graph.into(),
+                        inputs: vec![Input::Text {
+                            text,
+                            label: Some(label.into()),
+                        }],
+                        split: Split::None,
+                        create,
+                        save: SavePolicy::Auto,
+                        steps: false,
+                        dry_run: false,
+                    },
+                },
+                Arc::new(move |event: &Event| {
+                    sink.lock().unwrap().push(event.clone())
+                }),
+            );
+            let events = events.lock().unwrap().clone();
+            (response, events)
+        };
+
+        let request_of = |event: &Event| match event {
+            Event::ReadProgress { request, label, .. } =>
+                (request.unwrap(), label.clone().unwrap()),
+            other => panic!("{other:?}"),
+        };
+        let ((first, first_events), (second, second_events)) =
+            std::thread::scope(|scope| {
+                let a = scope.spawn(|| observe(Some(7), "g", "first", true));
+                let b = scope.spawn(|| observe(Some(7), "h", "second", true));
+                (a.join().unwrap(), b.join().unwrap())
+            });
+        assert!(first.is_ok() && second.is_ok());
+        assert_eq!((first.id, second.id), (Some(7), Some(7)));
+        assert!(!first_events.is_empty() && !second_events.is_empty());
+        let first_ids: Vec<_> = first_events.iter().map(request_of).collect();
+        let second_ids: Vec<_> = second_events.iter().map(request_of).collect();
+        assert!(first_ids.iter().all(|(id, label)| *id == first_ids[0].0 && label == "first"));
+        assert!(second_ids.iter().all(|(id, label)| *id == second_ids[0].0 && label == "second"));
+        assert!(first_ids[0].0 != 7 && first_ids[0].0 != second_ids[0].0);
+
+        let (response, _) = observe(None, "g", "third", false);
+        assert!(response.is_ok());
+        assert_eq!(response.id, None);
+        for id in [None, Some(9)] {
+            let (response, events) = observe(id, "missing", "x", false);
+            assert!(!response.is_ok());
+            assert_eq!(response.id, id);
+            assert!(events.is_empty());
+        }
 
         stop.send(()).unwrap();
         runtime.block_on(task).unwrap().unwrap();

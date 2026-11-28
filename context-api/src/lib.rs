@@ -23,6 +23,7 @@ pub mod command;
 pub mod error;
 pub mod event;
 mod ops;
+pub mod progress;
 pub mod session;
 pub mod store;
 pub mod types;
@@ -52,7 +53,18 @@ pub use self::{
     event::{
         Event,
         EventSink,
+        ReadPhase,
         Topic,
+    },
+    progress::{
+        Eta,
+        PlannedInput,
+        ProgressPhase,
+        ProgressSnapshot,
+        ProgressTracker,
+        ReadPlan,
+        plan_read,
+        unique_request_id,
     },
     session::{
         Backend,

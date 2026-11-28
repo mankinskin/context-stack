@@ -17,6 +17,16 @@ ts_export! {
         Saved,
     }
 
+    /// Phase of a running read reported by [`Event::ReadProgress`].
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ReadPhase {
+        /// Characters are being read.
+        Reading,
+        /// All characters are read; the graph is being saved.
+        Saving,
+    }
+
     /// An event about a graph.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
     #[serde(tag = "event", rename_all = "snake_case")]
@@ -34,6 +44,26 @@ ts_export! {
             chars: usize,
             /// Chars of this input.
             total: usize,
+            /// Phase of the read; absent (old servers) means reading.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[cfg_attr(feature = "ts-gen", ts(optional))]
+            phase: Option<ReadPhase>,
+            /// Label of `input`.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[cfg_attr(feature = "ts-gen", ts(optional))]
+            label: Option<String>,
+            /// Items of the request (after splitting).
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[cfg_attr(feature = "ts-gen", ts(optional))]
+            inputs: Option<usize>,
+            /// Chars of the whole request read so far.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[cfg_attr(feature = "ts-gen", ts(optional))]
+            request_chars: Option<usize>,
+            /// Chars of all items of the request.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[cfg_attr(feature = "ts-gen", ts(optional))]
+            request_total: Option<usize>,
         },
         /// A mutating command changed the graph.
         GraphChanged {

@@ -198,6 +198,25 @@ impl Session {
         &self,
         request: Request,
     ) -> Response {
+        self.execute_with(request, None)
+    }
+
+    /// [`Self::execute`], additionally sending the `ReadProgress` events of
+    /// this request (and only those) to `on_event`. The session's global
+    /// sink still receives every event.
+    pub fn execute_observed(
+        &self,
+        request: Request,
+        on_event: EventSink,
+    ) -> Response {
+        self.execute_with(request, Some(on_event))
+    }
+
+    fn execute_with(
+        &self,
+        request: Request,
+        observed: Option<EventSink>,
+    ) -> Response {
         let Request { id, command } = request;
         let graph = command.graph().map(str::to_string);
         let checked = match &graph {
@@ -214,7 +233,7 @@ impl Session {
             thread::Builder::new()
                 .name("context-command".into())
                 .stack_size(COMMAND_STACK_SIZE)
-                .spawn_scoped(scope, || self.run(id, command))
+                .spawn_scoped(scope, || self.run(id, command, observed.as_ref()))
                 .map(|handle| handle.join())
         });
         let result = match joined {
@@ -497,6 +516,7 @@ impl Session {
         &self,
         id: Option<u64>,
         command: Command,
+        observed: Option<&EventSink>,
     ) -> Result<CommandResult, ApiError> {
         match command {
             Command::New { graph, overwrite } => {
@@ -559,7 +579,7 @@ impl Session {
             } => {
                 let items =
                     ops::read::resolve_inputs(inputs, split, self.config.allow_fs.as_deref())?;
-                self.read(id, &graph, items, create, save, steps, dry_run)
+                self.read(id, &graph, items, create, save, steps, dry_run, observed)
                     .map(CommandResult::Read)
             },
             Command::Create {
@@ -573,7 +593,17 @@ impl Session {
                 let slot = self.create_slot_with(&graph, overwrite, false)?;
                 // Not kept open: the read must reuse this slot and its lock.
                 let created = (!self.config.keep_open).then_some(slot);
-                self.read_into(id, &graph, created, items, false, SavePolicy::Now, false, false)
+                self.read_into(
+                    id,
+                    &graph,
+                    created,
+                    items,
+                    false,
+                    SavePolicy::Now,
+                    false,
+                    false,
+                    observed,
+                )
                     .map(CommandResult::Read)
             },
             Command::Search {
@@ -661,12 +691,14 @@ impl Session {
         save: SavePolicy,
         steps: bool,
         dry_run: bool,
+        observed: Option<&EventSink>,
     ) -> Result<ReadReport, ApiError> {
-        self.read_into(id, graph, None, items, create, save, steps, dry_run)
+        self.read_into(id, graph, None, items, create, save, steps, dry_run, observed)
     }
 
     /// [`Self::read`] into `slot` if given (a slot this command created),
-    /// else into the session's slot of `graph`.
+    /// else into the session's slot of `graph`. Progress events go to the
+    /// session's sink and to `observed`.
     #[allow(clippy::too_many_arguments)]
     fn read_into(
         &self,
@@ -678,7 +710,16 @@ impl Session {
         save: SavePolicy,
         steps: bool,
         dry_run: bool,
+        observed: Option<&EventSink>,
     ) -> Result<ReadReport, ApiError> {
+        let progress = |event: Event| {
+            if let Some(sink) = observed {
+                sink(&event);
+            }
+            self.emit(event);
+        };
+        let emit: Option<&dyn Fn(Event)> = (self.events.is_some() || observed.is_some())
+            .then_some(&progress as &dyn Fn(Event));
         let mode = if dry_run {
             OpenMode::Shared
         } else {
@@ -695,7 +736,7 @@ impl Session {
                 // Dry run on a missing graph: read into an empty graph.
                 let mut meta = GraphMeta::new(&name);
                 let graph = PositionedGraphRef::default();
-                let outcome = ops::read::read_items(&graph, &mut meta, items, steps, &name, id, None);
+                let outcome = ops::read::read_items(&graph, &mut meta, items, steps, &name, id, emit);
                 return Ok(ReadReport {
                     graph: name,
                     inputs: outcome.inputs,
@@ -714,7 +755,7 @@ impl Session {
             let graph = ops::read::copy(&slot.graph);
             let mut meta = GraphMeta::clone(&slot.meta());
             let before = graph.read().vertex_count();
-            let outcome = ops::read::read_items(&graph, &mut meta, items, steps, &name, id, None);
+            let outcome = ops::read::read_items(&graph, &mut meta, items, steps, &name, id, emit);
             return Ok(ReadReport {
                 graph: name,
                 inputs: outcome.inputs,
@@ -728,8 +769,7 @@ impl Session {
 
         let mut open = lock(&slot.open);
         let before = slot.graph.read().vertex_count();
-        let emit = |event: Event| self.emit(event);
-        let emit: Option<&dyn Fn(Event)> = self.events.as_ref().map(|_| &emit as &dyn Fn(Event));
+        let saving = emit.map(|_| ops::read::saving_event(&name, id, &items));
         let mut meta = open.meta.clone();
         let outcome = ops::read::read_items(&slot.graph, &mut meta, items, steps, &name, id, emit);
         open.meta = meta;
@@ -748,6 +788,9 @@ impl Session {
             });
         }
         let saved = if open.is_dirty() && self.should_save(save) {
+            if let Some(saving) = saving {
+                progress(saving);
+            }
             let report = open.save()?;
             slot.publish(&open);
             self.emit(Event::Saved {
@@ -855,6 +898,17 @@ pub trait Backend: Send + Sync {
         &self,
         request: Request,
     ) -> Response;
+
+    /// [`Self::execute`], sending the `ReadProgress` events of this request
+    /// (and only those) to `on_event`. The default sends none.
+    fn execute_observed(
+        &self,
+        request: Request,
+        on_event: EventSink,
+    ) -> Response {
+        let _ = on_event;
+        self.execute(request)
+    }
 }
 
 impl Backend for Session {
@@ -863,6 +917,14 @@ impl Backend for Session {
         request: Request,
     ) -> Response {
         Session::execute(self, request)
+    }
+
+    fn execute_observed(
+        &self,
+        request: Request,
+        on_event: EventSink,
+    ) -> Response {
+        Session::execute_observed(self, request, on_event)
     }
 }
 
@@ -1015,6 +1077,117 @@ mod tests {
         assert!(events.iter().any(|e| matches!(e, Event::GraphChanged { new_inputs, .. } if new_inputs == &[0])));
         assert!(events.iter().any(|e| matches!(e, Event::ReadProgress { chars: 6, total: 6, .. })));
         assert!(events.iter().any(|e| matches!(e, Event::Saved { .. })));
+    }
+
+    type Recorded = Arc<StdMutex<Vec<Event>>>;
+
+    fn recorder() -> (Recorded, EventSink) {
+        let events: Recorded = Arc::default();
+        let sink = events.clone();
+        (events, Arc::new(move |event: &Event| sink.lock().unwrap().push(event.clone())))
+    }
+
+    fn is_saving(event: &Event) -> bool {
+        matches!(event, Event::ReadProgress { phase: Some(crate::event::ReadPhase::Saving), .. })
+    }
+
+    #[test]
+    fn observed_sinks_see_only_their_request() {
+        let (_dir, mut session) = session(true);
+        let (global, sink) = recorder();
+        session.set_event_sink(sink);
+        let (observed, sink) = recorder();
+        let long = "abcdefghij".repeat(200);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut command = read("b", vec![text(&long)]);
+                if let Command::Read { create, .. } = &mut command {
+                    *create = true;
+                }
+                session.execute(Request::with_id(2, command)).into_result().unwrap();
+            });
+            let mut command = read("a", vec![text(&long), text("xyz")]);
+            if let Command::Read { create, .. } = &mut command {
+                *create = true;
+            }
+            session.execute_observed(Request::with_id(1, command), sink).into_result().unwrap();
+        });
+        let observed = observed.lock().unwrap();
+        assert!(observed.len() >= 4, "{observed:?}");
+        for event in observed.iter() {
+            assert!(
+                matches!(event, Event::ReadProgress { graph, request: Some(1), .. } if graph == "a"),
+                "{event:?}"
+            );
+        }
+        let global = global.lock().unwrap();
+        assert!(global.iter().any(|e| matches!(e, Event::ReadProgress { request: Some(2), .. })));
+        assert!(observed.iter().all(|e| global.contains(e)));
+    }
+
+    #[test]
+    fn dry_runs_report_progress() {
+        let (_dir, session) = session(false);
+        run(&session, Command::Create { graph: "g".into(), inputs: vec![text("abab")], split: Split::None, overwrite: false }).unwrap();
+        for (graph, create) in [("g", false), ("missing", true)] {
+            let (events, sink) = recorder();
+            let command = Command::Read {
+                graph: graph.into(),
+                inputs: vec![text("abcabc")],
+                split: Split::None,
+                create,
+                save: SavePolicy::Auto,
+                steps: false,
+                dry_run: true,
+            };
+            session.execute_observed(Request::new(command), sink).into_result().unwrap();
+            let events = events.lock().unwrap();
+            assert!(events.iter().any(|e| matches!(e, Event::ReadProgress { chars: 0, total: 6, .. })), "{graph}: {events:?}");
+            assert!(events.iter().any(|e| matches!(e, Event::ReadProgress { chars: 6, total: 6, request_chars: Some(6), .. })), "{graph}: {events:?}");
+            assert!(!events.iter().any(is_saving), "{graph}: {events:?}");
+        }
+        assert!(run(&session, Command::Info { graph: "missing".into() }).is_err());
+    }
+
+    #[test]
+    fn saving_is_announced_before_saved() {
+        for (mode, saves) in [(SaveMode::OnWrite, true), (SaveMode::Manual, false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut config = SessionConfig::new(dir.path());
+            config.keep_open = true;
+            config.save = mode;
+            let mut session = Session::new(config);
+            let (global, sink) = recorder();
+            session.set_event_sink(sink);
+            run(&session, Command::New { graph: "g".into(), overwrite: false }).unwrap();
+            let (observed, sink) = recorder();
+            session.execute_observed(Request::with_id(5, read("g", vec![text("abcab"), text("cd")])), sink).into_result().unwrap();
+            let observed = observed.lock().unwrap();
+            let global = global.lock().unwrap();
+            let saving = global.iter().position(is_saving);
+            let saved = global.iter().position(|e| matches!(e, Event::Saved { .. }));
+            if saves {
+                assert!(saving.unwrap() < saved.unwrap(), "{global:?}");
+                assert_eq!(
+                    observed.last(),
+                    Some(&Event::ReadProgress {
+                        graph: "g".into(),
+                        request: Some(5),
+                        input: 1,
+                        chars: 2,
+                        total: 2,
+                        phase: Some(crate::event::ReadPhase::Saving),
+                        label: Some("<text>".into()),
+                        inputs: Some(2),
+                        request_chars: Some(7),
+                        request_total: Some(7),
+                    })
+                );
+            } else {
+                assert_eq!((saving, saved), (None, None), "{global:?}");
+                assert!(!observed.iter().any(is_saving));
+            }
+        }
     }
 
     #[test]
