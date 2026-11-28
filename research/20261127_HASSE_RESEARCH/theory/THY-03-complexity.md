@@ -6,7 +6,7 @@
 
 ## Argument
 
-The optimization-versus-construction distinction is raised in [T4, L130–156](../../20261127_HASSE_CONVERSATION.md#L130) and [T5, L169–190](../../20261127_HASSE_CONVERSATION.md#L169).
+The optimization-versus-construction distinction is raised in [T4, L130–156](../CONVERSATION.md#L130) and [T5, L169–190](../CONVERSATION.md#L169).
 
 1. (analysis) Hasse reduction of an explicitly known finite partial order is polynomial (test each candidate intermediate or use a DAG reduction algorithm). This says nothing about candidate discovery or output size.
 2. (analysis) Smallest grammar and shortest common superstring are distinct optimization problems with known hardness; the conversation supplies no reduction from either to this graph's fixed selection rule. Set cover over intervals on a line is not unrestricted Set Cover (CLM-12–14).

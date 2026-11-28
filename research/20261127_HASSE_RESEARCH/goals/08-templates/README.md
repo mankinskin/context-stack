@@ -2,7 +2,7 @@
 
 ## 1. Motivation
 
-The author wants abstract nodes to constrain wildcard gaps, support long-range coherence and carry repeated variables [T15, L712–732](../../../20261127_HASSE_CONVERSATION.md#L712), [T22, L1187–1207](../../../20261127_HASSE_CONVERSATION.md#L1187). Claims CLM-39–40/50; see THY-06/08/10.
+The author wants abstract nodes to constrain wildcard gaps, support long-range coherence and carry repeated variables [T15, L712–732](../../CONVERSATION.md#L712), [T22, L1187–1207](../../CONVERSATION.md#L1187). Claims CLM-39–40/50; see THY-06/08/10.
 
 ## 2. Current state in the repo
 

@@ -2,15 +2,15 @@
 
 ## Definition
 
-(analysis) A unified extension node has an interface/boundary signature, zero or more typed slots, spatial AND edges with offsets/port maps, OR specialization edges, and optionally k-ary relation records [T18, L974–1004](../../20261127_HASSE_CONVERSATION.md#L974), [T22, L1191–1207](../../20261127_HASSE_CONVERSATION.md#L1191), [T30, L1978–1998](../../20261127_HASSE_CONVERSATION.md#L1978). (analysis) Keep relations typed: spatial containment and specialization need not form one order. (analysis) Existing literal nodes are the zero-slot, exact-payload base case; they keep the existing positioned composition unchanged.
+(analysis) A unified extension node has an interface/boundary signature, zero or more typed slots, spatial AND edges with offsets/port maps, OR specialization edges, and optionally k-ary relation records [T18, L974–1004](../CONVERSATION.md#L974), [T22, L1191–1207](../CONVERSATION.md#L1191), [T30, L1978–1998](../CONVERSATION.md#L1978). (analysis) Keep relations typed: spatial containment and specialization need not form one order. (analysis) Existing literal nodes are the zero-slot, exact-payload base case; they keep the existing positioned composition unchanged.
 
 ## Argument
 
-The representation threads meet in the request for shared slots, typed realizations, and explicit port maps [T18, L974–1004](../../20261127_HASSE_CONVERSATION.md#L974), [T22, L1191–1205](../../20261127_HASSE_CONVERSATION.md#L1191).
+The representation threads meet in the request for shared slots, typed realizations, and explicit port maps [T18, L974–1004](../CONVERSATION.md#L974), [T22, L1191–1205](../CONVERSATION.md#L1191).
 
-1. The conversation's structural threads meet in the request for a common node with inside/outside, AND composition, OR variants, slots, ports and boundary [T17, L834–861](../../20261127_HASSE_CONVERSATION.md#L834), [T27, L1592–1610](../../20261127_HASSE_CONVERSATION.md#L1592).
-2. AND means simultaneous parts of one realization; OR means a choice or subtype [T18, L925–944](../../20261127_HASSE_CONVERSATION.md#L925). One node may have both, but a canonical rule must decide when a concrete literal is represented compositionally and when as an explicit exception (T27).
-3. Slot IDs are local to a node. An edge map wires parent slots to child ports; binding environments propagate top-down. A k-ary shared relation owns coupled tuples once [T25, L1440–1460](../../20261127_HASSE_CONVERSATION.md#L1440), [T25, L1464–1499](../../20261127_HASSE_CONVERSATION.md#L1464), [T26, L1510–1539](../../20261127_HASSE_CONVERSATION.md#L1510).
+1. The conversation's structural threads meet in the request for a common node with inside/outside, AND composition, OR variants, slots, ports and boundary [T17, L834–861](../CONVERSATION.md#L834), [T27, L1592–1610](../CONVERSATION.md#L1592).
+2. AND means simultaneous parts of one realization; OR means a choice or subtype [T18, L925–944](../CONVERSATION.md#L925). One node may have both, but a canonical rule must decide when a concrete literal is represented compositionally and when as an explicit exception (T27).
+3. Slot IDs are local to a node. An edge map wires parent slots to child ports; binding environments propagate top-down. A k-ary shared relation owns coupled tuples once [T25, L1440–1460](../CONVERSATION.md#L1440), [T25, L1464–1499](../CONVERSATION.md#L1464), [T26, L1510–1539](../CONVERSATION.md#L1510).
 4. (analysis) Pairwise relation projections may lose correlations; retain the full k-ary relation unless a lossless join is proved (CLM-53).
 
 ## Worked examples
@@ -37,7 +37,7 @@ The `(d,m)` shorthand is descriptive, not an asserted mathematical coordinate sy
 
 ### Port-wiring scenarios A–C
 
-The cases follow the conversation’s wiring examples: [T30, L1978–2000](../../20261127_HASSE_CONVERSATION.md#L1978), [T30, L2002–2016](../../20261127_HASSE_CONVERSATION.md#L2002), [T30, L2020–2034](../../20261127_HASSE_CONVERSATION.md#L2020).
+The cases follow the conversation’s wiring examples: [T30, L1978–2000](../CONVERSATION.md#L1978), [T30, L2002–2016](../CONVERSATION.md#L2002), [T30, L2020–2034](../CONVERSATION.md#L2020).
 
 | Scenario | Parent slots | Child ports | Map | Check |
 |---|---|---|---|---|

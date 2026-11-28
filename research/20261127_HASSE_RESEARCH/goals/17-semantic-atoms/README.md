@@ -2,7 +2,7 @@
 
 ## 1. Motivation
 
-The assistant suggests replacing raw characters with semantic atoms, i.e. building the DAG over discrete semantic tokens such as VQ-VAE codes or clustered embedding IDs [T1, L29–29](../../../20261127_HASSE_CONVERSATION.md#L29). This is a choice of atom alphabet, so it belongs to DEC-01, not to tier-2/3 schemas (GOAL-11). Semantic codes are lossy: two different literal spans can receive the same code, so they may add generalization only beside the exact literal graph, never in place of it.
+The assistant suggests replacing raw characters with semantic atoms, i.e. building the DAG over discrete semantic tokens such as VQ-VAE codes or clustered embedding IDs [T1, L29–29](../../CONVERSATION.md#L29). This is a choice of atom alphabet, so it belongs to DEC-01, not to tier-2/3 schemas (GOAL-11). Semantic codes are lossy: two different literal spans can receive the same code, so they may add generalization only beside the exact literal graph, never in place of it.
 
 ## 2. Current state in the repo
 

@@ -2,12 +2,12 @@
 
 ## 1. Motivation
 
-The author wants an exact containment DAG with all maximal child occurrences and context traversal [T1, L1–20](../../../20261127_HASSE_CONVERSATION.md#L1), plus a specific online largest-match/postfix/staging workflow [T8, L309–311](../../../20261127_HASSE_CONVERSATION.md#L309). Supporting claims are CLM-01–07/69–70; see THY-01/02/03.
+The author wants an exact containment DAG with all maximal child occurrences and context traversal [T1, L1–20](../../CONVERSATION.md#L1), plus a specific online largest-match/postfix/staging workflow [T8, L309–311](../../CONVERSATION.md#L309). Supporting claims are CLM-01–07/69–70; see THY-01/02/03.
 
 ## 2. Current state in the repo
 
 - **Exists:** positioned vertices/compositions and parent occurrences in [`vertex.rs`](../../../../context-trace/src/positioned/model/vertex.rs#L39-L47) and [`composition.rs`](../../../../context-trace/src/positioned/model/composition.rs#L26); search in [`context-search`](../../../../context-search/README.md#L27-L44); `GraphEdit` and insertion in [`context-insert`](../../../../context-insert/README.md#L17-L26); reader/stage in [`context-read`](../../../../context-read/README.md#L21-L32); v3 oracle in [`ngrams`](../../../../ngrams/README.md#L66-L75).
-- **Partial:** v3 stores only roots, atoms and oracle-selected tokens; author “two minimal contexts” maps to M1/M2 maximal repeats only after defining separate left/right context sets [T6, L203–204](../../../20261127_HASSE_CONVERSATION.md#L203); G6 is equivalent for non-atom/non-input vertices at the oracle fixed point, while inputs are exempt [G6](../../../../context-read/agents/plans/20261125_PLAN_DISSOLUTION.md#L136-L150).
+- **Partial:** v3 stores only roots, atoms and oracle-selected tokens; author “two minimal contexts” maps to M1/M2 maximal repeats only after defining separate left/right context sets [T6, L203–204](../../CONVERSATION.md#L203); G6 is equivalent for non-atom/non-input vertices at the oracle fixed point, while inputs are exempt [G6](../../../../context-read/agents/plans/20261125_PLAN_DISSOLUTION.md#L136-L150).
 - **New:** an explicit written mapping between the author's frequency rule, M1/M2 maximal repeats, G6, `settle`, and Rule S′; no replacement of active implementation.
 
 ## 3. Concrete changes

@@ -2,7 +2,7 @@
 
 ## 1. Motivation
 
-The author asks how the 1D graph might generate text and combine exact fragments with semantic slots [T1, L18–40](../../../20261127_HASSE_CONVERSATION.md#L18), [T14, L659–689](../../../20261127_HASSE_CONVERSATION.md#L659), [T15, L712–735](../../../20261127_HASSE_CONVERSATION.md#L712). Claims CLM-37–40/67; see THY-10.
+The author asks how the 1D graph might generate text and combine exact fragments with semantic slots [T1, L18–40](../../CONVERSATION.md#L18), [T14, L659–689](../../CONVERSATION.md#L659), [T15, L712–735](../../CONVERSATION.md#L712). Claims CLM-37–40/67; see THY-10.
 
 ## 2. Current state in the repo
 

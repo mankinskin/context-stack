@@ -2,7 +2,7 @@
 
 ## 1. Motivation
 
-The author intends axis-aligned rectangular inputs over discrete symbols, then 2D and 3D maximal repeats and corner/postfix search [T7, L252–288](../../../20261127_HASSE_CONVERSATION.md#L252), [T8, L309–311](../../../20261127_HASSE_CONVERSATION.md#L309), [T8, L323–349](../../../20261127_HASSE_CONVERSATION.md#L323). The user's detailed algorithm is a requirement, not proof of completeness. Supporting claims: CLM-17–26/64; see THY-04/05.
+The author intends axis-aligned rectangular inputs over discrete symbols, then 2D and 3D maximal repeats and corner/postfix search [T7, L252–288](../../CONVERSATION.md#L252), [T8, L309–311](../../CONVERSATION.md#L309), [T8, L323–349](../../CONVERSATION.md#L323). The user's detailed algorithm is a requirement, not proof of completeness. Supporting claims: CLM-17–26/64; see THY-04/05.
 
 ## 2. Current state in the repo
 

@@ -1,6 +1,6 @@
 # Shared Foundations, Theories, and Motivations
 
-These ideas recur across the goals. The source conversation is [here](../20261127_HASSE_CONVERSATION.md); focused applications are in the [plans](plans/).
+These ideas recur across the goals. The source conversation is [here](CONVERSATION.md); focused applications are in the [plans](plans/).
 
 ## 1. Partial orders and Hasse diagrams
 

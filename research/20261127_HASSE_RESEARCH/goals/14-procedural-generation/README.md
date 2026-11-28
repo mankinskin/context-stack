@@ -2,7 +2,7 @@
 
 ## 1. Motivation
 
-The assistant suggests using overlap/border constraints for procedural voxel worlds [T10, L499–499](../../../20261127_HASSE_CONVERSATION.md#L499). Claim CLM-63; the proposal is separate from literal graph induction.
+The assistant suggests using overlap/border constraints for procedural voxel worlds [T10, L499–499](../../CONVERSATION.md#L499). Claim CLM-63; the proposal is separate from literal graph induction.
 
 ## 2. Current state in the repo
 

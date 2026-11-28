@@ -2,7 +2,7 @@
 
 ## 1. Motivation
 
-The author explicitly notes that `a^n` currently keeps every length and proposes special nodes to save space [T6, L203–224], [T6, L232–240](../../../20261127_HASSE_CONVERSATION.md#L232). CLM-09/10 make the complexity question explicit; see THY-02/03.
+The author explicitly notes that `a^n` currently keeps every length and proposes special nodes to save space [T6, L203–224], [T6, L232–240](../../CONVERSATION.md#L232). CLM-09/10 make the complexity question explicit; see THY-02/03.
 
 ## 2. Current state in the repo
 

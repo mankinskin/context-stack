@@ -9,7 +9,7 @@ Let each distinct finite string or axis-aligned labeled box be an element of `V`
 1. (analysis) Containment composes: an occurrence of `x` in `z` and `z` in `y` translate to an occurrence of `x` in `y`.
 2. (analysis) If each item has a canonical content identity, mutual containment implies equal content and therefore the same element.
 3. (analysis) Removing transitive edges preserves reachability, but removing duplicate offsets would lose occurrence reconstruction. Keep cover topology and occurrence labels conceptually distinct.
-4. [T9, L397–415](../../20261127_HASSE_CONVERSATION.md#L397) makes this identification; CLM-01 and CLM-02 qualify its multigraph wording. (analysis) The graph is therefore a labeled cover DAG, not literally a multigraph poset unless its occurrence edges are modeled as parallel labels.
+4. [T9, L397–415](../CONVERSATION.md#L397) makes this identification; CLM-01 and CLM-02 qualify its multigraph wording. (analysis) The graph is therefore a labeled cover DAG, not literally a multigraph poset unless its occurrence edges are modeled as parallel labels.
 
 ## Worked examples
 

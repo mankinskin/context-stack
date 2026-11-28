@@ -2,15 +2,15 @@
 
 ## Definition
 
-(analysis) For a formal context `(O,A,I)`, `O` is a set of objects, `A` attributes, and `o I a` means object `o` has attribute `a`. Derivations `X'` and `Y'` map sets to common attributes/objects. A formal concept `(E,J)` is closed when `E'=J` and `J'=E`; this extends the conversation's Extent/Intent account [T21, L1120–1134](../../20261127_HASSE_CONVERSATION.md#L1120). Concepts are ordered by extent inclusion (dually, reverse intent inclusion). A class from shared outside frames is an extent of fillers with a closed intent of frames.
+(analysis) For a formal context `(O,A,I)`, `O` is a set of objects, `A` attributes, and `o I a` means object `o` has attribute `a`. Derivations `X'` and `Y'` map sets to common attributes/objects. A formal concept `(E,J)` is closed when `E'=J` and `J'=E`; this extends the conversation's Extent/Intent account [T21, L1120–1134](../CONVERSATION.md#L1120). Concepts are ordered by extent inclusion (dually, reverse intent inclusion). A class from shared outside frames is an extent of fillers with a closed intent of frames.
 
-A proposed abstraction hierarchy indexes dimension `d` (spatial axes) separately from tier `m` (abstraction complexity): tier 0 literal, tier 1 class, tier 2 relation/schema, tier 3 meta-schema [T16, L774–789](../../20261127_HASSE_CONVERSATION.md#L774).
+A proposed abstraction hierarchy indexes dimension `d` (spatial axes) separately from tier `m` (abstraction complexity): tier 0 literal, tier 1 class, tier 2 relation/schema, tier 3 meta-schema [T16, L774–789](../CONVERSATION.md#L774).
 
 ## Argument
 
-1. (analysis) `Berlin` and `Tokyo` need not have identical contexts. A broad exact shared frame can define a broader extent; Japan-specific frames define a narrower extent containing Tokyo plus other members [T20, L1084–1108](../../20261127_HASSE_CONVERSATION.md#L1084), [T21, L1120–1134](../../20261127_HASSE_CONVERSATION.md#L1120).
-2. (analysis) FCA closure, unlike Jaccard similarity, is exact relative to the selected incidence relation (CLM-46/51). It can produce many concepts; a support filter changes the lattice and must be stated [T21, L1120–1140](../../20261127_HASSE_CONVERSATION.md#L1120).
-3. (analysis) Tier 2 relations encode valid tuples, not only individually valid slot fillers. Tier 3 schemas over relations are a further research proposal, without a current induction rule [T16, L774–789](../../20261127_HASSE_CONVERSATION.md#L774), [T16, L795–807](../../20261127_HASSE_CONVERSATION.md#L795).
+1. (analysis) `Berlin` and `Tokyo` need not have identical contexts. A broad exact shared frame can define a broader extent; Japan-specific frames define a narrower extent containing Tokyo plus other members [T20, L1084–1108](../CONVERSATION.md#L1084), [T21, L1120–1134](../CONVERSATION.md#L1120).
+2. (analysis) FCA closure, unlike Jaccard similarity, is exact relative to the selected incidence relation (CLM-46/51). It can produce many concepts; a support filter changes the lattice and must be stated [T21, L1120–1140](../CONVERSATION.md#L1120).
+3. (analysis) Tier 2 relations encode valid tuples, not only individually valid slot fillers. Tier 3 schemas over relations are a further research proposal, without a current induction rule [T16, L774–789](../CONVERSATION.md#L774), [T16, L795–807](../CONVERSATION.md#L795).
 4. Dimension and tier can coexist in one model schema, but they are semantically unlike coordinate axes (CLM-42/43). Represent both as tagged domains, not one untyped coordinate vector. (analysis)
 
 ## Worked examples

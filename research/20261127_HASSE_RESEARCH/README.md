@@ -36,27 +36,27 @@ The repository is not a blank slate: the positioned 1D literal graph, oracle, se
 
 ### Literal graph and formal complexity
 
-The author wants an explicit positional containment graph with all maximal child occurrences, rather than one parse [T1, L1–1](../20261127_HASSE_CONVERSATION.md#L1), and asks what NP-hardness means for such an induction process [T5, L167–167](../20261127_HASSE_CONVERSATION.md#L167). (analysis) The poset/transitive-reduction claim is sound for content after equal strings are identified; offsets label occurrence embeddings rather than new order elements (THY-01, CLM-01–02).
+The author wants an explicit positional containment graph with all maximal child occurrences, rather than one parse [T1, L1–1](CONVERSATION.md#L1), and asks what NP-hardness means for such an induction process [T5, L167–167](CONVERSATION.md#L167). (analysis) The poset/transitive-reduction claim is sound for content after equal strings are identified; offsets label occurrence embeddings rather than new order elements (THY-01, CLM-01–02).
 
 (analysis) Constructing the graph is distinct from selecting a minimum grammar or cover. The Set-Cover/SCS transfers are overbroad or incorrect (CLM-04, CLM-12–14); parse-forest and node bounds have separate qualifications (CLM-05/09/15/16). The repo's v3 graph has exact positioned covers and a canonical oracle [v3 composition](../../ngrams/README.md#L66-L75); M1/M2 align its fixed-point maximal-repeat selection with the author's rule after left/right contexts and per-input boundaries are formalized [M1](../../context-read/agents/plans/20261125_PLAN_DISSOLUTION.md#L1173-L1193), [M2](../../context-read/agents/plans/20261125_PLAN_DISSOLUTION.md#L296-L297).
 
 ### Online induction and dD generalization
 
-The author's staged, largest-match/postfix, pull-out and dissolution process is a required target [T8, L309–311](../20261127_HASSE_CONVERSATION.md#L309), and corresponds to parts of the repo reader/dissolution work. (analysis) In `abcabca`, `abc` occurs at offsets 0 and 3, both followed by `a`; `abca` occurs at 0 and 3 with right contexts `b` and end. The fixed-offset equality criterion explains why `abc` is not right-maximal; M1/M2 make this predicate equivalent to G6 at the oracle fixed point, while `settle` and Rule S′ are online mechanisms, not alternate selection definitions (THY-02, CLM-07–10/69).
+The author's staged, largest-match/postfix, pull-out and dissolution process is a required target [T8, L309–311](CONVERSATION.md#L309), and corresponds to parts of the repo reader/dissolution work. (analysis) In `abcabca`, `abc` occurs at offsets 0 and 3, both followed by `a`; `abca` occurs at 0 and 3 with right contexts `b` and end. The fixed-offset equality criterion explains why `abc` is not right-maximal; M1/M2 make this predicate equivalent to G6 at the oracle fixed point, while `settle` and Rule S′ are online mechanisms, not alternate selection definitions (THY-02, CLM-07–10/69).
 
 (analysis) Pareto frontiers, orthant probes, 2d-face closure and dD bounds remain proposals requiring exhaustive small-grid comparison (THY-04/05, CLM-17–20/22–26/64). The current repository has no dD grid implementation [positioned model](../../context-trace/README.md#L33-L48).
 
 ### Unified representation and abstraction
 
-The user threads converge on inside/outside, AND/OR, boundary/interface, slots, ports and coupled relations [T17, L834–861](../20261127_HASSE_CONVERSATION.md#L834), [T18, L917–944](../20261127_HASSE_CONVERSATION.md#L917), [T26, L1507–1539](../20261127_HASSE_CONVERSATION.md#L1507). (analysis) They do not prove spatial containment and specialization form one partial order; keep the edge relations typed until antisymmetry and transitivity of mixed paths are proved (THY-06–09, CLM-42–49).
+The user threads converge on inside/outside, AND/OR, boundary/interface, slots, ports and coupled relations [T17, L834–861](CONVERSATION.md#L834), [T18, L917–944](CONVERSATION.md#L917), [T26, L1507–1539](CONVERSATION.md#L1507). (analysis) They do not prove spatial containment and specialization form one partial order; keep the edge relations typed until antisymmetry and transitivity of mixed paths are proved (THY-06–09, CLM-42–49).
 
 (analysis) FCA gives exact closure only relative to a declared incidence table; distributional similarity is a separate weighted model. Shared k-ary relation nodes can deduplicate bindings, but pairwise projections may lose correlations (GOAL-07/09, CLM-44–46/51–54).
 
-The early suggestion to build the DAG over semantic atoms such as VQ-VAE codes or clustered embedding IDs [T1, L29–29](../20261127_HASSE_CONVERSATION.md#L29) is a choice of atom alphabet (DEC-01), not a higher tier. (analysis) Codes are lossy, so GOAL-17 keeps them as a separate layer that maps back to literal spans and never replaces literal identity.
+The early suggestion to build the DAG over semantic atoms such as VQ-VAE codes or clustered embedding IDs [T1, L29–29](CONVERSATION.md#L29) is a choice of atom alphabet (DEC-01), not a higher tier. (analysis) Codes are lossy, so GOAL-17 keeps them as a separate layer that maps back to literal spans and never replaces literal identity.
 
 ### Applications and execution
 
-Text generation, voxel rendering, procedural generation, chess and GPU induction branch from the literal/dD base [T1, L1–1](../20261127_HASSE_CONVERSATION.md#L1), [T10, L465–465](../20261127_HASSE_CONVERSATION.md#L465), [T12, L555–555](../20261127_HASSE_CONVERSATION.md#L555), [T13, L610–610](../20261127_HASSE_CONVERSATION.md#L610). (analysis) They are separate experiments; success in one does not validate the others.
+Text generation, voxel rendering, procedural generation, chess and GPU induction branch from the literal/dD base [T1, L1–1](CONVERSATION.md#L1), [T10, L465–465](CONVERSATION.md#L465), [T12, L555–555](CONVERSATION.md#L555), [T13, L610–610](CONVERSATION.md#L610). (analysis) They are separate experiments; success in one does not validate the others.
 
 (analysis) Provenance is not truthfulness: arbitrary overlap stitching can create false statements (CLM-37/38/67). SVDAG/BVH/brick-map conversions, chess scoring, WFC-like generation and GPU performance all need end-to-end measurements or domain constraints (CLM-21/28–38/63/65–66).
 

@@ -2,7 +2,7 @@
 
 ## 1. Motivation
 
-The author proposes recursive semantics from context occurrence and asks whether inside/outside signatures can propagate [T2, L42–60](../../../20261127_HASSE_CONVERSATION.md#L42), [T18, L917–945](../../../20261127_HASSE_CONVERSATION.md#L917). Claims CLM-39/40/44/46/51; see THY-06.
+The author proposes recursive semantics from context occurrence and asks whether inside/outside signatures can propagate [T2, L42–60](../../CONVERSATION.md#L42), [T18, L917–945](../../CONVERSATION.md#L917). Claims CLM-39/40/44/46/51; see THY-06.
 
 ## 2. Current state in the repo
 

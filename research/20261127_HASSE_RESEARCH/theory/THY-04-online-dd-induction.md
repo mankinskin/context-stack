@@ -2,7 +2,7 @@
 
 ## Definition
 
-The author's 1D process is: match the largest known prefix at the current input position; append it to the current composition; probe its postfixes largest-first against remaining input; pull an existing maximal match out into a node if it gains a new context; stage new nodes; and dissolve a staged node when later extension leaves it in a single larger context [T8, L309–311](../../20261127_HASSE_CONVERSATION.md#L309). In dD, represent shapes and offsets as vectors, enumerate Pareto-maximal boxes at a corner, then probe positive-boundary/orthant sub-boxes [T8, L309–311](../../20261127_HASSE_CONVERSATION.md#L309).
+The author's 1D process is: match the largest known prefix at the current input position; append it to the current composition; probe its postfixes largest-first against remaining input; pull an existing maximal match out into a node if it gains a new context; stage new nodes; and dissolve a staged node when later extension leaves it in a single larger context [T8, L309–311](../CONVERSATION.md#L309). In dD, represent shapes and offsets as vectors, enumerate Pareto-maximal boxes at a corner, then probe positive-boundary/orthant sub-boxes [T8, L309–311](../CONVERSATION.md#L309).
 
 ## Argument
 
@@ -41,7 +41,7 @@ The final oracle has atoms, input root and `abca`, but no `abc`; this matches th
 
 The bottom-right cell of H at `(4,1)` is `d`; its orthant postfix touches both positive faces. The 2×2 corner join at `(4,1)` reads `d y / g z` from raw G0: `d` overlaps H, while `y`, `g`, and `z` are newly probed. A larger candidate may be accepted only after every uncovered cell is checked against raw input.
 
-The conversation defines a dD postfix as any sub-box touching at least one positive face, probed largest-first beyond the match [T8, L336–342](../../20261127_HASSE_CONVERSATION.md#L336), and requires corner-join probes to cross already-covered cells while checking the raw grid [T8, L365–369](../../20261127_HASSE_CONVERSATION.md#L365). (analysis) Orthant postfix and corner join on a repeated 3×3 tile `T=abc/def/ghi`: corpus `G3=abcabc/defdef/ghighi` (6×3, T at `(0,0)` and `(3,0)`) plus `G4=ab/de`, `G5=bc/ef`, `G6=de/gh`, `G7=ef/hi`, so each 2×2 sub-box of T also occurs outside T. Coordinates below are inside T.
+The conversation defines a dD postfix as any sub-box touching at least one positive face, probed largest-first beyond the match [T8, L336–342](../CONVERSATION.md#L336), and requires corner-join probes to cross already-covered cells while checking the raw grid [T8, L365–369](../CONVERSATION.md#L365). (analysis) Orthant postfix and corner join on a repeated 3×3 tile `T=abc/def/ghi`: corpus `G3=abcabc/defdef/ghighi` (6×3, T at `(0,0)` and `(3,0)`) plus `G4=ab/de`, `G5=bc/ef`, `G6=de/gh`, `G7=ef/hi`, so each 2×2 sub-box of T also occurs outside T. Coordinates below are inside T.
 
 - `A=ab/de` is the 2×2 match at `(0,0)`. Its right orthant postfix is the 1×2 strip `b/e` at `(1,0)`; its lower cell `e` at `(1,1)` is the corner postfix touching both positive faces. Probe these beyond A while checking raw G3, not only retained nodes.
 - `B=ef/hi` is the 2×2 match at `(1,1)`. It agrees with A on the shared corner cell `(1,1)=e`. A and B have the 3×3 bounding box `(0,0)…(2,2)` but cover 4+4−1=7 cells, meeting only at `(1,1)`; cells `(2,0)=c` and `(0,2)=g` need further child occurrences (or atoms).

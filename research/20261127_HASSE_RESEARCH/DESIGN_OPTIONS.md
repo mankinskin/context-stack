@@ -1,6 +1,6 @@
 # Deferred Design Options
 
-Design decisions in this file are intentionally **not selected**. The plans refer here rather than presenting one speculative branch as settled. The original conversation is [the source record](../20261127_HASSE_CONVERSATION.md).
+Design decisions in this file are intentionally **not selected**. The plans refer here rather than presenting one speculative branch as settled. The original conversation is [the source record](CONVERSATION.md).
 
 ## A. Literal representation and eligibility
 

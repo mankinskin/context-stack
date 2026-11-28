@@ -8,8 +8,8 @@ Let `occ(X)` be absolute occurrence positions in a corpus. If a strict superstri
 
 ## Argument
 
-1. The author requires “frequent” to mean at least two occurrences in distinct minimal contexts and explicitly gives `abc` as non-frequent in `abcabca`, `abca` as frequent [T6, L203–224](../../20261127_HASSE_CONVERSATION.md#L203).
-2. (analysis) `abc` occurs at offsets 0 and 3. Left contexts are start-boundary and `c`; right contexts are both `a`. Hence full pairs differ, but the right extension is uniform. The assistant's “zero context diversity” claim is wrong if `context` means the full pair [T6, L213–213](../../20261127_HASSE_CONVERSATION.md#L213) (CLM-08).
+1. The author requires “frequent” to mean at least two occurrences in distinct minimal contexts and explicitly gives `abc` as non-frequent in `abcabca`, `abca` as frequent [T6, L203–224](../CONVERSATION.md#L203).
+2. (analysis) `abc` occurs at offsets 0 and 3. Left contexts are start-boundary and `c`; right contexts are both `a`. Hence full pairs differ, but the right extension is uniform. The assistant's “zero context diversity” claim is wrong if `context` means the full pair [T6, L213–213](../CONVERSATION.md#L213) (CLM-08).
 3. (analysis) In `abcabca`, `abca` occurs at 0 and 3. Its right contexts are `b` and end, so it is right-maximal. This explains the user's intended dissolution with a fixed right extension for `abc`.
 4. The dissolution plan proves oracle vertex selection via M1 and identifies G6 as an invariant of the committed graph, not the user's general natural-language notion of two distinct contexts [dissolution](../../../context-read/agents/plans/20261125_PLAN_DISSOLUTION.md#L136-L150). `settle` dissolves a staged composite with one parent occurrence and discards one with none [settle](../../../context-read/agents/plans/20261125_PLAN_DISSOLUTION.md#L201-L214).
 5. Rule S′ is a sufficient permanence test: two fixed parent occurrences stabilize a staged node; it is not the vertex-selection rule and differs from `settle`'s ≤1-parent removal [S′](../../../context-read/agents/plans/20261126_PLAN_CHEAP_STABILIZATION.md#L97-L105).

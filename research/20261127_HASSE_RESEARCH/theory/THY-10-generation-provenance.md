@@ -6,7 +6,7 @@
 
 ## Argument
 
-The assistant's generation proposals include longest suffix matching, overlap continuation, candidate scoring and hybrid use (T1/T14). It also states that stitching true fragments can create a false statement [T14, L681–689](../../20261127_HASSE_CONVERSATION.md#L681), which defeats the claimed “zero hallucination” guarantee [T3, L115–115](../../20261127_HASSE_CONVERSATION.md#L115) (CLM-37/38/67). Use the graph to expose evidence and constraints; use domain checks or calibrated models to judge generated assertions. (analysis)
+The assistant's generation proposals include longest suffix matching, overlap continuation, candidate scoring and hybrid use (T1/T14). It also states that stitching true fragments can create a false statement [T14, L681–689](../CONVERSATION.md#L681), which defeats the claimed “zero hallucination” guarantee [T3, L115–115](../CONVERSATION.md#L115) (CLM-37/38/67). Use the graph to expose evidence and constraints; use domain checks or calibrated models to judge generated assertions. (analysis)
 
 ## Worked examples
 

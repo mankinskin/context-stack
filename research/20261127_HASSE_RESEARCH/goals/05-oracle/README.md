@@ -2,7 +2,7 @@
 
 ## 1. Motivation
 
-The author requests an easier, exact offline oracle for online dD, FCA and relation induction [T28, L1650–1672](../../../20261127_HASSE_CONVERSATION.md#L1650). Brute-force enumeration is suitable for small cases, but `exact` requires explicit closure and boundary semantics. The author is writing the oracle in Rust, and the conversation answers with a Rust brute-force oracle sketch [T29, L1706–1722](../../../20261127_HASSE_CONVERSATION.md#L1706); this goal corrects and ports it rather than copying it. Its audited defects are byte-vs-scalar shape (CLM-60), a single generic boundary value (CLM-25/64), closure semantics and the FCA support threshold (CLM-59), canonical signatures (CLM-61) and an unsupported timing guarantee (CLM-62). Supporting claims CLM-25/57–62/64; see THY-05/07/09.
+The author requests an easier, exact offline oracle for online dD, FCA and relation induction [T28, L1650–1672](../../CONVERSATION.md#L1650). Brute-force enumeration is suitable for small cases, but `exact` requires explicit closure and boundary semantics. The author is writing the oracle in Rust, and the conversation answers with a Rust brute-force oracle sketch [T29, L1706–1722](../../CONVERSATION.md#L1706); this goal corrects and ports it rather than copying it. Its audited defects are byte-vs-scalar shape (CLM-60), a single generic boundary value (CLM-25/64), closure semantics and the FCA support threshold (CLM-59), canonical signatures (CLM-61) and an unsupported timing guarantee (CLM-62). Supporting claims CLM-25/57–62/64; see THY-05/07/09.
 
 ## 2. Current state in the repo
 

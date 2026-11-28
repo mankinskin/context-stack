@@ -1,6 +1,6 @@
 # Conversation Threads and Design Decisions
 
-This document explains how the subjects in [the conversation](../20261127_HASSE_CONVERSATION.md) relate. The implementation sequence is in [IMPLEMENTATION_ORDER.md](IMPLEMENTATION_ORDER.md); definitions and theory are in [FOUNDATIONS.md](FOUNDATIONS.md).
+This document explains how the subjects in [the conversation](CONVERSATION.md) relate. The implementation sequence is in [IMPLEMENTATION_ORDER.md](IMPLEMENTATION_ORDER.md); definitions and theory are in [FOUNDATIONS.md](FOUNDATIONS.md).
 
 ## Threads and their relationship
 

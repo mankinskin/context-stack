@@ -2,7 +2,7 @@
 
 ## Definition
 
-A dD fragment is a labeled hyperrectangle with shape `s∈N^d`, occurrence origin `p`, and per-axis bounds. A signed face context is the adjacent one-cell-thick hyperrectangle on one of `2d` sides, or a boundary value when no such cell exists. A proposed closure rule retains a fragment only when each signed face has at least two distinct context signatures over its occurrences; this is a design option, not an established generalization [T7, L259–262](../../20261127_HASSE_CONVERSATION.md#L259).
+A dD fragment is a labeled hyperrectangle with shape `s∈N^d`, occurrence origin `p`, and per-axis bounds. A signed face context is the adjacent one-cell-thick hyperrectangle on one of `2d` sides, or a boundary value when no such cell exists. A proposed closure rule retains a fragment only when each signed face has at least two distinct context signatures over its occurrences; this is a design option, not an established generalization [T7, L259–262](../CONVERSATION.md#L259).
 
 EMPTY must have one declared interpretation: ordinary symbol, outside padding, or wildcard. Outside boundary is not automatically equivalent to an in-grid EMPTY cell.
 

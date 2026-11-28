@@ -2,7 +2,7 @@
 
 ## 1. Motivation
 
-The author wants to use a dD Hasse representation for efficient sparse voxel structures and asks whether SVDAG conversion is necessary [T10, L465–480](../../../20261127_HASSE_CONVERSATION.md#L465), [T11, L516–553](../../../20261127_HASSE_CONVERSATION.md#L516). Claims CLM-28–32; see THY-05.
+The author wants to use a dD Hasse representation for efficient sparse voxel structures and asks whether SVDAG conversion is necessary [T10, L465–480](../../CONVERSATION.md#L465), [T11, L516–553](../../CONVERSATION.md#L516). Claims CLM-28–32; see THY-05.
 
 ## 2. Current state in the repo
 

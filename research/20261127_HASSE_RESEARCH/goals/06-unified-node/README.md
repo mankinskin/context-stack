@@ -2,7 +2,7 @@
 
 ## 1. Motivation
 
-The author asks for one object spanning dimensionality and multiplicity, then converges on inside/outside, AND/OR, boundary, slots and ports [T17, L834–861](../../../20261127_HASSE_CONVERSATION.md#L834), [T18, L917–944](../../../20261127_HASSE_CONVERSATION.md#L917), [T27, L1592–1610](../../../20261127_HASSE_CONVERSATION.md#L1592). Supporting claims CLM-26–30/42/43/48/49/55; see THY-08.
+The author asks for one object spanning dimensionality and multiplicity, then converges on inside/outside, AND/OR, boundary, slots and ports [T17, L834–861](../../CONVERSATION.md#L834), [T18, L917–944](../../CONVERSATION.md#L917), [T27, L1592–1610](../../CONVERSATION.md#L1592). Supporting claims CLM-26–30/42/43/48/49/55; see THY-08.
 
 ## 2. Current state in the repo
 

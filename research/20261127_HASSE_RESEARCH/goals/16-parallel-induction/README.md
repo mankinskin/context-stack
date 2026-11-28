@@ -2,7 +2,7 @@
 
 ## 1. Motivation
 
-The author asks about efficient and parallel induction, preferably offloading to GPU [T12, L555–580](../../../20261127_HASSE_CONVERSATION.md#L555), [T12, L591–605](../../../20261127_HASSE_CONVERSATION.md#L591). Candidate discovery may parallelize; graph mutation remains state-dependent. Claims CLM-21/24/33–35/65/66; see THY-04.
+The author asks about efficient and parallel induction, preferably offloading to GPU [T12, L555–580](../../CONVERSATION.md#L555), [T12, L591–605](../../CONVERSATION.md#L591). Candidate discovery may parallelize; graph mutation remains state-dependent. Claims CLM-21/24/33–35/65/66; see THY-04.
 
 ## 2. Current state in the repo
 

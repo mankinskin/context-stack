@@ -2,7 +2,7 @@
 
 ## 1. Motivation
 
-The author asks whether 8×8×time fragments could curate winning moves [T13, L610–635](../../../20261127_HASSE_CONVERSATION.md#L610). The assistant's strength statements are unsupported (CLM-36); see THY-10.
+The author asks whether 8×8×time fragments could curate winning moves [T13, L610–635](../../CONVERSATION.md#L610). The assistant's strength statements are unsupported (CLM-36); see THY-10.
 
 ## 2. Current state in the repo
 

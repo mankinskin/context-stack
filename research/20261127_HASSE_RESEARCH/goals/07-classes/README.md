@@ -2,7 +2,7 @@
 
 ## 1. Motivation
 
-The author asks how partial context compatibility (Berlin/Tokyo) and FCA can fit inside a literal dD graph [T20, L1056–1076](../../../20261127_HASSE_CONVERSATION.md#L1056), [T21, L1116–1140](../../../20261127_HASSE_CONVERSATION.md#L1116). Claims CLM-44–46/51; see THY-06/07.
+The author asks how partial context compatibility (Berlin/Tokyo) and FCA can fit inside a literal dD graph [T20, L1056–1076](../../CONVERSATION.md#L1056), [T21, L1116–1140](../../CONVERSATION.md#L1116). Claims CLM-44–46/51; see THY-06/07.
 
 ## 2. Current state in the repo
 

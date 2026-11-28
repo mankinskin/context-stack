@@ -2,7 +2,7 @@
 
 ## 1. Motivation
 
-The author wants coupled slot constraints without duplicated rules, an OR analogue of maximal-child covers, and edge port maps [T24, L1356–1387](../../../20261127_HASSE_CONVERSATION.md#L1356), [T26, L1507–1539](../../../20261127_HASSE_CONVERSATION.md#L1507), [T30, L1976–1998](../../../20261127_HASSE_CONVERSATION.md#L1976). Claims CLM-41–43/52–54; see THY-07/08.
+The author wants coupled slot constraints without duplicated rules, an OR analogue of maximal-child covers, and edge port maps [T24, L1356–1387](../../CONVERSATION.md#L1356), [T26, L1507–1539](../../CONVERSATION.md#L1507), [T30, L1976–1998](../../CONVERSATION.md#L1976). Claims CLM-41–43/52–54; see THY-07/08.
 
 ## 2. Current state in the repo
 

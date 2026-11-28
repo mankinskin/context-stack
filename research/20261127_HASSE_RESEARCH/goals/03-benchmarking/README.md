@@ -2,7 +2,7 @@
 
 ## 1. Motivation
 
-The conversation recommends comparing memory and query behavior with compact DAWGs and suffix arrays [T1, L28–30](../../../20261127_HASSE_CONVERSATION.md#L28), [T5, L192–201](../../../20261127_HASSE_CONVERSATION.md#L192). Claims CLM-03/09/11–16; see THY-03.
+The conversation recommends comparing memory and query behavior with compact DAWGs and suffix arrays [T1, L28–30](../../CONVERSATION.md#L28), [T5, L192–201](../../CONVERSATION.md#L192). Claims CLM-03/09/11–16; see THY-03.
 
 ## 2. Current state in the repo
 

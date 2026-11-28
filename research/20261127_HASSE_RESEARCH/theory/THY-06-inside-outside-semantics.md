@@ -6,7 +6,7 @@
 
 ## Argument
 
-1. The conversation proposes recursively deriving fragment meaning from contexts and splitting inside from outside signatures [T2, L61–89](../../20261127_HASSE_CONVERSATION.md#L61).
+1. The conversation proposes recursively deriving fragment meaning from contexts and splitting inside from outside signatures [T2, L61–89](../CONVERSATION.md#L61).
 2. If parent and child signatures recursively depend on each other, updates are a fixed-point problem; damping or spectral methods are proposals, not proven necessary or sufficient (CLM-44).
 3. Exact FCA over a finite incidence relation yields formal closed sets; soft clustering requires a metric, threshold and evaluation set (THY-07).
 4. A shared context may support a class but does not guarantee semantic synonymy. Store evidence and weights separately from literal structure. (analysis)

@@ -2,7 +2,7 @@
 
 ## 1. Motivation
 
-The author asks for tiers above classes, relational schemas and one hierarchy across dimension and multiplicity [T16, L774–789](../../../20261127_HASSE_CONVERSATION.md#L774), including symmetry examples. Claims CLM-41/42/47/48; see THY-07/08. The tier examples and transformation proposals are separate from class evidence [T16, L795–807](../../../20261127_HASSE_CONVERSATION.md#L795).
+The author asks for tiers above classes, relational schemas and one hierarchy across dimension and multiplicity [T16, L774–789](../../CONVERSATION.md#L774), including symmetry examples. Claims CLM-41/42/47/48; see THY-07/08. The tier examples and transformation proposals are separate from class evidence [T16, L795–807](../../CONVERSATION.md#L795).
 
 ## 2. Current state in the repo
 

@@ -2,11 +2,11 @@
 
 ## Definition
 
-(analysis) A reference oracle for a finite input enumerates all candidate fragments, computes exact occurrence sets, applies the declared retention predicate, derives the maximal positioned covers, and canonicalizes the labeled graph [T28, L1652–1662](../../20261127_HASSE_CONVERSATION.md#L1652). A graph signature must include node kind/content/shape/slots and every edge label, offset and port map. For online induction, compare the state after every prefix with the corresponding offline oracle result.
+(analysis) A reference oracle for a finite input enumerates all candidate fragments, computes exact occurrence sets, applies the declared retention predicate, derives the maximal positioned covers, and canonicalizes the labeled graph [T28, L1652–1662](../CONVERSATION.md#L1652). A graph signature must include node kind/content/shape/slots and every edge label, offset and port map. For online induction, compare the state after every prefix with the corresponding offline oracle result.
 
 ## Argument
 
-1. Exhaustive enumeration is appropriate for small strings/grids and independent of the online schedule [T28, L1652–1662](../../20261127_HASSE_CONVERSATION.md#L1652), [T29, L1708–1722](../../20261127_HASSE_CONVERSATION.md#L1708).
+1. Exhaustive enumeration is appropriate for small strings/grids and independent of the online schedule [T28, L1652–1662](../CONVERSATION.md#L1652), [T29, L1708–1722](../CONVERSATION.md#L1708).
 2. `Exact` means exact relative to explicit symbol unit, EMPTY/boundary rules, closure predicate, input-root handling and FCA support threshold. The code sketch does not settle those by itself (CLM-57).
 3. BTree ordering gives deterministic serialization but is not alone graph isomorphism; canonical signatures should memoize a topological traversal and preserve sharing/edge kinds (CLM-61).
 4. The supplied Rust `str_grid` uses byte length and scalar iteration, so `é` is a minimal mismatch (CLM-60). Closure check also needs source-grid-specific boundary sentinels. (analysis)
