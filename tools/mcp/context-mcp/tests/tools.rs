@@ -3,6 +3,11 @@
 use std::{
     borrow::Cow,
     fs,
+    sync::{
+        Arc,
+        Mutex,
+    },
+    time::Duration,
 };
 
 use context_api::{
@@ -15,10 +20,24 @@ use context_mcp::{
     McpConfig,
 };
 use rmcp::{
+    ClientHandler,
+    Peer,
     RoleClient,
     ServiceExt,
-    model::CallToolRequestParams,
-    service::RunningService,
+    model::{
+        CallToolRequestParams,
+        ClientRequest,
+        Meta,
+        NumberOrString,
+        ProgressNotificationParam,
+        ProgressToken,
+        ServerResult,
+    },
+    service::{
+        NotificationContext,
+        PeerRequestOptions,
+        RunningService,
+    },
 };
 use serde_json::{
     Value,
@@ -28,6 +47,13 @@ use serde_json::{
 type Client = RunningService<RoleClient, ()>;
 
 async fn connect(config: McpConfig) -> Client {
+    connect_with(config, ()).await
+}
+
+async fn connect_with<C: ClientHandler>(
+    config: McpConfig,
+    client: C,
+) -> RunningService<RoleClient, C> {
     let (server_io, client_io) = tokio::io::duplex(1 << 20);
     tokio::spawn(async move {
         let service = ContextServer::new(config)
@@ -36,7 +62,74 @@ async fn connect(config: McpConfig) -> Client {
             .expect("server starts");
         let _ = service.waiting().await;
     });
-    ().serve(client_io).await.expect("client connects")
+    client.serve(client_io).await.expect("client connects")
+}
+
+/// A client collecting the progress notifications it receives.
+#[derive(Clone, Default)]
+struct ProgressClient {
+    received: Arc<Mutex<Vec<ProgressNotificationParam>>>,
+}
+
+impl ClientHandler for ProgressClient {
+    async fn on_progress(
+        &self,
+        params: ProgressNotificationParam,
+        _context: NotificationContext<RoleClient>,
+    ) {
+        self.received.lock().unwrap().push(params);
+    }
+}
+
+impl ProgressClient {
+    /// The notifications of `token`, once they stopped arriving: rmcp runs
+    /// `on_progress` in independent tasks, so some may land after the result.
+    async fn settled(
+        &self,
+        token: &ProgressToken,
+    ) -> Vec<ProgressNotificationParam> {
+        let mut seen = usize::MAX;
+        for _ in 0..20 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let count = self.received.lock().unwrap().len();
+            if count == seen && count > 0 {
+                break;
+            }
+            seen = count;
+        }
+        self.received
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|param| &param.progress_token == token)
+            .cloned()
+            .collect()
+    }
+}
+
+/// Strictly increasing progress, `total` = chars + 1, ending with the saving
+/// notification.
+fn assert_progress(
+    received: &[ProgressNotificationParam],
+    chars: usize,
+) {
+    assert!(!received.is_empty(), "no progress notifications");
+    let mut progress: Vec<f64> =
+        received.iter().map(|param| param.progress).collect();
+    // Handlers may run out of order; the values themselves are unique.
+    progress.sort_by(f64::total_cmp);
+    progress.dedup();
+    assert_eq!(progress.len(), received.len(), "repeated progress: {received:?}");
+    let total = (chars + 1) as f64;
+    for param in received {
+        assert_eq!(param.total, Some(total), "{param:?}");
+    }
+    let saving = received
+        .iter()
+        .find(|param| param.progress == total)
+        .unwrap_or_else(|| panic!("no saving notification: {received:?}"));
+    assert_eq!(saving.message.as_deref(), Some("saving graph"));
+    assert_eq!(progress.last(), Some(&total));
 }
 
 /// Call a tool; the parsed JSON text and the `is_error` flag.
@@ -49,6 +142,50 @@ async fn call(
     let value = serde_json::from_str(&text)
         .unwrap_or_else(|e| panic!("{tool}: invalid JSON ({e}): {text}"));
     (value, is_error)
+}
+
+/// A tool call with the progress token `token` (request `_meta`). The rmcp
+/// client sends a progress token with every request; passing it in the
+/// options replaces the generated one (a `meta` in the params would be
+/// serialized as a second `_meta` key).
+async fn call_with_token(
+    client: &Peer<RoleClient>,
+    tool: &str,
+    arguments: Value,
+    token: ProgressToken,
+) -> (String, bool) {
+    let Value::Object(arguments) = arguments else {
+        panic!("arguments must be an object")
+    };
+    let request = ClientRequest::CallToolRequest(rmcp::model::Request::new(
+        CallToolRequestParams {
+            meta: None,
+            name: Cow::Owned(tool.to_string()),
+            arguments: Some(arguments),
+            task: None,
+        },
+    ));
+    let options = PeerRequestOptions {
+        meta: Some(Meta::with_progress_token(token)),
+        ..PeerRequestOptions::no_options()
+    };
+    let handle = client
+        .send_request_with_option(request, options)
+        .await
+        .unwrap_or_else(|e| panic!("{tool}: protocol error {e}"));
+    let ServerResult::CallToolResult(result) = handle
+        .await_response()
+        .await
+        .unwrap_or_else(|e| panic!("{tool}: protocol error {e}"))
+    else {
+        panic!("{tool}: unexpected response")
+    };
+    let text = result.content[0]
+        .as_text()
+        .expect("text content")
+        .text
+        .clone();
+    (text, result.is_error == Some(true))
 }
 
 async fn call_text(
@@ -465,4 +602,129 @@ async fn execute_escape_hatch() {
     assert!(err);
     assert_eq!(denied["error"]["kind"], "forbidden");
     client.cancel().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn read_progress_notifications() {
+    let (dir, config) = store();
+    let docs = dir.path().join("docs");
+    fs::create_dir_all(&docs).unwrap();
+    let text = "the quick brown fox jumps over the lazy dog. ".repeat(80);
+    let chars = text.chars().count();
+    fs::write(docs.join("a.txt"), &text).unwrap();
+    let handler = ProgressClient::default();
+    let client = connect_with(
+        McpConfig {
+            allow_fs: Some(docs),
+            ..config
+        },
+        handler.clone(),
+    )
+    .await;
+    let token = |n| ProgressToken(NumberOrString::Number(n));
+
+    for (n, graph, arguments) in [
+        (1, "texts", json!({"graph": "texts", "texts": [text], "create": true})),
+        (2, "files", json!({"graph": "files", "files": ["a.txt"], "create": true})),
+    ] {
+        let (read, err) =
+            call_with_token(&client, "context_read", arguments, token(n))
+        .await;
+        assert!(!err, "{graph}: {read}");
+        let read: Value = serde_json::from_str(&read).unwrap();
+        assert_eq!(read["ok"]["read"]["inputs"][0]["chars"], chars);
+        assert_progress(&handler.settled(&token(n)).await, chars);
+    }
+
+    // A tiny input still returns (and reports at least its saving).
+    let (read, err) = call_with_token(
+        &client,
+        "context_create_graph",
+        json!({"graph": "tiny", "texts": ["ab"]}),
+        token(3),
+    )
+    .await;
+    assert!(!err, "{read}");
+    assert_progress(&handler.settled(&token(3)).await, 2);
+
+    // context_execute observes reads and keeps the caller's id.
+    let (read, err) = call_with_token(
+        &client,
+        "context_execute",
+        json!({"id": 9, "command": "read", "graph": "tiny", "inputs": [{"kind": "text", "text": "cd"}]}),
+        token(4),
+    )
+    .await;
+    assert!(!err, "{read}");
+    assert!(read.starts_with(r#"{"id":9,"#), "{read}");
+    assert_progress(&handler.settled(&token(4)).await, 2);
+
+    client.cancel().await.unwrap();
+}
+
+/// On the wire: progress notifications only with a progress token, and
+/// all of them before the result.
+#[tokio::test(flavor = "multi_thread")]
+async fn progress_on_the_wire() {
+    use tokio::io::{
+        AsyncBufReadExt,
+        AsyncWriteExt,
+        BufReader,
+    };
+    let (_dir, config) = store();
+    let (server_io, client_io) = tokio::io::duplex(1 << 20);
+    tokio::spawn(async move {
+        let service = ContextServer::new(config)
+            .serve(server_io)
+            .await
+            .expect("server starts");
+        let _ = service.waiting().await;
+    });
+    let (read, mut write) = tokio::io::split(client_io);
+    let mut lines = BufReader::new(read).lines();
+    let mut send = async |message: Value| {
+        write
+            .write_all(format!("{message}\n").as_bytes())
+            .await
+            .unwrap();
+    };
+    send(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-03-26",
+        "capabilities": {},
+        "clientInfo": {"name": "raw", "version": "0"}
+    }}))
+    .await;
+    let init: Value =
+        serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+    assert_eq!(init["id"], 1, "{init}");
+    send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await;
+
+    let text = "the quick brown fox jumps over the lazy dog. ".repeat(80);
+    for (id, meta) in [(2, None), (3, Some(json!({"progressToken": "p"})))] {
+        let mut params = json!({
+            "name": "context_read",
+            "arguments": {"graph": format!("g{id}"), "texts": [text], "create": true}
+        });
+        if let Some(meta) = &meta {
+            params["_meta"] = meta.clone();
+        }
+        send(json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params}))
+            .await;
+        let mut progress = 0;
+        loop {
+            let line = lines.next_line().await.unwrap().expect("open stream");
+            let message: Value = serde_json::from_str(&line).unwrap();
+            if message["id"] == id {
+                assert!(message["result"]["isError"] != true, "{message}");
+                break;
+            }
+            assert_eq!(message["method"], "notifications/progress", "{message}");
+            assert_eq!(message["params"]["progressToken"], "p");
+            progress += 1;
+        }
+        assert_eq!(progress > 0, meta.is_some(), "request {id}: {progress}");
+        let after =
+            tokio::time::timeout(Duration::from_millis(400), lines.next_line()).await;
+        assert!(after.is_err(), "request {id}: message after the result: {after:?}");
+    }
 }

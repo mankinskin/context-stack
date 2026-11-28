@@ -8,7 +8,10 @@ mod common;
 
 use std::{
     borrow::Cow,
-    sync::Arc,
+    sync::{
+        Arc,
+        Mutex,
+    },
     time::Duration,
 };
 
@@ -23,10 +26,23 @@ use context_mcp::{
     McpConfig,
 };
 use rmcp::{
+    ClientHandler,
     RoleClient,
     ServiceExt,
-    model::CallToolRequestParams,
-    service::RunningService,
+    model::{
+        CallToolRequestParams,
+        ClientRequest,
+        Meta,
+        NumberOrString,
+        ProgressNotificationParam,
+        ProgressToken,
+        ServerResult,
+    },
+    service::{
+        NotificationContext,
+        PeerRequestOptions,
+        RunningService,
+    },
 };
 use serde_json::{
     Value,
@@ -143,4 +159,107 @@ async fn mcp_proxy() {
     assert_eq!(refused.is_error, Some(true));
     let _ = local.cancel().await;
     let _ = proxy.cancel().await;
+}
+
+/// A client collecting the progress notifications it receives.
+#[derive(Clone, Default)]
+struct ProgressClient {
+    received: Arc<Mutex<Vec<ProgressNotificationParam>>>,
+}
+
+impl ClientHandler for ProgressClient {
+    async fn on_progress(
+        &self,
+        params: ProgressNotificationParam,
+        _context: NotificationContext<RoleClient>,
+    ) {
+        self.received.lock().unwrap().push(params);
+    }
+}
+
+/// Read progress reaches MCP clients in proxy mode too (through the
+/// server's events), and the result keeps `id` absent.
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_proxy_progress() {
+    let local_dir = tempfile::tempdir().unwrap();
+    let remote_dir = tempfile::tempdir().unwrap();
+    let server = ServerProcess::start(remote_dir.path(), &[]);
+    let proxy = ContextServer::with_backend(
+        Arc::new(RemoteBackend::new(server.url.clone(), None)),
+        McpConfig::new(local_dir.path().join("unused")),
+    );
+    let (server_io, client_io) = tokio::io::duplex(1 << 20);
+    tokio::spawn(async move {
+        let service = proxy.serve(server_io).await.expect("server starts");
+        let _ = service.waiting().await;
+    });
+    let handler = ProgressClient::default();
+    let client = handler.clone().serve(client_io).await.expect("client connects");
+
+    let text = "the quick brown fox jumps over the lazy dog. ".repeat(80);
+    let chars = text.chars().count();
+    let token = ProgressToken(NumberOrString::String("proxy".into()));
+    let Value::Object(arguments) =
+        json!({"graph": "g", "texts": [text], "create": true})
+    else {
+        unreachable!()
+    };
+    let request = ClientRequest::CallToolRequest(rmcp::model::Request::new(
+        CallToolRequestParams {
+            meta: None,
+            name: Cow::Borrowed("context_read"),
+            arguments: Some(arguments),
+            task: None,
+        },
+    ));
+    // The token goes into the options: rmcp sets a request's progress
+    // token itself, and a `meta` in the params would be a second `_meta`.
+    let options = PeerRequestOptions {
+        meta: Some(Meta::with_progress_token(token.clone())),
+        ..PeerRequestOptions::no_options()
+    };
+    let response = client
+        .send_request_with_option(request, options)
+        .await
+        .unwrap()
+        .await_response()
+        .await
+        .unwrap();
+    let ServerResult::CallToolResult(result) = response else {
+        panic!("unexpected response {response:?}")
+    };
+    let text = result.content[0].as_text().expect("text content").text.clone();
+    assert_ne!(result.is_error, Some(true), "{text}");
+    let value: Value = serde_json::from_str(&text).unwrap();
+    assert!(value.get("id").is_none(), "{text}");
+    assert_eq!(value["ok"]["read"]["inputs"][0]["chars"], chars);
+
+    // rmcp runs `on_progress` in independent tasks: wait until they ran.
+    let total = (chars + 1) as f64;
+    let mut received = Vec::new();
+    for _ in 0..40 {
+        received = handler.received.lock().unwrap().clone();
+        if received.iter().any(|param| param.progress == total) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!received.is_empty(), "no progress notifications");
+    for param in &received {
+        assert_eq!(param.progress_token, token);
+        assert_eq!(param.total, Some(total), "{param:?}");
+        assert!(param.progress <= total, "{param:?}");
+    }
+    let mut progress: Vec<f64> = received.iter().map(|param| param.progress).collect();
+    progress.sort_by(f64::total_cmp);
+    progress.dedup();
+    assert_eq!(progress.len(), received.len(), "repeated progress: {received:?}");
+    assert!(
+        received
+            .iter()
+            .any(|param| param.progress == total
+                && param.message.as_deref() == Some("saving graph")),
+        "no saving notification: {received:?}"
+    );
+    let _ = client.cancel().await;
 }
