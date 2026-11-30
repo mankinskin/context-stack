@@ -7,6 +7,7 @@ use context_insert::{
 };
 use context_search::{
     Find,
+    QuerySegment,
     SearchError,
 };
 use context_insert::InsertOutcome;
@@ -25,9 +26,9 @@ use crate::root::Span;
 pub(crate) fn forward<H: StageHandle>(
     handle: &mut H,
     root: Option<Token<StageIndex>>,
-    rest: &[Token<StageIndex>],
+    rest: &QuerySegment<StageIndex>,
 ) -> (Span, Option<Publication<StageIndex>>) {
-    let (token, publication) = match insert_next_match(&mut *handle, rest.to_vec()) {
+    let (token, publication) = match insert_next_match(&mut *handle, rest.clone()) {
         Ok(InsertOutcome::Created {
             token, publication, ..
         }) => (token, Some(publication)),
@@ -78,7 +79,7 @@ mod tests {
         let (graph, names) = fixture("linear_abc");
         let mut handle = OverlayHandle::open(&graph);
         let c = names["c"].into();
-        assert_eq!(forward(&mut handle, None, &[c]).0, Span::Append(c));
+        assert_eq!(forward(&mut handle, None, &QuerySegment::new([c])).0, Span::Append(c));
         assert_eq!(handle.graph().generation().stage, 0);
     }
 
@@ -90,14 +91,14 @@ mod tests {
         let mut handle = OverlayHandle::open(&graph);
         let (a, b) = (names["a"].into(), names["b"].into());
         assert_eq!(
-            forward(&mut handle, Some(a), &[b]).0,
+            forward(&mut handle, Some(a), &QuerySegment::new([b])).0,
             Span::ReplaceRoot(names["ab"].into())
         );
 
         let (graph, names) = fixture("linear_abc");
         let mut handle = OverlayHandle::open(&graph);
         let (a, b) = (names["a"].into(), names["b"].into());
-        assert_eq!(forward(&mut handle, Some(a), &[b]).0, Span::Append(b));
+        assert_eq!(forward(&mut handle, Some(a), &QuerySegment::new([b])).0, Span::Append(b));
         assert_eq!(handle.graph().generation().stage, 0);
         assert_eq!(handle.staged_count(), 0);
     }
@@ -108,7 +109,8 @@ mod tests {
         let (graph, names) = fixture("linear_abc");
         let mut handle = OverlayHandle::open(&graph);
         let (a, b) = (names["a"].into(), names["b"].into());
-        let (Span::Append(token), Some(publication)) = forward(&mut handle, None, &[a, b, a])
+        let rest = QuerySegment::new([a, b, a]);
+        let (Span::Append(token), Some(publication)) = forward(&mut handle, None, &rest)
         else {
             panic!("no root: append a created token");
         };

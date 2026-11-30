@@ -33,6 +33,7 @@ use crate::{
     positioned::{
         model::{
             Composition,
+            MaximalDelta,
             Occurrence,
             PositionedVertex,
             VertexNode,
@@ -273,6 +274,12 @@ impl<G: GraphKind> raw::VertexWrite for &mut PositionedVertex<G> {
         occurrence: Occurrence,
     ) -> Vec<Occurrence> {
         raw::extend_node(&mut self.node, &mut self.width, occurrence)
+    }
+    fn splice_composition(
+        &mut self,
+        delta: &MaximalDelta,
+    ) {
+        raw::splice_node(&mut self.node, delta)
     }
     fn link_parent(
         &mut self,

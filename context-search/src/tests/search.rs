@@ -6,6 +6,9 @@ use context_trace::positioned::GraphRead;
 use crate::{
     DirectedKey,
     DirectedPosition,
+    PathRoot,
+    QueryRoot,
+    QuerySegment,
     DownPosition,
     HasAtomPosition,
     SpanCoverage,
@@ -15,6 +18,7 @@ use context_trace::{
     AtomPosition,
     positioned::fixtures::FixtureGraph,
     Token,
+    ToToken,
 };
 use pretty_assertions::assert_eq;
 
@@ -348,4 +352,100 @@ fn unmatched_composite_first_token_has_atom_query_paths() {
         &[step(abca, 3, a)]
     );
     assert!(response.cache.edges().next().is_none());
+}
+
+fn hash_of(value: &impl std::hash::Hash) -> u64 {
+    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+    BuildHasherDefault::<DefaultHasher>::default().hash_one(value)
+}
+
+/// Logical indexing of a shared segment: head, nonzero start, unequal
+/// widths and the end of the segment.
+#[test]
+fn query_segment_indexing() {
+    let f = fixture("repeat_abcabca");
+    let [a, b, c, abca] = names(&f, ["a", "b", "c", "abca"]);
+    let sliced = QuerySegment::new([c, a, abca, b, c]).at(2);
+    let headed = QuerySegment::new([a, b, c]).at(1).with_head(abca);
+    for query in [&sliced, &headed] {
+        assert_eq!(query.len(), 3);
+        assert_eq!(
+            (0..4).map(|i| query.get(i)).collect::<Vec<_>>(),
+            [Some(abca), Some(b), Some(c), None]
+        );
+        assert_eq!(query.tokens().collect::<Vec<_>>(), [abca, b, c]);
+        assert_eq!(query.width(), 6);
+    }
+    assert_eq!(sliced, headed);
+    assert_eq!(hash_of(&sliced), hash_of(&headed));
+    let end = QuerySegment::new([a, b]).at(2);
+    assert!(end.is_empty());
+    assert_eq!(end.width(), 0);
+    assert_eq!(end.clone().with_head(abca).tokens().collect::<Vec<_>>(), [abca]);
+
+    // The head is root child 0, then the shared suffix follows.
+    let mut root = QueryRoot::from_segment(headed).unwrap();
+    assert_eq!(root.root_width().0, 6);
+    assert_eq!((root.steps_root(), root.entry_position()), (abca, pos(0)));
+    assert_eq!(root.next_root_child(), Some(b));
+    assert_eq!((root.entry(), root.entry_position()), (1, pos(4)));
+    assert_eq!(root.next_root_child(), Some(c));
+    assert_eq!((root.entry(), root.entry_position()), (2, pos(5)));
+    assert_eq!(root.next_root_child(), None);
+    assert_eq!((root.entry(), root.entry_position()), (2, pos(5)));
+    assert!(QueryRoot::from_segment(end).is_none());
+}
+
+/// A segment query gives the response of the equal `Vec` query, in head,
+/// sliced and whole form, with equal hashes of the query paths; responses
+/// continue as before (`&Response` is a query) until the query is
+/// exhausted.
+#[test]
+fn query_segment_equals_the_vec_query() {
+    let f = fixture("repeat_abcabca");
+    let [a, b, c, abca] = names(&f, ["a", "b", "c", "abca"]);
+    let expected = f.graph.find_ancestor(vec![abca, b, c]).unwrap();
+    for query in [
+        QuerySegment::new([c, a, abca, b, c]).at(2),
+        QuerySegment::new([a, b, c]).at(1).with_head(abca),
+        QuerySegment::new(vec![abca, b, c]),
+    ] {
+        let response = f.graph.find_ancestor(query).unwrap();
+        assert_eq!(response, expected);
+        assert_eq!(
+            hash_of(response.query_cursor().path()),
+            hash_of(expected.query_cursor().path())
+        );
+    }
+
+    let f = fixture("late_retention__2");
+    let atoms = |s: &str| -> Vec<Token> {
+        s.chars().map(|c| f.graph.atom(&c).unwrap().to_token()).collect()
+    };
+    let first = check(&f, "vimvis");
+    let segment = QuerySegment::new(atoms("svvimvis")).at(2);
+    let response = f.graph.find_ancestor(&segment).unwrap();
+    assert_eq!(response, first);
+    let next = f.graph.find_ancestor(&response).unwrap();
+    assert_eq!(next, f.graph.find_ancestor(&first).unwrap());
+    assert!(next.query_exhausted());
+    assert_eq!(next.checkpoint_position(), pos(6));
+    assert_eq!(f.graph.find_ancestor(&next), Err(SearchError::EmptyPatterns));
+
+    // Empty rest, a single token, a head before an empty rest.
+    let [v] = names(&f, ["v"]);
+    assert_eq!(
+        f.graph.find_ancestor(segment.at(8)),
+        Err(SearchError::EmptyPatterns)
+    );
+    assert_eq!(
+        f.graph.find_ancestor(segment.at(1)).unwrap(),
+        f.graph.find_ancestor(atoms("vvimvis")).unwrap()
+    );
+    let s = atoms("s")[0];
+    assert_eq!(f.graph.find_ancestor(segment.at(7)), Err(SearchError::SingleIndex(s)));
+    assert_eq!(
+        f.graph.find_ancestor(segment.at(8).with_head(v)),
+        Err(SearchError::SingleIndex(v))
+    );
 }

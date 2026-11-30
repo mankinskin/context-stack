@@ -478,7 +478,7 @@ fn composite_queries_equal_atom_queries() {
                         c.root_token().width.0 > 1
                             && c.is_entire_root()
                             && c.cache.edges().next().is_none()
-                            && c.root_token() == c.query_cursor().path().pattern()[0]
+                            && c.root_token() == c.query_cursor().path().query().get(0).unwrap()
                             && offset == 0,
                     );
                     if c.query_exhausted() {

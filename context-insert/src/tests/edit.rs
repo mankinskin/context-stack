@@ -448,3 +448,123 @@ fn merge_diff_equals_the_naive_diff() {
         assert_eq!(crate::edit::diff(&old, &new), naive_diff(&old, &new));
     }
 }
+
+/// `add_occurrences` rejections (also after an accepted edit) leave the
+/// composition, the parent links and the publication unchanged.
+#[test]
+fn rejected_add_occurrences_leave_composition_links_and_publication_unchanged() {
+    let Ababab {
+        mut graph,
+        a,
+        b,
+        ab,
+        abab,
+        ababab,
+    } = ababab();
+    let mut edit = graph.edit();
+    let ba = edit.create(vec![occ(0, b), occ(1, a)]).unwrap();
+    edit.add_occurrences(abab.index, vec![occ(1, ba)]).unwrap();
+    let accepted = edit.graph().clone();
+    let snapshot = |graph: &PositionedGraph| {
+        (
+            graph.to_interchange(),
+            [a, b, ab, ba, abab, ababab].map(|token| links(graph, token)),
+            graph.generation(),
+        )
+    };
+    let before = snapshot(&accepted);
+    // `abab` itself contains every occurrence: one would remain.
+    assert_eq!(
+        edit.add_occurrences(abab.index, vec![occ(1, a), occ(0, abab)]),
+        Err(PositionedError::Composition {
+            owner: Some(abab.index),
+            error: CompositionError::TooFew,
+        })
+    );
+    // `ab` disagrees with `ababab` at offset 1 (`ba`).
+    #[cfg(any(debug_assertions, feature = "test-api"))]
+    assert_eq!(
+        edit.add_occurrences(ababab.index, vec![occ(2, ab), occ(1, ab)]),
+        Err(PositionedError::OverlapMismatch {
+            owner: ababab.index,
+            left: occ(0, ababab),
+            right: occ(1, ab),
+        })
+    );
+    let after = snapshot(edit.graph());
+    assert!(context_trace::positioned::diff(&before.0, &after.0).is_empty());
+    assert_eq!(before.1, after.1, "links");
+    assert_eq!(before.2, after.2, "generation");
+    assert_eq!(
+        edit.finish(),
+        Publication {
+            created: vec![ba],
+            edits: vec![VertexEdit {
+                vertex: abab.index,
+                added: vec![occ(1, ba)],
+                removed: vec![],
+            }],
+        }
+    );
+    graph.validate().unwrap();
+}
+
+/// `maximal_delta` + splice equals the rebuild `maximal(old ∪ added)` and
+/// its `diff` on generated compositions and additions.
+#[test]
+fn maximal_delta_equals_the_rebuild_and_its_diff() {
+    use context_trace::positioned::{
+        Composition,
+        maximal,
+        maximal_delta,
+    };
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = |bound: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % bound) as usize
+    };
+    let (mut accepted, mut rejected) = (0, 0);
+    for _ in 0..5000 {
+        let width = 2 + next(9);
+        // A child index implies its width, as in a graph; few children per
+        // width, so exact ties with other children are frequent.
+        let random = |next: &mut dyn FnMut(u64) -> usize, max: usize| {
+            let w = 1 + next(max as u64);
+            let offset = next((width - w + 1) as u64);
+            at(offset, 10 * w + next(3), w)
+        };
+        let mut cover: Vec<Occurrence> = (0..width).map(|i| at(i, 10 + next(3), 1)).collect();
+        for _ in 0..next(6) {
+            cover.push(random(&mut next, width - 1));
+        }
+        let Ok(old) = Composition::new(maximal(cover)) else {
+            continue;
+        };
+        let added: Vec<Occurrence> =
+            (0..next(5)).map(|_| random(&mut next, width)).collect();
+        let mut union = old.occurrences().to_vec();
+        union.extend_from_slice(&added);
+        let rebuilt = Composition::new(maximal(union));
+        match (maximal_delta(&old, &added), rebuilt) {
+            (Ok(delta), Ok(rebuilt)) => {
+                assert_eq!(
+                    crate::edit::diff(old.occurrences(), rebuilt.occurrences()),
+                    (delta.removed().to_vec(), delta.inserted().to_vec()),
+                    "{old:?} + {added:?}"
+                );
+                let mut spliced = old.occurrences().to_vec();
+                spliced.splice(delta.range(), delta.replacement().iter().copied());
+                assert_eq!(spliced, rebuilt.occurrences(), "{old:?} + {added:?}");
+                accepted += 1;
+            },
+            (Err(error), Err(expected)) => {
+                assert_eq!(error, expected, "{old:?} + {added:?}");
+                rejected += 1;
+            },
+            (delta, rebuilt) => panic!("{old:?} + {added:?}: {delta:?} vs {rebuilt:?}"),
+        }
+    }
+    assert!(accepted > 1000 && rejected > 50, "{accepted} accepted, {rejected} rejected");
+}

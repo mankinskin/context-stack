@@ -4,7 +4,9 @@
 #[cfg(any(debug_assertions, feature = "test-api"))]
 use context_trace::positioned::{
     CompositionRead,
+    MaximalDelta,
     check::check_overlap_closure,
+    maximal,
 };
 #[cfg(debug_assertions)]
 use context_trace::positioned::check::composed_label;
@@ -27,7 +29,7 @@ use context_trace::{
         CompositionError,
         GraphRead,
         GraphWrite,
-        maximal,
+        maximal_delta,
         Occurrence,
         PositionedError,
         raw::{
@@ -116,47 +118,111 @@ impl<'g, S: GraphWrite + ?Sized> GraphEdit<'g, S> {
     /// check that each added token equals `vertex` at its offset
     /// (`OverlapMismatch` against the whole vertex) and G4 for the result.
     /// `Atom` if `vertex` is an atom.
+    ///
+    /// A local edit: the net change is computed in the window the added
+    /// occurrences touch ([`maximal_delta`]) and spliced in place after all
+    /// checks; debug and `test-api` builds compare it with the rebuild
+    /// `maximal(old ∪ added)` and its [`diff`](super::diff).
     pub fn add_occurrences(
         &mut self,
         vertex: S::Index,
         added: Vec<Occurrence<S::Index>>,
     ) -> Result<(), Error<S>> {
-        let (width, old) = self.composite(vertex)?;
-        for occurrence in &added {
-            if occurrence.offset.0 >= width.0 {
-                return Err(PositionedError::OutsideVertex {
-                    vertex,
-                    occurrence: *occurrence,
-                });
-            }
-            if occurrence.end().0 > width.0 {
-                return Err(PositionedError::WidthChange { vertex });
-            }
-            check_child(&*self.graph, occurrence)?;
-        }
-        let mut union = old.clone();
-        union.extend(added.iter().copied());
-        let composition =
-            Composition::new(maximal(union)).map_err(|error| {
-                PositionedError::Composition {
-                    owner: Some(vertex),
-                    error,
+        let delta = {
+            let node = expect_vertex(&*self.graph, vertex)?;
+            let composition = node
+                .node()
+                .composite()
+                .ok_or(PositionedError::Atom(vertex))?;
+            let width = node.width();
+            for occurrence in &added {
+                if occurrence.offset.0 >= width.0 {
+                    return Err(PositionedError::OutsideVertex {
+                        vertex,
+                        occurrence: *occurrence,
+                    });
                 }
-            })?;
+                if occurrence.end().0 > width.0 {
+                    return Err(PositionedError::WidthChange { vertex });
+                }
+                check_child(&*self.graph, occurrence)?;
+            }
+            maximal_delta(composition, &added)
+        };
+        #[cfg(any(debug_assertions, feature = "test-api"))]
+        let expected = self.rebuilt(vertex, &added, &delta)?;
+        let delta = delta.map_err(|error| PositionedError::Composition {
+            owner: Some(vertex),
+            error,
+        })?;
         #[cfg(any(debug_assertions, feature = "test-api"))]
         {
-            let whole = Occurrence::new(0, Token::new(vertex, width));
+            let whole = Occurrence::new(
+                0,
+                Token::new(vertex, expected.width()),
+            );
             for occurrence in &added {
                 self.check_agrees(vertex, whole, *occurrence)?;
             }
             check_overlap_closure(
                 &*self.graph,
                 vertex,
-                composition.occurrences().iter().copied(),
+                expected.occurrences().iter().copied(),
             )?;
         }
-        self.recompose(vertex, &old, composition);
+        if delta.is_empty() {
+            return Ok(());
+        }
+        self.mutate();
+        self.vertex_mut(vertex).splice_composition(&delta);
+        #[cfg(any(debug_assertions, feature = "test-api"))]
+        assert!(
+            self.graph
+                .vertex(vertex)
+                .and_then(|v| v.node().composite())
+                .is_some_and(|c| c.occurrences().eq(
+                    expected.occurrences().iter().copied()
+                )),
+            "spliced composition differs from the rebuild"
+        );
+        let (removed, inserted) = delta.into_changes();
+        self.relink(vertex, removed, inserted);
         Ok(())
+    }
+
+    /// The rebuild `maximal(old ∪ added)` that [`Self::add_occurrences`]
+    /// must agree with: the same error, or the same composition with the
+    /// changes of `delta` as its [`diff`](super::diff) (panics otherwise,
+    /// a bug).
+    #[cfg(any(debug_assertions, feature = "test-api"))]
+    fn rebuilt(
+        &self,
+        vertex: S::Index,
+        added: &[Occurrence<S::Index>],
+        delta: &Result<MaximalDelta<S::Index>, CompositionError<S::Index>>,
+    ) -> Result<Composition<S::Index>, Error<S>> {
+        let (_, old) = self.composite(vertex)?;
+        let mut union = old.clone();
+        union.extend_from_slice(added);
+        let rebuilt = Composition::new(maximal(union));
+        match (&rebuilt, delta) {
+            (Ok(composition), Ok(delta)) => assert_eq!(
+                super::diff(&old, composition.occurrences()),
+                (delta.removed().to_vec(), delta.inserted().to_vec()),
+                "maximal_delta differs from the rebuild"
+            ),
+            (Err(expected), Err(error)) => assert_eq!(
+                expected, error,
+                "maximal_delta rejects differently from the rebuild"
+            ),
+            _ => panic!(
+                "maximal_delta {delta:?} disagrees with the rebuild {rebuilt:?}"
+            ),
+        }
+        rebuilt.map_err(|error| PositionedError::Composition {
+            owner: Some(vertex),
+            error,
+        })
     }
 
     /// `comp(vertex) := maximal(comp(vertex) ∪ {occurrence})` with the width

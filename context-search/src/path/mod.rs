@@ -54,5 +54,6 @@ pub use self::{
     root::{
         PathRoot,
         QueryRoot,
+        QuerySegment,
     },
 };

@@ -42,15 +42,10 @@ pub fn join<S: GraphWrite + ?Sized>(
     #[cfg(debug_assertions)]
     let mut composed: Vec<Vec<Occurrence<S::Index>>> = Vec::new();
     for (vertex, _) in split.bottom_up() {
-        let occurrences: Vec<Occurrence<S::Index>> = edit
-            .graph()
-            .vertex(vertex)
-            .and_then(|v| v.node().composite())
-            .expect("split node is composite")
-            .occurrences()
-            .collect();
+        let intervals = split.intervals(vertex);
+        let occurrences = window(edit, vertex, &intervals);
         let mut own: Vec<Occurrence<S::Index>> = Vec::new();
-        for interval in split.intervals(vertex) {
+        for interval in intervals {
             let token = match inside_child(&occurrences, &interval) {
                 Some(child) => resolve_in_child(&resolved, child, &interval),
                 None => {
@@ -81,6 +76,33 @@ pub fn join<S: GraphWrite + ?Sized>(
     }
     let span = split.span();
     Ok(resolved[&(split.root().index, span.start, span.end)])
+}
+
+/// The occurrences of `vertex` meeting the span of `intervals`, read
+/// before its own new tokens are added: every child that contains or
+/// crosses one of the intervals (O(log k + window), not the whole
+/// composition of a growing root).
+fn window<S: GraphWrite + ?Sized>(
+    edit: &GraphEdit<'_, S>,
+    vertex: S::Index,
+    intervals: &[Range<AtomPosition>],
+) -> Vec<Occurrence<S::Index>> {
+    let Some(start) = intervals.iter().map(|i| i.start).min() else {
+        return Vec::new();
+    };
+    let end = intervals.iter().map(|i| i.end).max().unwrap_or(start);
+    let composition = edit
+        .graph()
+        .vertex(vertex)
+        .and_then(|v| v.node().composite())
+        .expect("split node is composite");
+    // Closed bounds: also the children touching the span, so that the
+    // first containing child is found as in the whole composition.
+    let first = composition.partition_point(|o| o.end() < start);
+    let last = composition.partition_point(|o| o.offset <= end);
+    (first..last.max(first))
+        .map(|k| composition.get(k).expect("index below len"))
+        .collect()
 }
 
 /// The occurrence containing `interval`, if any (§5.2 step 1). J1: an

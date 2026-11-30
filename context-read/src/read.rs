@@ -8,6 +8,7 @@ use context_insert::{
         Publication,
     },
 };
+use context_search::QuerySegment;
 use context_trace::{
     positioned::PositionedGraphRef,
     StageIndex,
@@ -150,12 +151,15 @@ pub(crate) fn read_steps(
         for atom in unknown {
             commit(&mut root, StepKind::Unknown, Span::Append(atom), None);
         }
+        // One shared query per known run: every probe of the run is a view
+        // of it (copy reduction plan C2).
+        let known = QuerySegment::new(known);
         let mut cursor = 0;
         while cursor < known.len() {
-            let rest = &known[cursor..];
+            let rest = known.at(cursor);
             let (kind, span, inserted) = match root
                 .token()
-                .and_then(|token| expand(&mut root.handle, token, rest, cursor))
+                .and_then(|token| expand(&mut root.handle, token, &rest, cursor))
             {
                 Some(accepted) => (
                     StepKind::Expansion {
@@ -167,7 +171,7 @@ pub(crate) fn read_steps(
                 ),
                 None => {
                     let token = root.token();
-                    let (span, inserted) = forward(&mut root.handle, token, rest);
+                    let (span, inserted) = forward(&mut root.handle, token, &rest);
                     (StepKind::Forward(root.consumed(span)), span, inserted)
                 },
             };
