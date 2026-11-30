@@ -4,6 +4,7 @@
 use std::{
     fmt::Debug,
     hash::Hash,
+    sync::Arc,
 };
 
 use context_trace::{
@@ -97,9 +98,15 @@ impl<I: VertexId> PathRoot for Token<I> {
 /// A token-sequence query as root (legacy `PatternEndPath` root): the root
 /// children are the pattern tokens, `pattern[entry]` at query position
 /// `entry_position`.
+///
+/// The pattern is shared: every search state holds a query path, and the
+/// reader's queries are the rest of its input, so a copy per state would
+/// make each step linear in the input length (reader scaling plan S5).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct QueryRoot<I: VertexId = CommittedIndex> {
-    pub(crate) pattern: Vec<Token<I>>,
+    pub(crate) pattern: Arc<[Token<I>]>,
+    /// The summed width of `pattern`.
+    pub(crate) width: usize,
     pub(crate) entry: usize,
     pub(crate) entry_position: AtomPosition,
 }
@@ -107,8 +114,9 @@ pub struct QueryRoot<I: VertexId = CommittedIndex> {
 impl<I: VertexId> QueryRoot<I> {
     /// At the first query token; `None` for an empty pattern.
     pub fn new(pattern: Vec<Token<I>>) -> Option<Self> {
-        (!pattern.is_empty()).then_some(Self {
-            pattern,
+        (!pattern.is_empty()).then(|| Self {
+            width: pattern.iter().map(|t| t.width().0).sum(),
+            pattern: pattern.into(),
             entry: 0,
             entry_position: AtomPosition::default(),
         })
@@ -135,7 +143,7 @@ impl<I: VertexId> PathRoot for QueryRoot<I> {
         self.entry_position
     }
     fn root_width(&self) -> TokenWidth {
-        TokenWidth(self.pattern.iter().map(|t| t.width().0).sum())
+        TokenWidth(self.width)
     }
     fn root_child<G: GraphRead<Index = I> + ?Sized>(
         &self,
