@@ -1,0 +1,392 @@
+# Plan: reader scaling and a better read ETA
+
+**Date:** 2026-11-30 · **Status:** 📋 planned ·
+**Scope:** `context-insert` (root edits), `context-trace` (vertex-local
+composition write), manifests of `context-search` and `context-read`
+(release validation), `context-read` (scaling harness), `context-api`
+(`ProgressTracker` ETA). No change to the reader loop, search
+architecture or graph results.
+
+Follows [20261128_PLAN_READ_PROGRESS](../../../context-api/agents/plans/20261128_PLAN_READ_PROGRESS.md),
+whose manual checks showed that the ETA underestimates long inputs (40 kB:
+~2m40s shown at 1m05s, 5m18s actually remaining).
+
+## 1. Goal
+
+1. A single long input is read in roughly linear time in its length, as far
+   as the root edits are concerned. The search cost that depends on the
+   graph is not changed here.
+2. Release builds of the tools (`context-cli`, `context-http`, `context-mcp`)
+   don't run the debug graph validation.
+3. The read ETA is within ±25% of the actual remaining time once 20% of a
+   long read is done, for single inputs and for batches of mixed sizes.
+4. Every read produces the same graph as before (content-keyed comparison).
+
+Non-goals:
+- faster search;
+- streaming or early commit;
+- changing the reader algorithm (memory: the reader ports the legacy loop
+  unchanged);
+- new progress output formats.
+
+## 2. Findings
+
+All measurements are release builds of a throwaway probe (the basis of task
+S0). The input is the repository's Markdown concatenated into one text, and
+each read starts on an empty graph unless noted.
+
+### 2.1 Where a reader step spends its time
+
+Each step of `read_steps` ([read.rs](../../src/read.rs)) does three things:
+
+1. It runs one or more `insert_next_match` probes: the root expansion over
+   the postfix chain ([expand.rs](../../src/expand.rs)), else a forward match
+   ([forward.rs](../../src/forward.rs)).
+2. It commits the span to the root (`ReadStage::commit`,
+   [root.rs](../../src/root.rs)).
+3. It settles.
+
+There are about 0.23 steps per character. The root is the input's own vertex
+and usually grows in place through `GraphEdit::extend`, so its composition
+length k grows linearly with the input position.
+
+| Cost | Per step | Per input of n chars |
+|---|---|---|
+| `GraphEdit::recompose` (`context-insert/src/edit/mod.rs`) diffs old and new occurrences with `Vec::contains` in both directions | O(k²) | **O(n³)** |
+| Debug validation in `GraphEdit::extend`/`add_occurrences`/`finish` (`check_agrees`, `check_overlap_closure`, `validate_touched` → `validate_vertex`) | ≥ O(k) | ≥ O(n²) |
+| `GraphEdit::extend` (`context-insert/src/edit/operations.rs`): `composite()` copies the composition, then `old.clone()` + push + `maximal` (sort) + `Composition::new` (sort) | O(k log k) | O(n² log n) |
+| `ReadStage::commit`: linear `find` for the root's last child | O(k) | O(n²) |
+| Query copies (`rest.to_vec()`; `Searchable for &[Token]` copies too) | O(n) | O(n²), small constant |
+| Search (climb parents of the first token, compare siblings) | depends on the graph | mild |
+
+### 2.2 Validation runs in release tools
+
+All the validation above is gated by
+`cfg(any(debug_assertions, feature = "test-api"))`. `test-api` is turned on
+through **normal** dependencies:
+
+- `context-read/Cargo.toml` lines 43–45 (`context-trace`, `context-search`,
+  `context-insert` with `test-api`);
+- `context-search/Cargo.toml` line 34 (`context-trace` with `test-api`).
+
+So every tool build validates the touched vertices on every reader step. It
+also runs the search uniqueness probe (`SearchIterator::probe_equal_width`,
+`context-search/src/match/iterator.rs`), which drains equal-width queue
+candidates after every match. No non-test code in `context-read` or
+`context-search` uses `test-api` items; they are used only in
+`#[cfg(test)]` modules, tests and benches.
+
+### 2.3 Measurements
+
+Time for one input, by length:
+
+| Input | Today | Validation off | Validation off + linear `recompose` diff (prototype) |
+|---|---|---|---|
+| 4k | 0.34 s | 0.17 s | — |
+| 8k | 1.43 s | 0.97 s | 0.44 s |
+| 16k | 8.7 s | 5.1 s | 1.0 s |
+| 32k | 84 s | 48 s | 5.3 s |
+| 64k | — | — | 33 s |
+
+- **Today**: the doubling ratio rises from about 4 to 9.6 (≈ n³). The time per
+  1k window grows from 0.26 s to 9.5 s.
+- **Validation off + linear diff**: most 1k windows take 30–300 ms, with
+  content spikes up to about 1.3 s.
+- **Linear diff with validation still on**: 32k takes 39 s, because
+  validation becomes the next superlinear cost.
+- The prototype was a two-pointer merge over the sorted (offset, width,
+  index) order. `cargo test -p context-read -p context-insert` passed with
+  it, with validation on. It has been reverted.
+
+Profiles (callgrind):
+- 8k today: root commit 54% (of which validation about 30%), search/insert
+  probes 44%.
+- 16k with validation off: `recompose` alone 62%.
+
+Graph size, measured with a fixed 2k input read into a pre-read graph:
+
+| Graph | 0 | 1.3k vertices | 6.3k vertices | 25k vertices |
+|---|---|---|---|---|
+| 2k read | 0.25 s | 0.38 s | 0.43 s | 0.93 s |
+
+128k read as 2k inputs takes 41 s in total, while a single 32k input takes
+84 s. **Cost depends mostly on the input length, and only mildly on the
+graph size.**
+
+### 2.4 Why the ETA is too short
+
+`ProgressTracker::eta` (`context-api/src/progress.rs`) divides the remaining
+characters by the rate over the last `ETA_WINDOW` (10 s). Under a cubic cost
+the rate keeps falling, so the estimate is always too low.
+
+When cost restarts per input, which happens because each input gets a new
+root, a share-of-characters estimate is also wrong for batches. A 30 kB input
+behind ten 1 kB inputs costs far more than 3× their total.
+
+Single 1k windows also swing by 5–10× with the content (for example
+0.1 s → 0.9 s → 0.1 s), so even a correct average produces a jumpy display.
+
+Extrapolating 32k from 16k:
+
+| Model | Predicted 32k | Measured 32k |
+|---|---|---|
+| Constant rate (today) | 17 s | 84 s |
+| Doubling exponent p = log₂(t(16k)/t(8k)) = 2.6 | 53 s | 84 s |
+| Cubic fit a·x + b·x² + c·x³ (fitted on 4k, 8k, 16k) | 64 s | 84 s |
+
+Neither model fixes the root cause. After S1–S3 the rate within an input is
+roughly constant, and the current estimator becomes about right.
+
+## 3. Decisions
+
+- **D1.** Fix the cost first (S1–S3), then improve the estimator (E1–E2).
+  The power-law model (E3) is conditional on the measurement in S4.
+- **D2.** No behaviour change. Every task is checked against a
+  content-keyed dump of the committed graph from the S0 baseline
+  (`PositionedGraph::to_interchange`).
+- **D3.** The debug validation stays in `debug_assertions` builds and in
+  `test-api` builds of the crate's own tests and benches. Release builds of
+  downstream crates don't validate. No opt-in runtime flag (YAGNI).
+- **D4.** The in-place tail edit is a vertex-local raw write with strict,
+  checked inputs (memory: only insert/read mutate the graph; helpers update
+  single vertices). It is not a general composition-editing API.
+- **D5.** ETA changes stay inside `ProgressTracker` and `Eta`, so the CLI bar
+  and the MCP messages get them without renderer changes. The `Event` and
+  `ProgressSnapshot` wire formats don't change.
+
+## 4. Tasks
+
+### S0 — Scaling harness and baseline
+
+**Files:**
+- New `context-read/examples/read_scaling.rs` (from the session probe).
+- `context-read/Cargo.toml`: dev-dependency `serde_json` if it is missing.
+
+**CLI:**
+`read_scaling <corpus> input <n> [--dump <file>] [--trace <file>]` and
+`read_scaling <corpus> graph <n>`.
+
+- `input`: one read of the first n chars. It prints one line per 1k chars
+  (window ms, total s, steps) and a summary line (total, steps, expansions,
+  forward chars, vertices).
+- `graph`: pre-reads n chars as 2k inputs, then times a fixed 2k input taken
+  from the end of the corpus.
+- `--dump`: writes `graph.read().to_interchange()` as JSON. Check the
+  ownership guard for the cleanest way to get the committed graph, and use
+  the `interchange` feature through dev-dependencies.
+- `--trace`: writes `elapsed_ms,chars` after every step, as input for E-tests.
+
+**Pinned corpus**, generated, not checked in:
+
+```sh
+REV=74d78f4
+git ls-tree -r --name-only $REV | grep '\.md$' | sort \
+  | xargs -I{} git show $REV:{} > /tmp/corpus.txt
+```
+
+**Baseline:** run on the base commit and record the following in §7 of this
+plan:
+- totals for 4k, 8k, 16k, 32k;
+- `graph` for 0, 8k, 32k, 128k;
+- dumps of 8k, 16k and 32k in `/tmp/base-{8,16,32}k.json`.
+
+### S1 — Linear diff in `recompose`
+
+**File:** `context-insert/src/edit/mod.rs` `GraphEdit::recompose`.
+
+- Both `old` (from `composite()`) and `composition.occurrences()` are sorted
+  by `Composition`'s order (offset, width).
+- Replace the two `Vec::contains` filters with one merge over that order.
+  Within the merge, equal keys compare by full `Occurrence` equality, so the
+  child index decides.
+- Debug-assert that both inputs are sorted.
+- Leave the `VertexEdit` bookkeeping as is: it touches only the added and
+  removed occurrences.
+
+**Test** (in `context-insert/src/tests/edit.rs`): the merge diff equals the
+naive diff on generated sorted occurrence lists:
+- equal lists;
+- disjoint lists;
+- a tail replaced;
+- a middle insertion;
+- the same (offset, width) with different children.
+
+### S2 — O(tail) root growth
+
+**Files:**
+- `context-trace/src/positioned/store/write.rs`: raw `VertexWrite`, feature
+  `edit`.
+- Its implementors: committed store and overlay
+  `context-read/src/stage/overlay/*`.
+- `context-insert/src/edit/operations.rs` `GraphEdit::extend`.
+- `context-read/src/root.rs` `ReadStage::commit`.
+
+**Changes:**
+1. Add the raw write
+   `extend_composition(&mut self, occurrence) -> Vec<Occurrence>`. It drops
+   the tail occurrences contained in `occurrence` and pushes it, and returns
+   the dropped occurrences.
+   - Precondition, checked: the vertex is composite, `occurrence.offset ≤
+     width < occurrence.end()`.
+   - The new end widens the vertex. Settle together with `set_width`
+     whether it is one write or two; the width must stay consistent with the
+     last occurrence end.
+   - Correctness: the old composition is maximal and every old occurrence
+     ends ≤ width < `occurrence.end()`. So `maximal(old + [occurrence])` keeps
+     exactly the old occurrences starting before `occurrence.offset`, followed
+     by `occurrence`. Write this as a comment and a debug assertion that
+     compares with `Composition::new(maximal(..))`.
+2. `GraphEdit::extend`:
+   - Keep the existing checks: staged, parentless, bounds, `check_child`.
+   - In debug and `test-api` builds, keep `check_agrees` and
+     `check_overlap_closure`; they may still build the full union.
+   - In release, call the raw write, then unlink the dropped occurrences and
+     link the new one. Record the `VertexEdit` like `recompose` does, without
+     copying the old composition.
+   - Factor the shared bookkeeping out of `recompose` instead of duplicating
+     it.
+3. `ReadStage::commit`: the child ending at the root's end is the last
+   occurrence of the maximal composition (G2). Take it directly instead of
+   scanning with a linear `find`, and debug-assert its end.
+
+**Tests:**
+- `extend` gives the same composition, links and `Publication` as before for:
+  - a pure append;
+  - a tail replaced by one wider occurrence;
+  - several tail occurrences replaced;
+  - an overlap (offset < width).
+- Rejected inputs give the same errors as before.
+
+### S3 — No validation in release builds of downstream crates
+
+**Manifests:**
+- `context-read/Cargo.toml`:
+  - Drop `test-api` from the normal dependencies (lines 43–45) and add it
+    to the `[dev-dependencies]` entries for `context-trace`,
+    `context-search` and `context-insert`. Merge with the existing
+    `context-trace` dev entry, keeping `serde`.
+  - Make the crate's own feature
+    `test-api = ["context-trace/test-api", "context-search/test-api", "context-insert/test-api"]`,
+    so that `oracle_speedup` (`required-features = ["test-api"]`) still
+    builds.
+- `context-search/Cargo.toml` line 34: likewise. Move `test-api` to a dev
+  entry and set `test-api = ["context-trace/test-api"]`.
+- Fix any non-test code path that turns out to need a `test-api` item;
+  §2.2 found none.
+
+**Guard:** extend `crates_depend_only_on_lower_layers`
+(`context-trace/src/positioned/tests/guard.rs`), or add a sibling test using
+the same `cargo metadata` output. Fail if a normal dependency (`kind` null) on
+a stack crate lists `test-api` in `features`.
+
+**Command check:**
+`cargo tree -p context-api -e features,normal | grep test-api` prints nothing.
+
+### S4 — Measure and decide
+
+After S1–S3:
+1. Rerun S0 for input 4k…64k and graph 0…128k.
+2. Dump 8k, 16k and 32k, and `cmp` them with the baseline dumps.
+3. Profile 32k with callgrind, as in §2.3.
+
+**Targets:**
+- 32k ≤ 8 s;
+- t(32k)/t(16k) ≤ 3;
+- 64k ≤ 40 s;
+- dumps identical;
+- the existing `staging*` benches not slower than noise.
+
+**Follow-ups:**
+- If a superlinear term remains above 15% inclusive, add a follow-up task
+  here instead of widening this plan's scope. The query copies (§2.1) are
+  the known candidate: avoiding them changes the `Searchable` start path.
+- Record whether E3 is needed: compute the ETA error of the current
+  estimator on a `--trace` of 64k by replaying it (E-tests below).
+
+### E1 — Per-input cost planning
+
+**File:** `context-api/src/progress.rs` `ProgressTracker`.
+
+**What it tracks:**
+- The start time and the start position (chars) of the current input. It
+  already sees input changes through `update`/`update_offset` and has the
+  plan (`ReadPlan`/`PlannedInput`) where one exists.
+- The rate within the input: the existing window, but only over samples of
+  the current input.
+
+**Remaining time:**
+- Current input: its remaining chars divided by its rate.
+- Later planned inputs: size_j × (the cost per char at the start of an
+  input). Use the mean rate over the first chars of completed inputs, and
+  fall back to the current input's rate.
+- Without a plan (events only), keep today's behaviour.
+
+### E2 — Stable display
+
+**File:** `context-api/src/progress.rs`.
+
+- **Rounding**: < 1 min to 5 s steps; < 10 min to 15 s; < 1 h to 1 min;
+  else 5 min.
+- **Hysteresis**: keep the previous `Remaining` value while the new one is
+  within ±15% of it and fewer than 5 s have passed since the last change.
+  Always let it count down with elapsed time.
+- `Estimating`/`Stalled` rules unchanged.
+
+### E3 — Power-law estimate (only if S4 shows an error > 25%)
+
+**File:** `context-api/src/progress.rs`.
+
+- Keep log-spaced checkpoints (time at chars = 2^(i/2)) per input.
+- Estimate the cost exponent as p = log₂(t(x)/t(x/2)), smoothed and clamped
+  to [1, 3.5].
+- Current input remaining = t(x)·((n/x)^p − 1).
+- Later inputs: c·n_jᵖ, with c from completed inputs.
+
+## 5. Validation
+
+| What | How | Pass |
+|---|---|---|
+| Graph results unchanged | S0 dumps 8k/16k/32k at base vs. after each of S1, S2, S3: `cmp` | identical |
+| Algorithm correctness | `cargo test -p context-trace -p context-search -p context-insert -p context-read -p context-api` (fixtures, exhaustive search, reader steps, oracle acceptance); validation active in these debug builds | all pass |
+| Tools | `cargo test -p context-cli -p context-http -p context-mcp` | all pass |
+| Workspace | `cargo build --workspace --all-targets --exclude context-editor-kernel --exclude sandbox-app`; clippy on changed lines | ok, no new warnings |
+| Legacy crates untouched | `git diff --stat` shows no `*-legacy` changes | — |
+| New unit tests | S1 merge diff vs. naive diff; S2 tail extend vs. union path (compositions, links, publications, errors) | pass; fail if the old naive code is swapped back or the cut is off by one |
+| Release validation off | S3 guard test; `cargo tree -p context-api -e features,normal \| grep test-api` empty | pass / empty |
+| Scaling | S4 targets on the pinned corpus | §S4 targets |
+| ETA, synthetic | Unit tests with injected `Instant`s: cost t = c·xᵖ for p = 1, 2, 3, one input; plan of 10 × 1k + 1 × 30k; content spikes (alternating 0.1/0.9 s windows) | relative error ≤ 25% from 20% progress for p ≤ 2 (E1/E2) and p ≤ 3 (with E3); displayed value changes ≤ once per 5 s under spikes |
+| ETA, real trace | Replay a downsampled `--trace` of the 32k read (~200 rows, checked in as `context-api/tests/data/read_trace_32k.csv`) through `ProgressTracker` in a test | median relative error ≤ 25% after 20% progress |
+| End to end | `context-cli` 40 kB local read from the progress plan §6.2 (was 383 s); note the ETA at 25%, 50% and 75% against the actual remaining time | read ≤ 30 s; ETA within ±25% |
+
+## 6. Order and dependencies
+
+```
+S0 ─┬─ S1 ─ S2 ─┐
+    ├─ S3 ──────┼─ S4 ─ (E3?)
+    └─ E1 ─ E2 ─┘
+```
+
+- S1 and S2 touch the same edit path, so they go in sequence.
+- S3 only touches manifests and the guard.
+- E1 and E2 touch only `context-api/src/progress.rs` and can start right after
+  S0. They are tested with synthetic and recorded traces, which don't depend
+  on the speed-ups.
+
+## 7. Risks
+
+- **Hidden dependence on `test-api` at runtime.** Downstream code may
+  silently rely on the uniqueness probe or stats. Mitigation: the full test
+  run after S3, and the S0 dumps.
+- **The raw tail write breaks a store invariant.** Width or parent links
+  could go out of sync with the composition. Mitigation: the debug comparison
+  with the union path in S2, `validate_touched`, and all reader tests running
+  in debug.
+- **Speed-ups shift time into search.** The ETA then sees graph-dependent
+  costs. These are mild (§2.3) and covered by the windowed rate.
+- **Disk space** during parallel builds (filled up during the progress
+  plan). Mitigation: at most two concurrent worktree builds, and delete
+  `target/*/incremental` when free space drops below 10 GB.
+
+## 8. Baseline and outcome
+
+*(Filled in by S0 and S4.)*
