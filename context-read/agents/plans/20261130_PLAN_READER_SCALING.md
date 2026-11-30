@@ -409,6 +409,10 @@ term.
 
 ### E4 — Follow-up: early phase of long single inputs (open)
 
+**Note (2026-11-30):** the copy reduction plan changed the cost curve (1M:
+208 s → 60.6 s; its §8). Re-record `read_trace_1m.csv` before working on
+E4; the numbers below are from before.
+
 On the 1M read the cost exponent grows from about 1.45 (at 20%) to 1.9 (at
 90%). No fit to the first 20% predicts that rise. Offline variants on the
 recorded trace:

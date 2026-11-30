@@ -1,6 +1,6 @@
 # Plan: Copy Reduction in the Read Path
 
-**Date:** 2026-11-30 · **Status:** 🔨 in progress (C0 done; review fixes folded into C1, C2, C5) ·
+**Date:** 2026-11-30 · **Status:** ✅ implemented (2026-11-30, §8): C0–C3, C5; C4 skipped (gate not met); follow-up C7 open ·
 **Branch:** `feature/reader-scaling` (follow-up to
 [20261130_PLAN_READER_SCALING](20261130_PLAN_READER_SCALING.md), replaces its
 task S6)
@@ -361,4 +361,57 @@ files).
 
 ## 8. Results
 
-_To be filled in by C6._
+Commits: C0 5feb99b, C1 9ca7800, C3 08eb3b7, C5 786a085, C2 7013b5b
+(merged in 6783e87, c4b0f50). All dumps (`input 32000`, `input 128000`)
+byte-identical after every task; all tests of trace, search, insert, read
+and api pass; workspace build (without the winit crates) passes. The
+code review of the merged diff found no issues.
+
+### 8.1 Deterministic counters
+
+| | Baseline | C1 | C1+C3 | C5 alone | All |
+|---|---|---|---|---|---|
+| DHAT copied, `input 32000` | 14,332 MB / 24.1 M | 5,702 MB / 10.8 M | 5,702 MB / 10.8 M | 13,938 MB / 26.4 M | 5,152 MB / 11.2 M |
+| DHAT heap blocks, `input 32000` | 5.46 M | 4.95 M | 4.33 M | 5.45 M | 4.29 M |
+| Ir `input 32000` | 8.40 G | 6.79 G | 6.52 G | 6.47 G | 4.00 G (48 %) |
+| Ir `graph 64000` | 13.43 G | 9.84 G | 9.30 G | 13.12 G | 8.47 G (63 %) |
+| Ir `input 128000` | 46.79 G | 37.66 G | 36.35 G | – | 19.87 G (42 %) |
+
+(C5 alone: its 128k profile was interrupted; C2 was measured by its agent
+on top of C5: 32k 5.89 G, `QueryRoot::new` copies gone.)
+
+### 8.2 Wall time (idle machine, median of 3, same session)
+
+| Workload | Baseline 5feb99b | All | Ratio |
+|---|---|---|---|
+| `input 32000` | 1.06 s | 0.66 s | 62 % |
+| `input 128000` | 5.96 s | 3.55 s | 60 % |
+| `graph 64000` | 2.09 s | 1.47 s | 70 % |
+| `input 1000000` | 208 s (reader scaling §8.2) | 60.6 s | 29 % |
+
+### 8.3 Against the targets (§5.2, `input 128000`)
+
+- Ir ≤ 60 %: **met** (42 %).
+- Wall time ≤ 60 %: **met** (59.5 %). The absolute 3.3 s came from the
+  earlier 5.48 s baseline; the baseline measures 5.96 s in this session.
+- No workload slower: **met**.
+- Bytes copied ≤ 20 %: **missed** (36 % at 32k). The rest is the 608-byte
+  `SearchNode` moved by value: into its slab slot (`SearchQueue::push`,
+  29 %), out of it and through `consume` (17 %), `SearchState::search`
+  (13 %), the `CompareState` prefix vectors (10 %) and
+  `ParentCompareState::advance_state` (10 %). See C7.
+- C4: cursor clones are inlined stores, not memcpy (0.0 % of DHAT bytes),
+  and have no own symbol in callgrind; the gate is not met, so C4 is
+  skipped.
+- The 1M read gains most (3.4×): C5 removes the O(k) rebuild of the
+  growing root per insertion, an O(n²) term per input. This changes the
+  cost curve that E4 (reader scaling plan) has to model.
+
+### 8.4 Follow-up C7 — smaller search nodes (open)
+
+`SearchNode` is sized by `CompareState` (608 bytes; `ParentCompareState`
+312, of which the query cursor 208). Options: box the `ChildCandidate`
+variant, share the query cursor per batch (`Arc`, C4's idea, for size
+rather than clone cost), or split checkpoint/candidate cursors out of the
+node. Measure with the same tools; the gate is the DHAT share of
+`SearchQueue::push` + `consume` (46 % of copied bytes after this plan).
