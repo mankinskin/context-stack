@@ -24,11 +24,16 @@ use context_trace::{
             StageIndex,
             VertexId,
             VertexIndex,
+            wide::Wide,
         },
     },
     positioned::{
+        Composition,
+        CompositionError,
+        CompositionRead,
         GraphRead,
         GraphWrite,
+        maximal,
         Occurrence,
         PositionedError,
         PositionedGraph,
@@ -42,6 +47,7 @@ use context_trace::{
 use context_insert::{
     edit::{
         GraphEdit,
+        Publication,
         Stage,
         VertexEdit,
     },
@@ -449,4 +455,202 @@ fn staged_labels_resolve_through_the_overlay() {
         Some("ba")
     );
     assert_eq!(labels.token_name(n.ab.index.0).as_deref(), Some("ab"));
+}
+
+/// The occurrences of the composite `vertex`.
+fn composition_of<S: GraphRead>(
+    graph: &S,
+    vertex: Token<S::Index>,
+) -> Vec<Occurrence<S::Index>> {
+    graph
+        .vertex(vertex)
+        .unwrap()
+        .node()
+        .composite()
+        .unwrap()
+        .occurrences()
+        .collect()
+}
+
+/// Staged vertices over [`base`] and the new atom `c`: the root
+/// `abc = ab@0, c@2` and the later occurrences `cab = c@0, ab@1`,
+/// `cabc = c@0, ab@1, c@3`, `bca = b@0, c@1, a@2` and
+/// `abca = ab@0, c@2, a@3`.
+struct Tail {
+    ab: Token<StageIndex>,
+    c: Token<StageIndex>,
+    root: Token<StageIndex>,
+    cab: Token<StageIndex>,
+    cabc: Token<StageIndex>,
+    bca: Token<StageIndex>,
+    abca: Token<StageIndex>,
+}
+
+fn tail(handle: &mut OverlayHandle<'_>, n: Names) -> Tail {
+    let (a, b, ab) = (lift(n.a), lift(n.b), lift(n.ab));
+    let c = handle.atom('c').unwrap();
+    let mut view = handle.stage();
+    let mut edit = GraphEdit::new(&mut view);
+    let root = edit.create(vec![occ(0, ab), occ(2, c)]).unwrap();
+    let cab = edit.create(vec![occ(0, c), occ(1, ab)]).unwrap();
+    let cabc = edit.create(vec![occ(0, c), occ(1, ab), occ(3, c)]).unwrap();
+    let bca = edit.create(vec![occ(0, b), occ(1, c), occ(2, a)]).unwrap();
+    let abca = edit.create(vec![occ(0, ab), occ(2, c), occ(3, a)]).unwrap();
+    edit.finish();
+    Tail {
+        ab,
+        c,
+        root,
+        cab,
+        cabc,
+        bca,
+        abca,
+    }
+}
+
+/// `extend(root, occurrence)` gives what the union path gave: composition
+/// `maximal(old ∪ {occurrence})`, width `occurrence.end()`, the dropped
+/// occurrences unlinked, `occurrence` linked and exactly that change in
+/// the publication. Returns the dropped occurrences.
+fn assert_extend_as_union(
+    view: &mut OverlayView<'_>,
+    root: Token<StageIndex>,
+    occurrence: Occurrence<StageIndex>,
+) -> Vec<Occurrence<StageIndex>> {
+    let old = composition_of(&*view, root);
+    let mut union = old.clone();
+    union.push(occurrence);
+    let union = Composition::new(maximal(union)).unwrap();
+    let mut edit = GraphEdit::new(&mut *view);
+    let token = edit.extend(root.index, occurrence).unwrap();
+    let publication = edit.finish();
+    assert_eq!(token.width, occurrence.end().0);
+    assert_eq!(view.vertex(root).unwrap().width(), occurrence.end().0);
+    let new = composition_of(&*view, root);
+    assert_eq!(new, union.occurrences());
+    let removed: Vec<_> =
+        old.iter().filter(|o| !new.contains(o)).copied().collect();
+    assert_eq!(
+        publication,
+        Publication {
+            created: vec![],
+            edits: vec![VertexEdit {
+                vertex: root.index,
+                added: vec![occurrence],
+                removed: removed.clone(),
+            }],
+        }
+    );
+    for o in &removed {
+        let child = view.vertex(o.child).unwrap();
+        assert!(!child.is_parent_at(root.index, o.offset), "{o:?} unlinked");
+    }
+    for o in &new {
+        let child = view.vertex(o.child).unwrap();
+        assert!(child.is_parent_at(root.index, o.offset), "{o:?} linked");
+    }
+    removed
+}
+
+#[test]
+fn extend_drops_exactly_the_contained_tail() {
+    let (base, n) = base();
+    let graph = PositionedGraphRef::new(base);
+    let mut handle = OverlayHandle::open(&graph);
+    let t = tail(&mut handle, n);
+    let (ab, c, root) = (t.ab, t.c, t.root);
+    let mut view = handle.stage();
+
+    // A pure append.
+    assert_eq!(assert_extend_as_union(&mut view, root, occ(3, ab)), []);
+    assert_eq!(
+        composition_of(&view, root),
+        [occ(0, ab), occ(2, c), occ(3, ab)]
+    );
+    // Several tail occurrences replaced; the first starts exactly at the
+    // new offset.
+    assert_eq!(
+        assert_extend_as_union(&mut view, root, occ(2, t.cabc)),
+        [occ(2, c), occ(3, ab)]
+    );
+    assert_eq!(composition_of(&view, root), [occ(0, ab), occ(2, t.cabc)]);
+    // An overlap (offset < width) that drops nothing.
+    assert_eq!(assert_extend_as_union(&mut view, root, occ(5, t.cab)), []);
+    assert_eq!(
+        composition_of(&view, root),
+        [occ(0, ab), occ(2, t.cabc), occ(5, t.cab)]
+    );
+}
+
+#[test]
+fn extend_replaces_a_single_tail_occurrence() {
+    let (base, n) = base();
+    let graph = PositionedGraphRef::new(base);
+    let mut handle = OverlayHandle::open(&graph);
+    let t = tail(&mut handle, n);
+    let mut view = handle.stage();
+    // At the end of the root, starting with the dropped occurrence.
+    assert_eq!(
+        assert_extend_as_union(&mut view, t.root, occ(2, t.cab)),
+        [occ(2, t.c)]
+    );
+    assert_eq!(composition_of(&view, t.root), [occ(0, t.ab), occ(2, t.cab)]);
+
+    let mut handle = OverlayHandle::open(&graph);
+    let t = tail(&mut handle, n);
+    let mut view = handle.stage();
+    // An overlap that contains the tail.
+    assert_eq!(
+        assert_extend_as_union(&mut view, t.root, occ(1, t.bca)),
+        [occ(2, t.c)]
+    );
+    assert_eq!(composition_of(&view, t.root), [occ(0, t.ab), occ(1, t.bca)]);
+}
+
+#[test]
+fn extend_rejections_leave_the_vertex_unchanged() {
+    let (base, n) = base();
+    let graph = PositionedGraphRef::new(base);
+    let mut handle = OverlayHandle::open(&graph);
+    let t = tail(&mut handle, n);
+    let mut view = handle.stage();
+    let generation = view.generation();
+    let old = composition_of(&view, t.root);
+    let mut edit = GraphEdit::new(&mut view);
+    // An occurrence at 0 would contain the whole composition.
+    assert_eq!(
+        edit.extend(t.root.index, occ(0, t.abca)),
+        Err(PositionedError::Composition {
+            owner: Some(t.root.index),
+            error: CompositionError::TooFew,
+        })
+    );
+    assert_eq!(
+        edit.extend(t.c.index, occ(1, t.c)),
+        Err(PositionedError::Atom(t.c.index))
+    );
+    #[cfg(any(debug_assertions, feature = "test-api"))]
+    assert_eq!(
+        edit.extend(t.root.index, occ(2, t.ab)),
+        Err(PositionedError::OverlapMismatch {
+            owner: t.root.index,
+            left: occ(0, t.root),
+            right: occ(2, t.ab),
+        })
+    );
+    assert_eq!(
+        edit.finish(),
+        Publication {
+            created: vec![],
+            edits: vec![],
+        }
+    );
+    assert_eq!(view.generation(), generation, "rejections do not mutate");
+    assert_eq!(view.vertex(t.root).unwrap().width(), 3);
+    assert_eq!(composition_of(&view, t.root), old);
+    for o in &old {
+        let child = view.vertex(o.child).unwrap();
+        assert!(child.is_parent_at(t.root.index, o.offset));
+    }
+    assert_eq!(view.vertex(t.abca).unwrap().parents().count(), 0);
 }

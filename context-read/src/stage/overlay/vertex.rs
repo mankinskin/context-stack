@@ -35,6 +35,7 @@ use context_trace::{
     GraphKind,
     positioned::{
         NodeRef,
+        Occurrence,
         PositionedVertex,
         raw,
         VertexNode,
@@ -316,6 +317,22 @@ impl<G: GraphKind> raw::VertexWrite for OverlayVertexMut<'_, G> {
                 vertex.index()
             ),
             VertexMut::Staged(vertex) => vertex.width = width,
+        }
+    }
+    fn extend_composition(
+        &mut self,
+        occurrence: Occurrence<StageIndex>,
+    ) -> Vec<Occurrence<StageIndex>> {
+        match &mut self.0 {
+            VertexMut::Base { vertex, .. } => panic!(
+                "the width of committed vertex {} is immutable",
+                vertex.index()
+            ),
+            VertexMut::Staged(vertex) => raw::extend_node(
+                &mut vertex.node,
+                &mut vertex.width,
+                occurrence,
+            ),
         }
     }
     fn link_parent(

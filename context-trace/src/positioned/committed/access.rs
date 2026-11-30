@@ -33,6 +33,7 @@ use crate::{
     positioned::{
         model::{
             Composition,
+            Occurrence,
             PositionedVertex,
             VertexNode,
         },
@@ -266,6 +267,12 @@ impl<G: GraphKind> raw::VertexWrite for &mut PositionedVertex<G> {
         width: TokenWidth,
     ) {
         self.width = width;
+    }
+    fn extend_composition(
+        &mut self,
+        occurrence: Occurrence,
+    ) -> Vec<Occurrence> {
+        raw::extend_node(&mut self.node, &mut self.width, occurrence)
     }
     fn link_parent(
         &mut self,

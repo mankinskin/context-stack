@@ -2,7 +2,10 @@
 //! occurrences and extension of staged vertices.
 
 #[cfg(any(debug_assertions, feature = "test-api"))]
-use context_trace::positioned::check::check_overlap_closure;
+use context_trace::positioned::{
+    CompositionRead,
+    check::check_overlap_closure,
+};
 #[cfg(debug_assertions)]
 use context_trace::positioned::check::composed_label;
 use super::{
@@ -15,9 +18,13 @@ use context_trace::positioned::check::{
 };
 use context_trace::{
     AtomOf,
-    graph::vertex::has_vertex_index::ToToken,
+    graph::vertex::{
+        has_vertex_index::ToToken,
+        wide::Wide,
+    },
     positioned::{
         Composition,
+        CompositionError,
         GraphRead,
         GraphWrite,
         maximal,
@@ -168,29 +175,39 @@ impl<'g, S: GraphWrite + ?Sized> GraphEdit<'g, S> {
         vertex: S::Index,
         occurrence: Occurrence<S::Index>,
     ) -> Result<Token<S::Index>, Error<S>> {
-        let (width, old) = self.composite(vertex)?;
-        let node = expect_vertex(&*self.graph, vertex)?;
-        if node.state() != VertexState::Staged {
-            return Err(PositionedError::NotStaged(vertex));
-        }
-        if node.parents().next().is_some() {
-            return Err(PositionedError::HasParents(vertex));
-        }
+        let width = {
+            let node = expect_vertex(&*self.graph, vertex)?;
+            if node.node().composite().is_none() {
+                return Err(PositionedError::Atom(vertex));
+            }
+            if node.state() != VertexState::Staged {
+                return Err(PositionedError::NotStaged(vertex));
+            }
+            if node.parents().next().is_some() {
+                return Err(PositionedError::HasParents(vertex));
+            }
+            node.width()
+        };
         if occurrence.offset.0 > width.0 || occurrence.end().0 <= width.0 {
             return Err(PositionedError::OutsideVertex { vertex, occurrence });
         }
         check_child(&*self.graph, &occurrence)?;
-        let mut union = old.clone();
-        union.push(occurrence);
-        let composition =
-            Composition::new(maximal(union)).map_err(|error| {
-                PositionedError::Composition {
-                    owner: Some(vertex),
-                    error,
-                }
-            })?;
+        // `occurrence` would contain every old occurrence: the union's
+        // maximal cover is `occurrence` alone, which `Composition::new`
+        // rejects.
+        if occurrence.offset.0 == 0 {
+            return Err(PositionedError::Composition {
+                owner: Some(vertex),
+                error: CompositionError::TooFew,
+            });
+        }
+        // The union path the in-place write must agree with.
         #[cfg(any(debug_assertions, feature = "test-api"))]
-        {
+        let expected = {
+            let (_, mut union) = self.composite(vertex)?;
+            union.push(occurrence);
+            let composition = Composition::new(maximal(union))
+                .expect("a checked tail extension is a composition");
             let whole = Occurrence::new(0, Token::new(vertex, width));
             self.check_agrees(vertex, whole, occurrence)?;
             check_overlap_closure(
@@ -198,18 +215,32 @@ impl<'g, S: GraphWrite + ?Sized> GraphEdit<'g, S> {
                 vertex,
                 composition.occurrences().iter().copied(),
             )?;
-        }
-        let new_width = composition.width();
+            composition
+        };
         #[cfg(debug_assertions)]
         let label = composed_label(
             &*self.graph,
-            composition.occurrences().iter().copied(),
+            expected.occurrences().iter().copied(),
         );
-        self.recompose(vertex, &old, composition);
-        let mut handle = self.vertex_mut(vertex);
-        handle.set_width(new_width);
-        #[cfg(debug_assertions)]
-        handle.set_label(label);
-        Ok(Token::new(vertex, new_width))
+
+        self.mutate();
+        let dropped = {
+            let mut handle = self.vertex_mut(vertex);
+            #[cfg(debug_assertions)]
+            handle.set_label(label);
+            handle.extend_composition(occurrence)
+        };
+        #[cfg(any(debug_assertions, feature = "test-api"))]
+        debug_assert!(
+            self.graph
+                .vertex(vertex)
+                .and_then(|v| v.node().composite())
+                .is_some_and(|c| c.occurrences().eq(
+                    expected.occurrences().iter().copied()
+                )),
+            "in-place extension differs from the union path"
+        );
+        self.relink(vertex, dropped, vec![occurrence]);
+        Ok(Token::new(vertex, TokenWidth(occurrence.end().0)))
     }
 }

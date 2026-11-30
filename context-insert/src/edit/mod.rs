@@ -238,14 +238,25 @@ impl<'g, S: GraphWrite + ?Sized> GraphEdit<'g, S> {
             return;
         }
         self.mutate();
+        self.vertex_mut(vertex)
+            .set_node(VertexNode::Composite(composition));
+        self.relink(vertex, removed, added);
+    }
+
+    /// After the composition of `vertex` lost `removed` and gained `added`:
+    /// update the parent links of their children and record the change.
+    fn relink(
+        &mut self,
+        vertex: S::Index,
+        removed: Vec<Occurrence<S::Index>>,
+        added: Vec<Occurrence<S::Index>>,
+    ) {
         for occurrence in &removed {
             self.unlink(vertex, occurrence);
         }
         for occurrence in &added {
             self.link(vertex, occurrence);
         }
-        self.vertex_mut(vertex)
-            .set_node(VertexNode::Composite(composition));
         self.touched.insert(vertex);
         if self.created.iter().any(|token| token.index == vertex) {
             return;
