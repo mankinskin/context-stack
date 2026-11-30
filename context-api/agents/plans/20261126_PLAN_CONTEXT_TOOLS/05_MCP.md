@@ -51,6 +51,11 @@ agent's reads appear as `graph_changed` events in the shell and the viewer).
 Local mode auto-discovers a server like the CLI (stage 4 §4.3) when the
 graph is held by one.
 
+Local mode caches graphs without holding their locks (`SessionConfig::lease`):
+agent hosts start one stdio server per chat session and keep idle ones alive,
+so several servers share a store. Queries take no lock and reload a graph
+another process saved; writes lock it exclusively only while they run.
+
 Optional later: MCP streamable HTTP transport mounted in the stage-3 server
 (`/v1/mcp`, rmcp `transport-streamable-http-server`), so remote agents need
 no local process. Not part of this stage's gate.

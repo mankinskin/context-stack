@@ -71,11 +71,14 @@ impl McpConfig {
         }
     }
 
-    /// The configuration of the local [`Session`]: graphs stay open (and
-    /// locked) between tool calls and every write is saved immediately.
+    /// The configuration of the local [`Session`]: graphs stay cached
+    /// between tool calls but are locked only while a write runs (lease
+    /// mode), and every write is saved immediately. Agent hosts start one
+    /// server per session, so several servers share a store.
     pub fn session_config(&self) -> SessionConfig {
         let mut config = SessionConfig::new(self.store_dir.clone());
         config.keep_open = true;
+        config.lease = true;
         config.save = SaveMode::OnWrite;
         config.allow_fs = self.allow_fs.clone();
         config.render_cap = self.render_cap;

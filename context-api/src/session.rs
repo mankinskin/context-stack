@@ -3,12 +3,17 @@
 use std::{
     collections::HashMap,
     fs,
+    ops::{
+        Deref,
+        DerefMut,
+    },
     path::PathBuf,
     sync::{
         Arc,
         Mutex,
         MutexGuard,
         RwLock,
+        TryLockError,
         atomic::{
             AtomicBool,
             Ordering,
@@ -55,6 +60,7 @@ use crate::{
         GraphSummary,
         ReadReport,
         SavePolicy,
+        SaveReport,
     },
 };
 
@@ -77,6 +83,13 @@ pub struct SessionConfig {
     /// shell). When false, every command opens and closes the graphs it
     /// uses (one-shot CLI).
     pub keep_open: bool,
+    /// With `keep_open`: keep graphs in memory but hold no file lock
+    /// between commands, so several processes can share a graph (one MCP
+    /// server per agent session). Queries take no lock and reload the
+    /// graph when another process saved it; mutations hold the exclusive
+    /// lock only while they run, reload a stale graph first and always
+    /// save before releasing it.
+    pub lease: bool,
     /// `Input::File` paths are allowed below this directory; `None` refuses
     /// file inputs.
     pub allow_fs: Option<PathBuf>,
@@ -95,6 +108,7 @@ impl SessionConfig {
             store_dir: store_dir.into(),
             save: SaveMode::OnWrite,
             keep_open: false,
+            lease: false,
             allow_fs: None,
             render_cap: None,
             max_visited_cap: None,
@@ -145,6 +159,35 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The writer slot of a graph, exclusively locked for one mutating command.
+/// In lease mode the file lock is released when the command ends.
+struct Writer<'a> {
+    open: MutexGuard<'a, OpenGraph>,
+    lease: bool,
+}
+
+impl Deref for Writer<'_> {
+    type Target = OpenGraph;
+
+    fn deref(&self) -> &OpenGraph {
+        &self.open
+    }
+}
+
+impl DerefMut for Writer<'_> {
+    fn deref_mut(&mut self) -> &mut OpenGraph {
+        &mut self.open
+    }
+}
+
+impl Drop for Writer<'_> {
+    fn drop(&mut self) {
+        if self.lease {
+            self.open.release();
+        }
+    }
+}
+
 /// Executes [`Request`]s against the graphs of one store.
 ///
 /// `execute` takes `&self`, so a server can run queries concurrently.
@@ -167,6 +210,11 @@ impl Session {
 
     pub fn config(&self) -> &SessionConfig {
         &self.config
+    }
+
+    /// Whether graphs are cached without holding their file locks.
+    fn leased(&self) -> bool {
+        self.config.keep_open && self.config.lease
     }
 
     pub fn store(&self) -> &GraphStore {
@@ -263,7 +311,7 @@ impl Session {
         for slot in slots {
             let mut open = lock(&slot.open);
             if open.is_dirty() {
-                match open.save() {
+                match self.save_open(&mut open) {
                     Ok(_) => self.emit(Event::Saved {
                         graph: slot.location.name.clone(),
                         generation: open.meta.generation,
@@ -308,6 +356,21 @@ impl Session {
 
     // ── slots ───────────────────────────────────────────────────────
 
+    /// Save a graph outside a mutating command (shutdown, close): a leased
+    /// graph is locked for the save only.
+    fn save_open(
+        &self,
+        open: &mut OpenGraph,
+    ) -> Result<SaveReport, ApiError> {
+        if !self.leased() {
+            return open.save();
+        }
+        open.acquire(&self.store)?;
+        let report = open.save();
+        open.release();
+        report
+    }
+
     fn open_slot(
         &self,
         location: &GraphLocation,
@@ -316,7 +379,8 @@ impl Session {
     }
 
     /// The open graph, opening it (shared or exclusive by `mode`; always
-    /// exclusive when graphs are kept open).
+    /// exclusive when graphs are kept open, unlocked in lease mode, where
+    /// [`Self::writer`] locks it per mutation).
     fn slot(
         &self,
         graph: &str,
@@ -324,8 +388,10 @@ impl Session {
     ) -> Result<Arc<GraphSlot>, ApiError> {
         let location = self.store.resolve(graph)?;
         if let Some(slot) = self.open_slot(&location) {
-            // Not under the `graphs` lock: a running read holds `open`.
-            if mode == OpenMode::Exclusive {
+            if self.leased() {
+                self.refresh(&slot)?;
+            } else if mode == OpenMode::Exclusive {
+                // Not under the `graphs` lock: a running read holds `open`.
                 lock(&slot.open).upgrade(&self.store)?;
             }
             return Ok(slot);
@@ -335,16 +401,80 @@ impl Session {
             // Opened concurrently; kept-open slots are exclusive.
             return Ok(slot.clone());
         }
-        let mode = if self.config.keep_open {
-            OpenMode::Exclusive
+        let open = if self.leased() {
+            self.store.load(graph)?
+        } else if self.config.keep_open {
+            self.store.open(graph, OpenMode::Exclusive)?
         } else {
-            mode
+            self.store.open(graph, mode)?
         };
-        let slot = Arc::new(GraphSlot::new(self.store.open(graph, mode)?));
+        let slot = Arc::new(GraphSlot::new(open));
         if self.config.keep_open {
             graphs.insert(location.path, slot.clone());
         }
         Ok(slot)
+    }
+
+    /// Lease mode: reload a cached graph that another process saved. Skipped
+    /// while a command of this session holds the writer slot (it holds the
+    /// file lock, so the file cannot have changed).
+    fn refresh(
+        &self,
+        slot: &Arc<GraphSlot>,
+    ) -> Result<(), ApiError> {
+        let mut open = match slot.open.try_lock() {
+            Ok(open) => open,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) => return Ok(()),
+        };
+        match open.refresh() {
+            Ok(true) => slot.publish(&open),
+            Ok(false) => {},
+            Err(err) => {
+                drop(open);
+                self.drop_slot(slot);
+                return Err(err);
+            },
+        }
+        Ok(())
+    }
+
+    /// Remove `slot` from the open graphs unless it was replaced meanwhile.
+    fn drop_slot(
+        &self,
+        slot: &Arc<GraphSlot>,
+    ) {
+        let mut graphs = lock(&self.graphs);
+        if graphs.get(&slot.location.path).is_some_and(|open| Arc::ptr_eq(open, slot)) {
+            graphs.remove(&slot.location.path);
+        }
+    }
+
+    /// The writer slot of a graph for one mutating command; in lease mode
+    /// it takes the exclusive file lock (reloading a graph saved by another
+    /// process) until the returned guard drops.
+    fn writer<'a>(
+        &self,
+        slot: &'a Arc<GraphSlot>,
+    ) -> Result<Writer<'a>, ApiError> {
+        let mut open = lock(&slot.open);
+        if self.leased() {
+            match open.acquire(&self.store) {
+                Ok(true) => slot.publish(&open),
+                Ok(false) => {},
+                Err(err) => {
+                    drop(open);
+                    if matches!(err, ApiError::GraphNotFound { .. }) {
+                        self.drop_slot(slot);
+                    }
+                    return Err(err);
+                },
+            }
+        }
+        Ok(Writer {
+            open,
+            lease: self.leased(),
+        })
     }
 
     /// Close this session's slot of a graph that is about to be replaced or
@@ -421,11 +551,14 @@ impl Session {
             self.release_slot(&location)?;
         }
         let mut graphs = lock(&self.graphs);
-        let open = if save {
+        let mut open = if save {
             self.store.create(graph, overwrite)?
         } else {
             self.store.create_unsaved(graph, overwrite)?
         };
+        if save && self.leased() {
+            open.release();
+        }
         let slot = Arc::new(GraphSlot::new(open));
         if self.config.keep_open {
             graphs.insert(location.path, slot.clone());
@@ -503,11 +636,13 @@ impl Session {
         &self,
         policy: SavePolicy,
     ) -> bool {
-        match policy {
-            SavePolicy::Now => true,
-            SavePolicy::Defer => false,
-            SavePolicy::Auto => self.config.save == SaveMode::OnWrite,
-        }
+        // A leased graph must be saved before its lock is released.
+        self.leased()
+            || match policy {
+                SavePolicy::Now => true,
+                SavePolicy::Defer => false,
+                SavePolicy::Auto => self.config.save == SaveMode::OnWrite,
+            }
     }
 
     // ── commands ────────────────────────────────────────────────────
@@ -544,7 +679,7 @@ impl Session {
             },
             Command::Save { graph } => {
                 let slot = self.slot(&graph, OpenMode::Exclusive)?;
-                let mut open = lock(&slot.open);
+                let mut open = self.writer(&slot)?;
                 let report = open.save()?;
                 slot.publish(&open);
                 self.emit(Event::Saved {
@@ -560,7 +695,7 @@ impl Session {
                 if let Some(slot) = slot {
                     let mut open = lock(&slot.open);
                     if save && open.is_dirty() {
-                        saved = Some(open.save()?);
+                        saved = Some(self.save_open(&mut open)?);
                     }
                 }
                 Ok(CommandResult::Closed {
@@ -667,7 +802,7 @@ impl Session {
                 let location = self.store.resolve(&graph)?;
                 let (meta, imported) = ops::export::import(&location.name, data)?;
                 let slot = self.create_slot(&graph, overwrite)?;
-                let mut open = lock(&slot.open);
+                let mut open = self.writer(&slot)?;
                 *slot.graph.write() = imported;
                 open.meta.inputs = meta.inputs;
                 open.mark_dirty();
@@ -767,7 +902,7 @@ impl Session {
             });
         }
 
-        let mut open = lock(&slot.open);
+        let mut open = self.writer(&slot)?;
         let before = slot.graph.read().vertex_count();
         let saving = emit.map(|_| ops::read::saving_event(&name, id, &items));
         let mut meta = open.meta.clone();
@@ -1077,6 +1212,50 @@ mod tests {
         assert!(events.iter().any(|e| matches!(e, Event::GraphChanged { new_inputs, .. } if new_inputs == &[0])));
         assert!(events.iter().any(|e| matches!(e, Event::ReadProgress { chars: 6, total: 6, .. })));
         assert!(events.iter().any(|e| matches!(e, Event::Saved { .. })));
+    }
+
+    fn leased(dir: &std::path::Path) -> Session {
+        let mut config = SessionConfig::new(dir);
+        config.keep_open = true;
+        config.lease = true;
+        Session::new(config)
+    }
+
+    fn search_count(
+        session: &Session,
+        graph: &str,
+        query: &str,
+    ) -> Result<CommandResult, crate::ErrorResponse> {
+        run(session, Command::Search { graph: graph.into(), query: query.into(), view: Default::default(), limits: Default::default() })
+    }
+
+    /// Several lease sessions (one MCP server per agent session) share a
+    /// graph: none holds a lock between commands, queries see the other
+    /// sessions' saves, and an exclusive holder blocks only writes.
+    #[test]
+    fn leased_sessions_share_graphs() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (leased(dir.path()), leased(dir.path()));
+        run(&a, Command::Create { graph: "g".into(), inputs: vec![text("abcabc")], split: Split::None, overwrite: false }).unwrap();
+        assert_eq!(info(&b, "g").input_count, 1);
+        run(&b, read("g", vec![text("xyzxyz")])).unwrap();
+        assert!(search_count(&a, "g", "xyz").is_ok());
+        assert_eq!(info(&a, "g").input_count, 2);
+        run(&a, read("g", vec![text("abxy")])).unwrap();
+        assert_eq!(info(&b, "g").input_count, 3);
+
+        let holder = Session::new(SessionConfig { keep_open: true, ..SessionConfig::new(dir.path()) });
+        run(&holder, read("g", vec![text("qq")])).unwrap();
+        assert_eq!(info(&a, "g").input_count, 4);
+        assert!(search_count(&a, "g", "abc").is_ok());
+        assert_eq!(run(&a, read("g", vec![text("zz")])).unwrap_err().kind, ErrorKind::Locked);
+        drop(holder);
+        run(&a, read("g", vec![text("zz")])).unwrap();
+        assert_eq!(info(&b, "g").input_count, 5);
+
+        run(&b, Command::Delete { graph: "g".into() }).unwrap();
+        assert_eq!(run(&a, Command::Info { graph: "g".into() }).unwrap_err().kind, ErrorKind::NotFound);
+        assert!(a.open_graphs().is_empty());
     }
 
     type Recorded = Arc<StdMutex<Vec<Event>>>;

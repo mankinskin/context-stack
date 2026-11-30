@@ -267,10 +267,11 @@ impl GraphStore {
         }
         Ok(OpenGraph {
             meta: GraphMeta::new(&location.name),
+            stamp: FileStamp::of(&location.path),
             location,
             graph: PositionedGraphRef::new(PositionedGraph::default()),
             mode: OpenMode::Exclusive,
-            lock,
+            lock: Some(lock),
             dirty: true,
         })
     }
@@ -288,13 +289,39 @@ impl GraphStore {
             });
         }
         let lock = self.lock(&location, mode)?;
+        let stamp = FileStamp::of(&location.path);
         let (meta, graph) = file::read(&location.path)?;
         Ok(OpenGraph {
             location,
             meta,
             graph: PositionedGraphRef::new(graph),
             mode,
-            lock,
+            lock: Some(lock),
+            stamp,
+            dirty: false,
+        })
+    }
+
+    /// Load a graph without locking it (see [`OpenGraph::release`]): saves
+    /// replace the file atomically, so the read sees one complete version
+    /// even while another process holds the graph.
+    pub fn load(
+        &self,
+        graph: &str,
+    ) -> Result<OpenGraph, ApiError> {
+        let location = self.resolve(graph)?;
+        self.check_legacy(graph)?;
+        let stamp = FileStamp::of(&location.path).ok_or_else(|| ApiError::GraphNotFound {
+            graph: location.name.clone(),
+        })?;
+        let (meta, graph) = file::read(&location.path)?;
+        Ok(OpenGraph {
+            location,
+            meta,
+            graph: PositionedGraphRef::new(graph),
+            mode: OpenMode::Shared,
+            lock: None,
+            stamp: Some(stamp),
             dirty: false,
         })
     }
@@ -383,6 +410,31 @@ fn summary(
     }
 }
 
+/// Identity of one saved version of a graph file: saves replace the file
+/// (new inode, size or mtime), so a changed stamp means another process
+/// saved meanwhile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    inode: (u64, u64),
+}
+
+impl FileStamp {
+    fn of(path: &Path) -> Option<Self> {
+        let metadata = fs::metadata(path).ok()?;
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Some(Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+            #[cfg(unix)]
+            inode: (metadata.dev(), metadata.ino()),
+        })
+    }
+}
+
 /// A graph loaded in memory with its lock.
 #[derive(Debug)]
 pub struct OpenGraph {
@@ -390,8 +442,10 @@ pub struct OpenGraph {
     pub meta: GraphMeta,
     pub graph: PositionedGraphRef,
     mode: OpenMode,
-    /// Held for its lock (released on drop).
-    lock: File,
+    /// Held for its lock (released on drop); `None` while released.
+    lock: Option<File>,
+    /// The file version the graph was loaded from or last saved as.
+    stamp: Option<FileStamp>,
     dirty: bool,
 }
 
@@ -419,9 +473,12 @@ impl OpenGraph {
         store: &GraphStore,
     ) -> Result<(), ApiError> {
         if self.mode == OpenMode::Shared {
-            if FileExt::try_lock_exclusive(&self.lock).is_err() {
+            let Some(lock) = &self.lock else {
+                return self.acquire(store).map(|_| ());
+            };
+            if FileExt::try_lock_exclusive(lock).is_err() {
                 // A failed flock conversion drops the shared lock; take it again.
-                FileExt::try_lock_shared(&self.lock).map_err(|_| {
+                FileExt::try_lock_shared(lock).map_err(|_| {
                     ApiError::Internal(format!(
                         "lost the shared lock of graph '{}'; reopen it",
                         self.name()
@@ -432,6 +489,49 @@ impl OpenGraph {
             self.mode = OpenMode::Exclusive;
         }
         Ok(())
+    }
+
+    /// Drop the file lock but keep the graph in memory, so other processes
+    /// can open the graph between commands. Unsaved changes may be lost:
+    /// the next [`Self::refresh`] replaces them by a newer file version.
+    pub fn release(&mut self) {
+        self.lock = None;
+        self.mode = OpenMode::Shared;
+    }
+
+    /// Take the exclusive lock of a released graph and reload it if
+    /// another process saved meanwhile. Returns whether it reloaded.
+    pub fn acquire(
+        &mut self,
+        store: &GraphStore,
+    ) -> Result<bool, ApiError> {
+        if self.lock.is_some() {
+            self.upgrade(store)?;
+            return Ok(false);
+        }
+        self.lock = Some(store.lock(&self.location, OpenMode::Exclusive)?);
+        self.mode = OpenMode::Exclusive;
+        self.refresh().inspect_err(|_| self.release())
+    }
+
+    /// Reload the graph if its file changed since it was loaded or saved.
+    /// Returns whether it reloaded; `GraphNotFound` if the file was deleted.
+    pub fn refresh(&mut self) -> Result<bool, ApiError> {
+        let stamp = FileStamp::of(&self.location.path);
+        if stamp == self.stamp {
+            return Ok(false);
+        }
+        if stamp.is_none() {
+            return Err(ApiError::GraphNotFound {
+                graph: self.location.name.clone(),
+            });
+        }
+        let (meta, graph) = file::read(&self.location.path)?;
+        *self.graph.write() = graph;
+        self.meta = meta;
+        self.stamp = stamp;
+        self.dirty = false;
+        Ok(true)
     }
 
     /// Refresh the metadata counts from the graph.
@@ -460,6 +560,7 @@ impl OpenGraph {
             file::encode(&self.meta, &graph)?
         };
         file::write_atomic(&self.location.path, &bytes)?;
+        self.stamp = FileStamp::of(&self.location.path);
         self.dirty = false;
         Ok(SaveReport {
             path: self.location.path.display().to_string(),
