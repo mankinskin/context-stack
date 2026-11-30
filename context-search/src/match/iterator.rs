@@ -65,11 +65,11 @@ impl<'g, G: GraphRead + ?Sized, K: SearchKind> SearchIterator<'g, G, K> {
         let Some(node) = self.queue.pop() else {
             return BfsStepResult::Empty;
         };
-        match NodeConsumer::<G, K>::new(node, self.graph()).consume() {
-            NodeResult::QueueMore(next) => {
-                self.queue.extend(next);
-                BfsStepResult::Expanded
-            },
+        let queue = &mut self.queue;
+        match NodeConsumer::<G, K>::new(node, self.trace_ctx.graph)
+            .consume(&mut |next| queue.push(next))
+        {
+            NodeResult::Expanded => BfsStepResult::Expanded,
             NodeResult::FoundMatch(state) => {
                 #[cfg(any(test, feature = "test-api"))]
                 self.probe_equal_width(state.child.current().child_state.root().width.0);
@@ -93,17 +93,15 @@ impl<'g, G: GraphRead + ?Sized, K: SearchKind> SearchIterator<'g, G, K> {
                 crate::search::stats::record_equal_width_candidate();
                 let mut pending = vec![self.queue.pop().expect("peeked")];
                 while let Some(node) = pending.pop() {
-                    match NodeConsumer::<G, K>::new(node, graph).consume() {
-                        NodeResult::FoundMatch(_) => {
-                            crate::search::stats::record_equal_width_first_match()
-                        },
-                        // Decompositions of the same first comparison;
-                        // raised parents are wider roots.
-                        NodeResult::QueueMore(next) => pending.extend(
-                            next.into_iter()
-                                .filter(|node| matches!(node, SearchNode::ChildCandidate(_))),
-                        ),
-                        NodeResult::Skip => {},
+                    // Decompositions of the same first comparison (in
+                    // their order); raised parents are wider roots.
+                    let result = NodeConsumer::<G, K>::new(node, graph).consume(&mut |next| {
+                        if matches!(next, SearchNode::ChildCandidate(_)) {
+                            pending.push(next);
+                        }
+                    });
+                    if let NodeResult::FoundMatch(_) = result {
+                        crate::search::stats::record_equal_width_first_match();
                     }
                 }
             }

@@ -584,3 +584,50 @@ fn chained_searches_equal_fresh_searches() {
     }
     eprintln!("chained: {texts} texts, {chains} continuations");
 }
+
+/// FNV-1a over `bytes`, folded into `hash`.
+fn fnv(hash: &mut u64, bytes: &[u8]) {
+    for &b in bytes {
+        *hash = (*hash ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
+    }
+}
+
+/// Differential test of the queue storage: the popped queue keys (root
+/// width, tie key, push counter) of every atom query in every tie order,
+/// and the search counters, are pinned to the values of the by-value heap
+/// (commit 5feb99b).
+#[test]
+fn queue_pop_order_is_pinned() {
+    let mut hash = 0xcbf2_9ce4_8422_2325;
+    let (mut searches, mut pops) = (0usize, 0usize);
+    for f in fixture_graphs() {
+        for (_, queries) in atom_queries(&f) {
+            for query in &queries {
+                for order in [
+                    TieOrder::Insertion,
+                    TieOrder::Ascending,
+                    TieOrder::Descending,
+                ] {
+                    crate::r#match::take_pop_trace();
+                    let result = with_tie_order(order, || f.graph.find_ancestor(query.chars()));
+                    let trace = crate::r#match::take_pop_trace();
+                    searches += 1;
+                    pops += trace.len();
+                    fnv(
+                        &mut hash,
+                        format!("{trace:?}{:?}", last_search_stats()).as_bytes(),
+                    );
+                    fnv(
+                        &mut hash,
+                        format!("{:?}", result.map(|r| r.path().clone())).as_bytes(),
+                    );
+                }
+            }
+        }
+    }
+    eprintln!("queue order: {searches} searches, {pops} pops, digest {hash:#x}");
+    assert_eq!(
+        (searches, pops, hash),
+        (191_499, 785_316, 0x3478_ea47_220a_0a42)
+    );
+}
