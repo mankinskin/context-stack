@@ -1,8 +1,16 @@
 //! The rmcp server handler and its tools.
 
 use std::{
+    future::Future,
     path::Path,
-    sync::Arc,
+    sync::{
+        Arc,
+        Mutex,
+    },
+    time::{
+        Duration,
+        Instant,
+    },
 };
 
 use context_api::{
@@ -10,7 +18,12 @@ use context_api::{
     Command,
     ErrorKind,
     ErrorResponse,
+    Eta,
+    EventSink,
     Outcome,
+    ProgressPhase,
+    ProgressSnapshot,
+    ProgressTracker,
     Request,
     Response,
     types::{
@@ -25,6 +38,8 @@ use context_api::{
 };
 use rmcp::{
     ErrorData as McpError,
+    Peer,
+    RoleServer,
     ServerHandler,
     handler::server::{
         router::tool::ToolRouter,
@@ -34,6 +49,9 @@ use rmcp::{
         CallToolResult,
         Content,
         Implementation,
+        Meta,
+        ProgressNotificationParam,
+        ProgressToken,
         ServerCapabilities,
         ServerInfo,
     },
@@ -143,15 +161,57 @@ impl ContextServer {
         })
     }
 
+    /// Run a request, with progress notifications when the client asked
+    /// for them (a progress token) and the command reads.
+    async fn run_with(
+        &self,
+        request: Request,
+        progress: Option<ProgressTarget>,
+    ) -> Response {
+        match progress {
+            Some(target) if reads(&request.command) =>
+                self.run_observed(request, target.token, target.peer).await,
+            _ => self.run(request).await,
+        }
+    }
+
+    /// [`Self::run`] with `notifications/progress` for `token` sent to
+    /// `peer`. Returns only after the last notification was sent.
+    async fn run_observed(
+        &self,
+        request: Request,
+        token: ProgressToken,
+        peer: Peer<RoleServer>,
+    ) -> Response {
+        observe(self.backend.clone(), request, token, PROGRESS_INTERVAL, move |param| {
+            let peer = peer.clone();
+            async move {
+                if let Err(err) = peer.notify_progress(param).await {
+                    tracing::debug!("progress notification failed: {err}");
+                }
+            }
+        })
+        .await
+    }
+
     /// Run a typed tool's command and convert the response.
     async fn typed(
         &self,
         command: Command,
     ) -> CallToolResult {
+        self.typed_with(command, None).await
+    }
+
+    async fn typed_with(
+        &self,
+        command: Command,
+        progress: Option<ProgressTarget>,
+    ) -> CallToolResult {
         if let Err(response) = self.check(&command) {
             return self.result(*response);
         }
-        let mut response = self.run(Request::new(command)).await;
+        let mut response =
+            self.run_with(Request::new(command), progress).await;
         self.rewrite_hint(&mut response);
         self.result(response)
     }
@@ -286,6 +346,183 @@ fn error_response(
     }
 }
 
+/// Minimum time between two progress notifications of one request.
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
+
+/// Where the progress of a tool call goes: the client's progress token.
+struct ProgressTarget {
+    token: ProgressToken,
+    peer: Peer<RoleServer>,
+}
+
+impl ProgressTarget {
+    fn new(
+        meta: &Meta,
+        peer: Peer<RoleServer>,
+    ) -> Option<Self> {
+        meta.get_progress_token()
+            .map(|token| Self { token, peer })
+    }
+}
+
+/// Commands with read progress.
+fn reads(command: &Command) -> bool {
+    matches!(command, Command::Read { .. } | Command::Create { .. })
+}
+
+/// Execute `request` on `backend` in a blocking task while forwarding its
+/// read progress through `send` (see [`forward_progress`]). Returns only
+/// after the forwarder finished, so `send` is never called afterwards.
+async fn observe<S, Fut>(
+    backend: SharedBackend,
+    request: Request,
+    token: ProgressToken,
+    interval: Duration,
+    send: S,
+) -> Response
+where
+    S: FnMut(ProgressNotificationParam) -> Fut,
+    Fut: Future<Output = ()>,
+{
+    let tracker = Arc::new(Mutex::new(ProgressTracker::new(Instant::now())));
+    let (changed, changes) = tokio::sync::watch::channel(());
+    let sink: EventSink = {
+        let tracker = tracker.clone();
+        Arc::new(move |event| {
+            lock(&tracker).update(event, Instant::now());
+            changed.send_modify(|_| ());
+        })
+    };
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let id = request.id;
+    let execute = async move {
+        let response = tokio::task::spawn_blocking(move || {
+            backend.execute_observed(request, sink)
+        })
+        .await
+        .unwrap_or_else(|err| {
+            error_response(
+                id,
+                ErrorKind::Internal,
+                format!("tool task failed: {err}"),
+                None,
+            )
+        });
+        let _ = stop.send(());
+        response
+    };
+    let forward =
+        forward_progress(tracker, changes, stopped, token, interval, send);
+    let (response, ()) = tokio::join!(execute, forward);
+    response
+}
+
+fn lock(tracker: &Mutex<ProgressTracker>) -> std::sync::MutexGuard<'_, ProgressTracker> {
+    tracker.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Send the tracker's state whenever `changes` signals an update, at most
+/// once per `interval` (updates in between are coalesced into the latest
+/// state) and only when the progress value increased. On `stop` the latest
+/// state is sent once more if it is new, then the function returns.
+async fn forward_progress<S, Fut>(
+    tracker: Arc<Mutex<ProgressTracker>>,
+    mut changes: tokio::sync::watch::Receiver<()>,
+    mut stop: tokio::sync::oneshot::Receiver<()>,
+    token: ProgressToken,
+    interval: Duration,
+    mut send: S,
+) where
+    S: FnMut(ProgressNotificationParam) -> Fut,
+    Fut: Future<Output = ()>,
+{
+    let mut last: Option<f64> = None;
+    let mut sent_at: Option<tokio::time::Instant> = None;
+    loop {
+        let mut stopping = tokio::select! {
+            biased;
+            _ = &mut stop => true,
+            changed = changes.changed() => changed.is_err(),
+        };
+        if !stopping && let Some(at) = sent_at {
+            tokio::select! {
+                biased;
+                _ = &mut stop => stopping = true,
+                () = tokio::time::sleep_until(at + interval) => {},
+            }
+        }
+        let snapshot = lock(&tracker).snapshot(Instant::now());
+        if let Some(param) = notification(&snapshot, &token, last) {
+            last = Some(param.progress);
+            send(param).await;
+            sent_at = Some(tokio::time::Instant::now());
+        }
+        if stopping {
+            return;
+        }
+    }
+}
+
+/// The notification for `snapshot`, unless its progress is not above
+/// `last`. Units are chars plus one final unit for saving the graph.
+fn notification(
+    snapshot: &ProgressSnapshot,
+    token: &ProgressToken,
+    last: Option<f64>,
+) -> Option<ProgressNotificationParam> {
+    let progress = match snapshot.phase {
+        ProgressPhase::Saving => snapshot.total + 1,
+        ProgressPhase::Reading | ProgressPhase::Finishing => snapshot.done,
+    } as f64;
+    if last.is_some_and(|last| progress <= last) {
+        return None;
+    }
+    Some(ProgressNotificationParam {
+        progress_token: token.clone(),
+        progress,
+        total: Some((snapshot.total + 1) as f64),
+        message: Some(progress_message(snapshot)),
+    })
+}
+
+/// `input 2/5 chapter-02.txt · ETA ~4m 10s`, `saving graph` or `finishing`.
+fn progress_message(snapshot: &ProgressSnapshot) -> String {
+    match snapshot.phase {
+        ProgressPhase::Saving => "saving graph".into(),
+        ProgressPhase::Finishing => "finishing".into(),
+        ProgressPhase::Reading => {
+            let mut message = String::from("input");
+            if snapshot.inputs > 1
+                && let Some(input) = snapshot.input
+            {
+                message += &format!(" {}/{}", input + 1, snapshot.inputs);
+            }
+            if let Some(label) = &snapshot.label {
+                message += " ";
+                message += label;
+            }
+            message += " · ETA ";
+            message += &eta_text(snapshot.eta);
+            message
+        },
+    }
+}
+
+fn eta_text(eta: Eta) -> String {
+    match eta {
+        Eta::Estimating => "estimating…".into(),
+        Eta::Stalled => "?".into(),
+        Eta::Remaining(remaining) => {
+            let secs = remaining.as_secs();
+            match (secs / 3600, secs / 60 % 60, secs % 60) {
+                (0, 0, s) => format!("~{s}s"),
+                (0, m, s) => format!("~{m}m {s:02}s"),
+                (h, m, _) => format!("~{h}h {m:02}m"),
+            }
+        },
+    }
+}
+
 fn text_inputs(texts: Vec<String>) -> impl Iterator<Item = Input> {
     texts
         .into_iter()
@@ -327,6 +564,8 @@ impl ContextServer {
     )]
     async fn context_create_graph(
         &self,
+        meta: Meta,
+        peer: Peer<RoleServer>,
         Parameters(p): Parameters<CreateGraphParams>,
     ) -> Result<CallToolResult, McpError> {
         let command = if p.texts.is_empty() {
@@ -342,7 +581,8 @@ impl ContextServer {
                 overwrite: p.overwrite,
             }
         };
-        Ok(self.typed(command).await)
+        let progress = ProgressTarget::new(&meta, peer);
+        Ok(self.typed_with(command, progress).await)
     }
 
     #[tool(
@@ -351,6 +591,8 @@ impl ContextServer {
     )]
     async fn context_read(
         &self,
+        meta: Meta,
+        peer: Peer<RoleServer>,
         Parameters(p): Parameters<ReadParams>,
     ) -> Result<CallToolResult, McpError> {
         let mut inputs: Vec<Input> = text_inputs(p.texts).collect();
@@ -372,7 +614,8 @@ impl ContextServer {
             steps: false,
             dry_run: false,
         };
-        Ok(self.typed(command).await)
+        let progress = ProgressTarget::new(&meta, peer);
+        Ok(self.typed_with(command, progress).await)
     }
 
     #[tool(
@@ -446,13 +689,16 @@ impl ContextServer {
     )]
     async fn context_execute(
         &self,
+        meta: Meta,
+        peer: Peer<RoleServer>,
         Parameters(request): Parameters<Request>,
     ) -> Result<CallToolResult, McpError> {
         if let Err(mut response) = self.check(&request.command) {
             response.id = request.id;
             return Ok(self.result(*response));
         }
-        let response = self.run(request).await;
+        let progress = ProgressTarget::new(&meta, peer);
+        let response = self.run_with(request, progress).await;
         Ok(self.result(response))
     }
 
@@ -491,5 +737,98 @@ impl ServerHandler for ContextServer {
             instructions: Some(INSTRUCTIONS.into()),
             ..ServerInfo::default()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rmcp::model::NumberOrString;
+
+    use super::*;
+
+    fn read(text: &str) -> Request {
+        Request::new(Command::Read {
+            graph: "g".into(),
+            inputs: text_inputs(vec![text.into()]).collect(),
+            split: Default::default(),
+            create: true,
+            save: SavePolicy::Auto,
+            steps: false,
+            dry_run: false,
+        })
+    }
+
+    #[tokio::test]
+    async fn observe_forwards_progress_before_returning() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend: SharedBackend =
+            Arc::new(McpConfig::new(dir.path()).local_session());
+        let text = "the quick brown fox jumps over the lazy dog. ".repeat(100);
+        let chars = text.chars().count();
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let recorder = sent.clone();
+        let token = ProgressToken(NumberOrString::Number(7));
+        let response = observe(
+            backend,
+            read(&text),
+            token.clone(),
+            Duration::from_millis(10),
+            move |param| {
+                let recorder = recorder.clone();
+                // A slow client: sends must still finish before the result.
+                async move {
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                    recorder.lock().unwrap().push(param);
+                }
+            },
+        )
+        .await;
+        assert!(response.is_ok(), "{response:?}");
+        assert_eq!(response.id, None);
+        let count = sent.lock().unwrap().len();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent.len(), count, "no notification after the result");
+        assert!(!sent.is_empty());
+        for pair in sent.windows(2) {
+            assert!(pair[0].progress < pair[1].progress, "{sent:?}");
+        }
+        let last = sent.last().unwrap();
+        assert_eq!(last.progress_token, token);
+        assert_eq!(last.total, Some((chars + 1) as f64));
+        assert_eq!(last.progress, (chars + 1) as f64);
+        assert_eq!(last.message.as_deref(), Some("saving graph"));
+    }
+
+    #[test]
+    fn messages() {
+        let mut snapshot = ProgressSnapshot {
+            phase: ProgressPhase::Reading,
+            input: Some(1),
+            inputs: 5,
+            label: Some("chapter-02.txt".into()),
+            done: 10,
+            total: 100,
+            elapsed: Duration::from_secs(3),
+            eta: Eta::Remaining(Duration::from_secs(250)),
+        };
+        assert_eq!(
+            progress_message(&snapshot),
+            "input 2/5 chapter-02.txt · ETA ~4m 10s"
+        );
+        snapshot.inputs = 1;
+        snapshot.eta = Eta::Estimating;
+        assert_eq!(
+            progress_message(&snapshot),
+            "input chapter-02.txt · ETA estimating…"
+        );
+        snapshot.eta = Eta::Stalled;
+        assert_eq!(progress_message(&snapshot), "input chapter-02.txt · ETA ?");
+        let token = ProgressToken(NumberOrString::Number(1));
+        assert!(notification(&snapshot, &token, Some(10.0)).is_none());
+        snapshot.phase = ProgressPhase::Saving;
+        let saving = notification(&snapshot, &token, Some(10.0)).unwrap();
+        assert_eq!((saving.progress, saving.total), (101.0, Some(101.0)));
+        assert_eq!(saving.message.as_deref(), Some("saving graph"));
     }
 }

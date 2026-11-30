@@ -91,6 +91,36 @@ largest list until the JSON fits, and marked:
 The JSON is re-serialized, never cut mid-way (shortened results have sorted
 keys). If nothing can be shortened, the result is a `too_large` error.
 
+### Progress
+
+A `tools/call` of `context_read`, `context_create_graph` (with texts) or
+`context_execute` (`read`/`create` commands) whose request carries a
+progress token (`"_meta": {"progressToken": ...}`) gets
+`notifications/progress` for that token while the inputs are read:
+
+```json
+{"method": "notifications/progress", "params": {"progressToken": 1,
+ "progress": 1200, "total": 3601, "message": "input 2/5 chapter-02.txt · ETA ~4m 10s"}}
+```
+
+- Units are characters plus **one final unit** for saving the graph:
+  `total` = chars of all inputs + 1; while reading `progress` = chars read,
+  the saving notification has `progress` = `total` and the message
+  `saving graph` (`finishing` when no save follows). The ETA reads
+  `ETA estimating…` early on and `ETA ?` when no progress was made for 10 s;
+  `2/5` is omitted for a single input.
+- At most one notification every 250 ms (intermediate states are
+  coalesced), only when `progress` increased.
+- All notifications are sent **before** the tool result; none follows it,
+  and no terminal notification is synthesized (the result signals
+  completion).
+- Works for `texts` and `files` (totals then come from the reader's
+  events), in local and proxy mode (`context-cli mcp --server URL`, via the
+  server's events for that request). Requests without a token get none.
+
+Note: the rmcp client attaches a progress token to every request by
+default.
+
 ### Example calls
 
 ```json
