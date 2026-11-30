@@ -1,6 +1,6 @@
 # Plan: read progress with ETA in the context tools
 
-**Date:** 2026-11-28 · **Status:** 📋 planned ·
+**Date:** 2026-11-28 · **Status:** ✅ implemented (2026-11-30, §9) ·
 **Scope:** `context-api`, `tools/cli/context-cli`, `tools/http/context-http`,
 `tools/mcp/context-mcp`, `packages/context-types` (generated bindings).
 No change to `context-read` or the graph algorithms.
@@ -372,3 +372,45 @@ differs by < 1 % (one `Instant::now()` and an uncontended lock per step).
   segmentation separately.
 - **Compatibility:** a new CLI against an old server sees no events for
   streamed reads (no id) and only gets the final result.
+
+## 9. Outcome (2026-11-30)
+
+Implemented on `feature/read-progress` (stages in §7 order). Verified:
+
+- `cargo test -p context-api -p context-cli -p context-http -p context-mcp`:
+  all pass; `cargo clippy` on the four crates: no warnings on changed
+  lines; `cargo build --workspace --all-targets --exclude
+  context-editor-kernel --exclude sandbox-app`: ok.
+- Manual (§6.2, release build under `script`): 999 B → no bar, 1 000 B →
+  bar; `-q` and piped stderr → no control characters; a 40 kB read (6m 23s)
+  shows ETA and `saving graph…`, then the cleared line and the result; two
+  concurrent remote reads of one served graph each show only their own
+  progress.
+- Overhead (§6.3): 6 kB `create`, 3 runs each: 3.05 s with the bar,
+  3.10 s with `-q`; no measurable difference.
+- Final code review of the branch: no findings.
+
+Deviations from §4–§6:
+
+- The bar width is chosen with the counts, elapsed time and ETA at their
+  widest, so it does not jump during a read (80 columns: an 11-cell bar).
+- `unique_request_id` uses a per-process base plus a counter (no repeats
+  for 2³² calls) instead of fresh nanoseconds per call.
+- The ETA window keeps one anchor sample older than the window, so one long
+  reader step does not reset the estimate; `Stalled` only after some
+  progress (initial segmentation shows `estimating…`).
+- rmcp clients attach a progress token to every request, so they receive
+  notifications for every read; the no-token case is tested on raw
+  JSON-RPC. The proxy test runs `ContextServer::with_backend(RemoteBackend)`
+  in process against a `context-cli serve` child.
+- MCP also reports `finishing` (all chars read, no save follows).
+- A short read can end before the ticker draws its `finishing` /
+  `saving` frame (redraws every 200 ms).
+
+Not verified manually: a > 1 MiB input through the streamed HTTP route
+(hours with the current reader); it is covered by the batched-read test in
+`tools/cli/context-cli/src/backend.rs` with a lowered threshold.
+
+Observed limitation: the ETA underestimates on a single long input because
+reader cost per char grows with the graph (40 kB at 1m 05s: `~2m 40s`
+shown, 5m 18s real); see §8.
