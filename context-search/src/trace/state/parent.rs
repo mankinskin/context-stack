@@ -125,6 +125,22 @@ impl<I: VertexId> ParentState<I> {
         self.path.raise(parent, offset, &self.span);
         self.span = offset + self.span.start.0..offset + width;
     }
+    /// [`Self::path_raise`] on a copy, built directly
+    /// ([`RolePath::raised`](crate::path::RolePath::raised)).
+    pub fn raised(
+        &self,
+        parent: Token<I>,
+        offset: impl Into<AtomPosition>,
+    ) -> Self {
+        let offset = offset.into();
+        let width = self.root().width().0;
+        Self {
+            prev_pos: self.root_pos,
+            root_pos: self.root_pos + (width - self.span.end.0),
+            span: offset + self.span.start.0..offset + width,
+            path: self.path.raised(parent, offset, &self.span),
+        }
+    }
 }
 
 impl<I: VertexId> StateAdvance for ParentState<I> {
