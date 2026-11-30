@@ -1,0 +1,323 @@
+# Plan: Copy Reduction in the Read Path
+
+**Date:** 2026-11-30 · **Status:** 📋 planned ·
+**Branch:** `feature/reader-scaling` (follow-up to
+[20261130_PLAN_READER_SCALING](20261130_PLAN_READER_SCALING.md), replaces its
+task S6)
+
+## 1. Goal
+
+Remove avoidable copies from the read path (reader → insert → search): share
+data instead of copying it where this is easy, and stop rebuilding whole
+vertex compositions for local edits. Search results, insertions and committed
+graphs stay identical. Algorithms are not changed; only how states and queries
+are stored and moved.
+
+## 2. Findings
+
+### 2.1 Method
+
+All numbers come from `read_scaling` (context-read, feature `scaling`) on the
+pinned corpus (reader scaling plan §5.1) at commit c658cdb, release build with
+line tables:
+
+```bash
+CARGO_PROFILE_RELEASE_DEBUG=line-tables-only \
+  cargo build --release -p context-read --features scaling --bin read_scaling
+B=target/release/read_scaling
+```
+
+Three tools, from cheap to precise:
+
+1. **Code search** for copy patterns on the per-step path (`to_vec`,
+   `clone`, `collect`, `extend_from_slice`, `Vec → Arc` conversions). This
+   finds the obvious sites (the per-probe queries) but not where the time
+   goes.
+2. **callgrind** (`valgrind --tool=callgrind`), inclusive cost and caller
+   trees (`callgrind_annotate --tree=caller`) of
+   `__memcpy_avx_unaligned_erms`, `realloc`, `RawVecInner::finish_grow` and
+   `grow_one`. Each memcpy is attributed to the function that issued it, and
+   growth is attributed to the element type of the growing `Vec`.
+3. **DHAT copy mode** (`valgrind --tool=dhat --mode=copy`): total bytes and
+   number of memcpy calls, per stack. Aggregated by the first context-stack
+   frame with the script of task C0.
+
+Type sizes come from `cargo rustc --release -p context-read --features scaling
+--bin read_scaling -- -Zprint-type-sizes` (nightly; generic search types are
+only monomorphized in the binary).
+
+Workloads: `input 32000`, `input 128000` (one long input) and `graph 64000`
+(32 reads of 2k chars into a growing graph, then a probe read).
+
+### 2.2 Baseline (c658cdb)
+
+| Workload | Wall time (median of 3) | callgrind Ir | memcpy share of Ir |
+|---|---|---|---|
+| `input 8000` | – | – | DHAT: 3,075.8 MB in 5.44 M calls |
+| `input 32000` | 0.98 s | 8.40 G | 37.7 % |
+| `input 128000` | 5.48 s | 46.79 G | 42.6 % |
+| `graph 64000` | 1.87 s | 13.43 G | 38.9 % |
+
+### 2.3 Where the copies are
+
+DHAT, `input 8000`, bytes copied by site:
+
+| Site | Bytes | Share |
+|---|---|---|
+| `BinaryHeap<QueueEntry>::pop` | 962 MB | 31.3 % |
+| `BinaryHeap<QueueEntry>::sift_up` | 652 MB | 21.2 % |
+| `SearchQueue::push` | 357 MB | 11.6 % |
+| `SearchIterator::pop_and_process_one` | 249 MB | 8.1 % |
+| `Vec<SearchNode>` collect (`NodeResult::QueueMore`) | 210 MB | 6.8 % |
+| `NodeConsumer::consume` | 152 MB | 5.0 % |
+| `Vec<CompareState>` collect | 101 MB | 3.3 % |
+| `QueryRoot::new` | 36 MB | 1.2 % |
+| `join` / `add_occurrences` | 35 MB / 35 MB | 1.1 % / 1.1 % |
+
+callgrind, inclusive share of Ir:
+
+| Function | 32k | 128k | graph 64k |
+|---|---|---|---|
+| heap `pop` + `sift_up` + `SearchQueue::push` | ≈ 30 % | 32.6 % | 43.8 % |
+| `QueryRoot::new` | 4.9 % | 11.4 % | 3.0 % |
+| `AncestorPolicy::next_batch` | 8.8 % | 8.0 % | 12.3 % |
+| `join` (incl. `add_occurrences`) | 24.6 % | 22.5 % | 5.5 % |
+| `add_occurrences` | 18.3 % | 16.9 % | 3.5 % |
+| `finish_grow` (`Vec` growth) | 9.8 % | 9.9 % | 10.4 % |
+
+Four causes:
+
+**F1 — Search nodes are moved by value through the heap.**
+`QueueEntry` is 648 bytes, `SearchNode` 608 bytes (the enum is sized by
+`CompareState`, 608 bytes; `ParentCompareState` needs only 312). Every heap
+`push` and `pop` moves O(log q) entries with memcpy
+(`context-search/src/match/mod.rs`: `QueueEntry`, `SearchQueue::push`,
+`SearchQueue::pop`). Nodes are moved again by `NodeConsumer::new`/`consume`
+and by `NodeResult::QueueMore(Vec<SearchNode>)` before they are pushed
+(`match/iterator.rs` `pop_and_process_one`). The heap grows from empty for
+every search (`RawVec<QueueEntry>::grow_one`, 50k growths at 32k, 3 %).
+This is the largest copy term at every size and grows with the graph.
+
+**F2 — Every probe copies the rest of the input (former S6).**
+`expand` builds `[postfix] ++ rest` per postfix (`context-read/src/expand.rs`),
+`forward` calls `rest.to_vec()` (`context-read/src/forward.rs`),
+`QueryRoot::new` copies the `Vec` into an `Arc<[Token]>` and sums all widths
+(`context-search/src/path/root.rs`). O(|rest|) per probe while the search reads
+only O(match length) query tokens. Grows with the input: 4.9 % → 11.4 % of Ir
+from 32k to 128k.
+
+**F3 — Raising a parent state clones and then reallocates its path.**
+`AncestorPolicy::next_batch` (`context-search/src/policy.rs`) clones the
+whole `ParentState` per parent (its `StartPath` steps `Vec` with exact
+capacity), then `path_raise` → `RolePath::raise`
+(`context-search/src/path/role_path.rs`) pushes one step, which reallocates
+and copies (`RawVec<OccurrenceLocation>::grow_one`, 1.1 M calls, 4.7 % at
+32k). If the span reaches the border, `raise` clears the steps right after
+they were cloned. `ParentCompareState` additionally clones the query cursor
+(`Checkpointed<QueryCursor>`, 208 bytes, two `Arc` increments) per parent
+(`NodeConsumer::consume`).
+
+**F4 — Insertion rebuilds the whole composition of a split vertex.**
+`GraphEdit::add_occurrences` (`context-insert/src/edit/operations.rs`)
+collects the composition (`composite()`), clones it, appends the new
+occurrences, sorts everything in `maximal` (4.9 % at 128k), re-validates it
+in `Composition::new` (3.8 %) and diffs it in `recompose`. `join`
+(`context-insert/src/join/mod.rs`) also collects the full occurrence list of
+every split vertex and scans it linearly per interval (`inside_child`,
+`pieces`). In a read, the split vertex is often the growing root, so this is
+O(k) per insertion and O(n²) per input, the same pattern that S1/S2 removed
+from `extend`. Not a sharing problem, but the same fix family (local edits
+instead of rebuilds) and the largest input-dependent term at 128k.
+
+Not a copy problem, noted for later (§7): `Navigate::parent_occurrences`
+(`context-trace/src/positioned/store/navigate.rs`) collects and sorts all
+parent occurrences on every call (4.75 % self in `graph 64000`), a
+graph-size-dependent cost.
+
+## 3. Principles
+
+- Search order, results, insertions and committed graphs stay identical
+  (identical `--dump` files). Queue keys and tie order are not changed.
+- Share immutable data (`Arc`, borrowed slices); allocate a new value only
+  when it differs.
+- Vertex-local edits stay vertex-local and checked (graph mutation rules);
+  debug/test-api builds keep a full-rebuild cross-check, as in S2.
+- Every task is measured on its own against the previous commit (§5.2).
+
+## 4. Tasks
+
+### C0 — Measurement tooling and baseline
+
+**Files:** `context-read/agents/scripts/dhat_copies.py` (new),
+this plan §2.2.
+
+- Add the DHAT aggregation script: loads a `dhat --mode=copy` JSON file and
+  prints total bytes, call count and the top N sites by the first
+  `/workspaces/context-stack/` frame outside `src/bin/`.
+- Record the baseline dumps for `input 32000` and `input 128000`
+  (`--dump`), callgrind totals and DHAT totals (table §2.2).
+
+### C1 — Small heap entries (F1)
+
+**Files:** `context-search/src/match/mod.rs`, `match/iterator.rs`.
+
+- Store nodes out of line: `QueueEntry { key, node: Box<SearchNode> }`
+  (≈ 40 bytes), so `sift_up`/`pop` move only the key and a pointer.
+  Alternative if allocations show up in DHAT heap mode: a slab
+  (`Vec<Option<SearchNode>>` + free list) with heap entries `(key, slot)`.
+- `NodeConsumer::consume` pushes into the queue directly (or returns an
+  iterator) instead of collecting `NodeResult::QueueMore(Vec<SearchNode>)`.
+- Reuse the queue's capacity across `SearchState`s where the iterator is
+  rebuilt, or reserve the size of the first parent batch.
+- Pop order is unchanged: the key and the tie order are the same.
+
+**Expected:** most of the ≈ 85 % of copied bytes in §2.3 disappears; heap
+share of Ir (30–44 %) drops to the cost of comparisons.
+
+### C2 — Shared query segment (F2, former S6)
+
+**Files:** `context-search/src/path/root.rs`, `search/searchable.rs`,
+`context-insert/src/insert/mod.rs` (only if a bound changes),
+`context-read/src/read.rs`, `expand.rs`, `forward.rs`.
+
+- `QueryRoot` holds a shared segment instead of an owned pattern:
+  `tokens: Arc<[Token]>`, `start: usize`, `head: Option<Token>` (the probe's
+  postfix in `expand`) and the width from shared prefix sums
+  (`Arc<[usize]>`, computed once per segment). Indexing:
+  `entry 0 → head` (if any), else `tokens[start + i]`.
+- A new `Searchable` impl for a `QuerySegment` value; `Vec<Token>` and
+  `&[Token]` keep working (one copy, as today) for all other callers.
+- The reader converts each `Segment::known` run into a `QuerySegment` once;
+  `expand` passes `segment.at(cursor).with_head(postfix)`, `forward` passes
+  `segment.at(cursor)`.
+- Responses keep sharing the query (`Arc`), so search-state reuse for
+  insertion and adjacent searches is unaffected.
+
+**Expected:** `QueryRoot::new` (11.4 % at 128k, growing with n) → O(1) per
+probe.
+
+### C3 — Raise without clone-and-grow (F3)
+
+**Files:** `context-search/src/policy.rs`, `trace/state/parent.rs`,
+`path/role_path.rs`.
+
+- `ParentState::raised(&self, parent, offset) -> Self` and
+  `RolePath::raised(&self, …) -> Self` build the raised state directly: an
+  empty steps `Vec` if the span reaches the border, else
+  `Vec::with_capacity(len + 1)` + `extend_from_slice` + `push`.
+- `next_batch` uses it instead of `clone()` + `path_raise`.
+
+**Expected:** no `grow_one` reallocations for `OccurrenceLocation`
+(4.7 % at 32k); `next_batch` share falls.
+
+### C4 — Shared cursor per parent batch (F3, measure-gated)
+
+**Files:** `context-search/src/compare/parent.rs`, `match/mod.rs`.
+
+- All parents of one batch carry the same query cursor. Store it once
+  (`Arc<Checkpointed<QueryCursor<…>>>`) and take ownership only when a parent
+  advances into a comparison (`Arc::unwrap_or_clone`).
+- Do this only if, after C1 and C3, DHAT or callgrind still attribute ≥ 2 %
+  to the cursor clones in `consume`.
+
+### C5 — Local composition edits in insert (F4)
+
+**Files:** `context-trace/src/positioned/model/composition.rs`,
+`context-trace/src/positioned/store/write.rs` (+ committed/overlay impls, as
+for `extend_composition`), `context-insert/src/edit/operations.rs`,
+`edit/mod.rs`, `join/mod.rs`.
+
+- `Composition::insert_maximal(added)`: for each added occurrence (sorted),
+  binary-search its position, remove the neighbours it contains, insert it;
+  check the maximal/gap/containment rules only against the new neighbours.
+  Returns the removed occurrences.
+- A vertex-local raw write (like `extend_composition`) applies it in place;
+  `add_occurrences` relinks only removed and added occurrences (`relink`),
+  without `composite()`, `clone`, `maximal` and the full diff.
+- `join` borrows only the window of occurrences that overlaps the split
+  intervals (binary search with `Composition::covering`), and
+  `inside_child`/`pieces` search in that window.
+- Debug/test-api builds compare the in-place result with the old rebuild
+  (`maximal(old ∪ added)`), as `extend` does since S2.
+
+**Expected:** `add_occurrences` (16.9 % at 128k) and most of `join` (22.5 %)
+fall to O(added · log k) per insertion.
+
+### C6 — Measure and record
+
+- Run §5 for every task and record the results in §8.
+- Update the reader scaling plan (§8.2 numbers) and the README of the
+  harness if commands change.
+
+## 5. Validation
+
+### 5.1 Correctness (every task)
+
+```bash
+cargo test -p context-trace -p context-search -p context-insert -p context-read -p context-api   # incl. guard tests
+cargo build --workspace --all-targets --exclude context-editor-kernel --exclude sandbox-app
+$B /tmp/corpus.txt input 32000  --dump /tmp/after32k.json  && cmp /tmp/base32k.json  /tmp/after32k.json
+$B /tmp/corpus.txt input 128000 --dump /tmp/after128k.json && cmp /tmp/base128k.json /tmp/after128k.json
+```
+
+- Identical dumps prove the same tokens and decompositions (the oracle
+  fixtures are checked by the test suites).
+- C1: the search tests that pin tie orders (`TieOrder` ascending/descending)
+  and the exhaustive search tests must pass unchanged.
+- C2: new unit tests for `QuerySegment` indexing (head, start, end of
+  segment, empty rest → `EmptyPatterns`, `SingleIndex`) and a test that a
+  segment query and the equal `Vec` query give equal responses.
+- C3: unit test that `raised` equals `clone()` + `path_raise` for border and
+  non-border spans.
+- C5: unit tests for `insert_maximal` (contained neighbours removed, offset
+  ties, gap rejection, first/last position) and a property test against
+  `maximal(old ∪ added)`.
+
+### 5.2 Performance (every task, against the previous commit)
+
+1. **Bytes copied** (deterministic): DHAT copy mode, `input 8000` and
+   `input 32000`; total bytes, call count and the targeted sites.
+   ```bash
+   valgrind --tool=dhat --mode=copy --dhat-out-file=copy.json $B /tmp/corpus.txt input 8000
+   python3 context-read/agents/scripts/dhat_copies.py copy.json 15
+   ```
+2. **Instructions** (deterministic, ±0.1 %): callgrind total Ir and the
+   inclusive share of the targeted functions (§2.3 table) for
+   `input 32000`, `input 128000`, `graph 64000`.
+3. **Allocations** (C1, C3): DHAT heap mode (`--tool=dhat`), total blocks;
+   C1 must not add more allocations than it removes reallocations, otherwise
+   use the slab.
+4. **Wall time**: median of 3 runs of `input 32000`, `input 128000`,
+   `graph 64000` (probe and total), and one `input 1000000` run at the end
+   (C6), on an otherwise idle machine. Wall time decides only when Ir and
+   wall time disagree in sign.
+
+**Targets** (after all tasks, `input 128000`): bytes copied ≤ 20 % of the
+baseline, Ir ≤ 60 %, wall time ≤ 60 % (≤ 3.3 s); no workload slower.
+
+## 6. Order and dependencies
+
+```
+C0 ──► C1 ──► C3 ──► C4 (gated)
+  ├──► C2
+  └──► C5
+C1..C5 ──► C6
+```
+
+C1/C3/C4 touch the search queue and parent states, C2 touches the query root
+and the reader, C5 touches insert and the composition model; the three lines
+are independent and can be developed in parallel worktrees and merged in the
+order C1, C3, C2, C5 (C2 and C1 both touch `context-search`, different
+files).
+
+## 7. Out of scope
+
+- `Navigate::parent_occurrences` collects and sorts all parents per call
+  (graph-size-dependent). A cached order needs a storage decision (widths of
+  staged parents can change with `extend`); separate plan after C6.
+- E4 (early ETA on long inputs): revisit with the new cost curve after C6.
+- Legacy crates (frozen).
+
+## 8. Results
+
+_To be filled in by C6._

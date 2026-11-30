@@ -1,6 +1,6 @@
 # Plan: reader scaling and a better read ETA
 
-**Date:** 2026-11-30 · **Status:** ✅ implemented (2026-11-30, §8.2; follow-ups S6, E4 open) ·
+**Date:** 2026-11-30 · **Status:** ✅ implemented (2026-11-30, §8.2; follow-up E4 open; S6 moved to 20261130_PLAN_COPY_REDUCTION) ·
 **Scope:** `context-insert` (root edits), `context-trace` (vertex-local
 composition write), manifests of `context-search` and `context-read`
 (release validation), `context-read` (scaling harness), `context-api`
@@ -332,7 +332,11 @@ summed width is cached at construction instead of summed on every
 `root_width` call. This is a representation change only: the search
 architecture is unchanged.
 
-### S6 — Follow-up: query construction per probe (open)
+### S6 — Follow-up: query construction per probe (moved)
+
+**Moved** to [20261130_PLAN_COPY_REDUCTION](20261130_PLAN_COPY_REDUCTION.md)
+(task C2). Its profiling (§2) shows that search-node moves through the queue
+copy more than the queries do.
 
 The 128k profile after S5: memcpy 42% inclusive, `QueryRoot::new` 11%
 (the `Vec` → `Arc` copy), plus `RawVec::finish_grow`/`realloc` about 9%.
