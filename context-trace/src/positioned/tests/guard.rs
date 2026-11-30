@@ -180,3 +180,40 @@ fn crates_depend_only_on_lower_layers() {
         assert!(packages.iter().any(|p| p["name"] == *name), "{name} missing from the workspace");
     }
 }
+
+/// Release builds of downstream crates don't run the debug graph validation
+/// (reader scaling plan S3, D3): no normal dependency on a stack crate
+/// enables `test-api`; tests and benches get it through dev-dependencies.
+/// The frozen `*-legacy` crates are exempt.
+#[test]
+fn no_normal_dependency_enables_test_api() {
+    const STACK: [&str; 4] = ["context-trace", "context-search", "context-insert", "context-read"];
+    let output = std::process::Command::new(env!("CARGO"))
+        .args(["metadata", "--format-version", "1", "--no-deps"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .expect("cargo metadata");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let metadata: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let packages = metadata["packages"].as_array().unwrap();
+    let mut checked = 0;
+    for package in packages {
+        let name = package["name"].as_str().unwrap();
+        if name.ends_with("-legacy") {
+            continue;
+        }
+        for dependency in package["dependencies"].as_array().unwrap() {
+            let dependency_name = dependency["name"].as_str().unwrap();
+            if !dependency["kind"].is_null() || !STACK.contains(&dependency_name) {
+                continue;
+            }
+            assert!(
+                !dependency["features"].as_array().unwrap().iter().any(|f| f == "test-api"),
+                "{name}: the normal dependency on {dependency_name} must not enable test-api \
+                 (use a dev-dependency)"
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 0);
+}

@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [features]
-test-api = []
+test-api = ["context-trace/test-api"]
 
 [dependencies]
 itertools = "^0.14"
@@ -31,7 +31,9 @@ linked-hash-map = "0.5"
 one-of = "0.2"
 maplit = "1.0"
 
-context-trace = { path = "../context-trace", default-features = false, features = ["test-api"] }
+# No `test-api` here (release builds of downstream crates must not validate);
+# tests get it through the dev-dependency below.
+context-trace = { path = "../context-trace", default-features = false }
 strum = {version="0.27.2", features=["derive"]}
 
 [dependencies.pretty_assertions]
@@ -44,3 +46,6 @@ git = "https://github.com/mankinskin/petgraph"
 [dependencies.serde]
 features = ["derive"]
 version = "^1"
+
+[dev-dependencies]
+context-trace = { path = "../context-trace", default-features = false, features = ["test-api"] }
