@@ -15,6 +15,7 @@ use context_trace::{
     Token,
 };
 use context_insert::edit::Publication;
+use context_search::QuerySegment;
 
 use crate::{
     forward::find_complete,
@@ -32,8 +33,9 @@ pub(crate) struct Accepted {
 }
 
 /// The first postfix `P` of `root` (largest first) whose match
-/// `[P] ++ rest` extends beyond `P`. The match is inserted as the expansion
-/// `E`; rejected probes do not edit the graph.
+/// `[P] ++ rest` extends beyond `P` (`rest` is shared, not copied). The
+/// match is inserted as the expansion `E`; rejected probes do not edit the
+/// graph.
 ///
 /// No probe at `cursor == 0` (the start of a known run): the root then ends
 /// with an atom first seen in this read, which occurs only there, so every
@@ -43,7 +45,7 @@ pub(crate) struct Accepted {
 pub(crate) fn expand<H: StageHandle>(
     handle: &mut H,
     root: Token<StageIndex>,
-    rest: &[Token<StageIndex>],
+    rest: &QuerySegment<StageIndex>,
     cursor: usize,
 ) -> Option<Accepted> {
     if cursor == 0 || rest.is_empty() {
@@ -57,9 +59,7 @@ pub(crate) fn expand<H: StageHandle>(
         .flat_map(|vertex| vertex.postfixes().map(|(_, postfix)| postfix))
         .collect();
     for postfix in chain {
-        let mut query = Vec::with_capacity(rest.len() + 1);
-        query.push(postfix);
-        query.extend_from_slice(rest);
+        let query = rest.clone().with_head(postfix);
         let outcome = insert_next_match(&mut *handle, query)
             .unwrap_or_else(|error| panic!("expansion probe failed: {}", error));
         let expansion = outcome.token();
@@ -78,7 +78,7 @@ pub(crate) fn expand<H: StageHandle>(
         assert!(consumed <= rest.len(), "expansion beyond the run");
         let mut union = Vec::with_capacity(consumed + 1);
         union.push(root);
-        union.extend_from_slice(&rest[..consumed]);
+        union.extend(rest.tokens().take(consumed));
         let span = match find_complete(handle, union) {
             Some(token) => Span::ReplaceRoot(token),
             None => Span::Expand {
@@ -109,7 +109,7 @@ mod tests {
         let (graph, names) = fixture("linear_abc");
         let mut handle = OverlayHandle::open(&graph);
         assert_eq!(
-            expand(&mut handle, names["abc"].into(), &[names["a"].into()], 3),
+            expand(&mut handle, names["abc"].into(), &QuerySegment::new([names["a"].into()]), 3),
             None
         );
         assert_eq!(handle.graph().generation().stage, 0);
@@ -121,7 +121,7 @@ mod tests {
         let (graph, names) = fixture("two_chars");
         let mut handle = OverlayHandle::open(&graph);
         assert_eq!(
-            expand(&mut handle, names["a"].into(), &[names["b"].into()], 0),
+            expand(&mut handle, names["a"].into(), &QuerySegment::new([names["b"].into()]), 0),
             None
         );
     }
@@ -134,7 +134,7 @@ mod tests {
         let mut handle = OverlayHandle::open(&graph);
         let (ab, b, c) = (names["ab"].into(), names["b"].into(), names["c"].into());
         assert_eq!(
-            expand(&mut handle, ab, &[c], 1).map(|accepted| accepted.span),
+            expand(&mut handle, ab, &QuerySegment::new([c]), 1).map(|accepted| accepted.span),
             Some(Span::Expand {
                 postfix: b,
                 expansion: names["bc"].into(),
@@ -142,7 +142,8 @@ mod tests {
         );
         let (graph, names) = fixture("canonical_closure");
         let mut handle = OverlayHandle::open(&graph);
-        let span = expand(&mut handle, names["ab"].into(), &[names["c"].into()], 1)
+        let rest = QuerySegment::new([names["c"].into()]);
+        let span = expand(&mut handle, names["ab"].into(), &rest, 1)
             .map(|accepted| accepted.span);
         assert_eq!(span, Some(Span::ReplaceRoot(names["abc"].into())));
         assert_eq!(handle.graph().generation().stage, 0);

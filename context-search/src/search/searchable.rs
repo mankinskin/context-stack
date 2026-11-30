@@ -5,7 +5,10 @@
 //! [`Response`]) continues right after its checkpoint, without re-reading
 //! earlier query positions.
 
-use crate::QueryPath;
+use crate::{
+    QueryPath,
+    QuerySegment,
+};
 use context_trace::{
     CommittedIndex,
     GraphKind,
@@ -86,6 +89,27 @@ impl<G: GraphKind, I: VertexId, K: SearchKind> Searchable<G, I, K> for Vec<Token
     ) -> Result<SearchState<'_, S, K>, SearchError<I>> {
         let path = QueryPath::new(self).ok_or(SearchError::EmptyPatterns)?;
         StartCtx::new(graph, QueryCursor::at(path)).into_search()
+    }
+}
+
+/// A shared query segment: no copy of its tokens (`EmptyPatterns` if it is
+/// empty).
+impl<G: GraphKind, I: VertexId, K: SearchKind> Searchable<G, I, K> for QuerySegment<I> {
+    fn start_search<S: GraphRead<Kind = G, Index = I> + ?Sized>(
+        self,
+        graph: &S,
+    ) -> Result<SearchState<'_, S, K>, SearchError<I>> {
+        let path = QueryPath::from_segment(self).ok_or(SearchError::EmptyPatterns)?;
+        StartCtx::new(graph, QueryCursor::at(path)).into_search()
+    }
+}
+
+impl<G: GraphKind, I: VertexId, K: SearchKind> Searchable<G, I, K> for &QuerySegment<I> {
+    fn start_search<S: GraphRead<Kind = G, Index = I> + ?Sized>(
+        self,
+        graph: &S,
+    ) -> Result<SearchState<'_, S, K>, SearchError<I>> {
+        self.clone().start_search(graph)
     }
 }
 

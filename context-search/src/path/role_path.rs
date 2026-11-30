@@ -18,6 +18,7 @@ use super::{
     root::{
         PathRoot,
         QueryRoot,
+        QuerySegment,
     },
 };
 use context_trace::{
@@ -309,7 +310,11 @@ impl<Root: PathRoot> RolePath<End, Root> {
 impl<I: VertexId> QueryPath<I> {
     /// At the first query token; `None` for an empty pattern.
     pub fn new(pattern: Vec<Token<I>>) -> Option<Self> {
-        let root = QueryRoot::new(pattern)?;
+        Self::from_segment(QuerySegment::new(pattern))
+    }
+    /// At the first token of `query`; `None` if it is empty. O(1).
+    pub fn from_segment(query: QuerySegment<I>) -> Option<Self> {
+        let root = QueryRoot::from_segment(query)?;
         let leaf = root.steps_root();
         Some(Self {
             root,
@@ -319,8 +324,9 @@ impl<I: VertexId> QueryPath<I> {
             _role: PhantomData,
         })
     }
-    pub fn pattern(&self) -> &[Token<I>] {
-        self.root.pattern()
+    /// The query tokens.
+    pub fn query(&self) -> QuerySegment<I> {
+        self.root.query()
     }
     /// Index of the query token containing the leaf.
     pub fn entry(&self) -> usize {

@@ -41,6 +41,7 @@ pub use self::{
         PathRoot,
         QueryPath,
         QueryRoot,
+        QuerySegment,
         RangePath,
         RolePath,
         SpanCoverage,
