@@ -170,6 +170,19 @@ const INPUT_START_CHARS: usize = 2000;
 pub const ETA_ANCHOR_AGE: Duration = Duration::from_secs(5);
 /// ... or when a new estimate differs from it by more than this share.
 pub const ETA_ANCHOR_TOLERANCE: f64 = 0.15;
+/// Chars of an input before its cost exponent is fitted (reader scaling
+/// plan E3); checkpoints are taken at log-spaced positions from here.
+const FIT_MIN_CHARS: usize = 2000;
+/// Ratio of successive checkpoint positions (√2).
+const CHECKPOINT_RATIO: f64 = std::f64::consts::SQRT_2;
+/// The fit uses the checkpoints within this factor below the latest one.
+const FIT_SPAN: f64 = 4.0;
+/// Bounds of the fitted cost exponent: the reader is at least linear.
+const EXPONENT_BOUNDS: (f64, f64) = (1.0, 3.5);
+/// The fit extrapolates an input to at most this multiple of its read
+/// part (from 20% of the input); before, the rate estimates it. An early
+/// exponent of spiky costs is too uncertain for a far extrapolation.
+const FIT_MAX_EXTRAPOLATION: f64 = 5.0;
 
 /// Folds progress events of one read into a [`ProgressSnapshot`].
 ///
@@ -207,6 +220,9 @@ pub struct ProgressTracker {
     previous_rate: Option<f64>,
     /// The shown estimate: `(time, remaining)`, counted down from `time`.
     shown: Option<(Instant, Duration)>,
+    /// `(seconds, chars)` since the start of the current input at
+    /// log-spaced positions ([`CHECKPOINT_RATIO`]) for the cost exponent.
+    checkpoints: Vec<(f64, usize)>,
 }
 
 impl ProgressTracker {
@@ -228,6 +244,7 @@ impl ProgressTracker {
             start_cost: (0, 0.0),
             previous_rate: None,
             shown: None,
+            checkpoints: Vec::new(),
         }
     }
 
@@ -361,6 +378,7 @@ impl ProgressTracker {
         self.input_samples.push_back(anchor);
         self.input_start = Some(anchor);
         self.start_recorded = false;
+        self.checkpoints.clear();
     }
 
     /// Add the cost of the current input's observed start to `start_cost`.
@@ -407,6 +425,45 @@ impl ProgressTracker {
         {
             self.record_start();
         }
+        if let Some((start_time, start_done)) = self.input_start {
+            let chars = self.done.saturating_sub(start_done);
+            let next = self.checkpoints.last().map_or(FIT_MIN_CHARS as f64 / FIT_SPAN, |&(_, last)| {
+                last as f64 * CHECKPOINT_RATIO
+            });
+            let seconds = now.saturating_duration_since(start_time).as_secs_f64();
+            if chars as f64 >= next && seconds > 0.0 {
+                self.checkpoints.push((seconds, chars));
+            }
+        }
+    }
+
+    /// The cost exponent `p` of the current input (`t ≈ c·xᵖ` from its
+    /// start): the least-squares slope of `ln t` over `ln x` of the
+    /// checkpoints within [`FIT_SPAN`] below the latest one, clamped to
+    /// [`EXPONENT_BOUNDS`]; `None` before [`FIT_MIN_CHARS`] or with fewer
+    /// than three checkpoints.
+    fn exponent(&self) -> Option<f64> {
+        let &(_, last) = self.checkpoints.last()?;
+        if last < FIT_MIN_CHARS {
+            return None;
+        }
+        let points: Vec<(f64, f64)> = self
+            .checkpoints
+            .iter()
+            .filter(|&&(_, chars)| chars as f64 * FIT_SPAN >= last as f64)
+            .map(|&(seconds, chars)| ((chars as f64).ln(), seconds.ln()))
+            .collect();
+        if points.len() < 3 {
+            return None;
+        }
+        let n = points.len() as f64;
+        let (mx, my) = points
+            .iter()
+            .fold((0.0, 0.0), |(x, y), (px, py)| (x + px / n, y + py / n));
+        let (sxy, sxx) = points.iter().fold((0.0, 0.0), |(sxy, sxx), (px, py)| {
+            (sxy + (px - mx) * (py - my), sxx + (px - mx) * (px - mx))
+        });
+        (sxx > 0.0).then(|| (sxy / sxx).clamp(EXPONENT_BOUNDS.0, EXPONENT_BOUNDS.1))
     }
 
     fn total(&self) -> usize {
@@ -496,9 +553,31 @@ impl ProgressTracker {
             .or(self.previous_rate)?;
         let later_rate = start_rate.unwrap_or(current_rate);
         let current_end = plan.chars_before(index + 1).clamp(self.done, total.max(self.done));
-        let current = (current_end - self.done) as f64 / current_rate;
+        let current = self
+            .power_remaining(current_end, now)
+            .unwrap_or((current_end - self.done) as f64 / current_rate);
         let later = total.saturating_sub(current_end) as f64 / later_rate;
         Some(current + later)
+    }
+
+    /// The remaining time of the current input up to char `end` of the read
+    /// by its fitted cost exponent: `t(x)·((n/x)ᵖ − 1)` for `x` chars read in
+    /// `t(x)` seconds of an input of `n` chars; `None` before `n/x` is at
+    /// most [`FIT_MAX_EXTRAPOLATION`].
+    fn power_remaining(
+        &self,
+        end: usize,
+        now: Instant,
+    ) -> Option<f64> {
+        let p = self.exponent()?;
+        let (start_time, start_done) = self.input_start?;
+        let x = self.done.checked_sub(start_done).filter(|&x| x > 0)? as f64;
+        let n = end.checked_sub(start_done)? as f64;
+        if n > FIT_MAX_EXTRAPOLATION * x {
+            return None;
+        }
+        let t = now.saturating_duration_since(start_time).as_secs_f64();
+        Some(t * ((n / x).powf(p) - 1.0))
     }
 
     /// The estimate to show: the anchor counted down to `now`, replaced by
@@ -985,6 +1064,17 @@ mod tests {
         assert!(worst <= 0.25, "{worst}");
     }
 
+    /// Superlinear costs of one input (`t = c·x²`, `t = c·x³`) by the
+    /// fitted exponent (E3); a rate alone predicts a third of the remaining
+    /// time of a quadratic read at 20%.
+    #[test]
+    fn superlinear_cost_of_one_input_is_estimated_within_a_quarter() {
+        let quadratic = simulate(&[20_000], |_, c| 2e-7 * c as f64, &[0], false);
+        assert!(quadratic <= 0.25, "quadratic {quadratic}");
+        let cubic = simulate(&[20_000], |_, c| 3e-10 * (c as f64).powi(2), &[0], false);
+        assert!(cubic <= 0.25, "cubic {cubic}");
+    }
+
     #[test]
     fn small_inputs_before_a_large_one_are_estimated_within_a_quarter() {
         let mut sizes = vec![1000; 10];
@@ -1032,8 +1122,13 @@ mod tests {
             time += if chars < 3000 { 0.1 } else { 1.0 };
         }
         let now = start + secs(time);
-        // Item b: 5000 chars at 10/s; item c: 3000 chars at 100/s.
-        assert_eq!(tracker.estimate(now, now - start, 16_000), Eta::Remaining(secs(530.0)));
+        // Item c: 3000 chars at 100/s, after the rest of item b (by its
+        // fitted exponent, E3).
+        let Eta::Remaining(estimate) = tracker.estimate(now, now - start, 16_000) else {
+            panic!("no estimate");
+        };
+        let current = tracker.power_remaining(13_000, now).expect("item b is half read");
+        assert!((estimate.as_secs_f64() - current - 30.0).abs() < 1e-6, "{estimate:?} {current}");
     }
 
     /// A reconcile after lost events starts the next item's state; a final
@@ -1145,15 +1240,13 @@ mod tests {
         assert_eq!(tracker.shown, None);
     }
 
-    /// Replays the recorded 32k read (reader scaling plan S0 baseline, before
-    /// the speed-ups: its cost is superlinear) and reports the median
-    /// relative ETA error after 20% progress, of the estimator before the
-    /// per-input planning (window rate, unrounded) and of the shown ETA.
-    /// Reported, not asserted: no rate-based estimate meets the target on a
-    /// superlinear trace.
+    /// Replays a recorded 1M-char read (reader scaling plan S4, after S1–S5:
+    /// 208 s, cost exponent ≈ 1.9; 203 of its steps) and checks the median
+    /// relative error of the shown ETA after 20% progress; also reports the
+    /// window-rate estimator from before the plan.
     #[test]
-    fn replay_the_recorded_32k_read() {
-        let rows: Vec<(f64, usize)> = include_str!("../tests/data/read_trace_32k.csv")
+    fn replay_the_recorded_1m_read() {
+        let rows: Vec<(f64, usize)> = include_str!("../tests/data/read_trace_1m.csv")
             .lines()
             .skip(1)
             .map(|line| {
@@ -1184,10 +1277,12 @@ mod tests {
         };
         assert!(!old_errors.is_empty());
         println!(
-            "32k replay, median relative ETA error after 20%: old {:.3}, new {:.3} ({} points)",
+            "1M replay, median relative ETA error after 20%: old {:.3}, new {:.3} ({} points)",
             median(&mut old_errors),
             median(&mut new_errors),
             new_errors.len(),
         );
+        // Without the fitted exponent (E3) the estimate is 0.37 off.
+        assert!(median(&mut new_errors) <= 0.25);
     }
 }
