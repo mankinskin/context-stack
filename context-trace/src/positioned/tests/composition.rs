@@ -9,11 +9,13 @@ use crate::{
     graph::vertex::VertexIndex,
     positioned::{
         Composition,
+        CompositionError,
         Occurrence,
         PositionedError,
         VertexNode,
         fixtures::fixture_graphs,
         maximal,
+        maximal_delta,
     },
 };
 
@@ -79,6 +81,81 @@ fn maximal_drops_duplicates_and_contained_occurrences() {
         "partial overlaps are kept"
     );
     assert_eq!(maximal(Vec::<Occurrence>::new()), []);
+}
+
+/// `maximal_delta` of `old` and `added` agrees with the rebuild
+/// `maximal(old ∪ added)`; returns `(range, removed, inserted)` or the error.
+fn delta(
+    old: &[Occurrence],
+    added: &[Occurrence],
+) -> Result<(std::ops::Range<usize>, Vec<Occurrence>, Vec<Occurrence>), CompositionError> {
+    let mut composition = Composition::new(old.to_vec()).unwrap();
+    let rebuilt = Composition::new(maximal([old, added].concat()));
+    let delta = match maximal_delta(&composition, added) {
+        Ok(delta) => delta,
+        Err(error) => {
+            assert_eq!(Err(error.clone()), rebuilt, "same error as the rebuild");
+            return Err(error);
+        },
+    };
+    composition.splice(&delta);
+    assert_eq!(Ok(composition), rebuilt, "same result as the rebuild");
+    let range = delta.range();
+    let (removed, inserted) = delta.into_changes();
+    Ok((range, removed, inserted))
+}
+
+#[test]
+fn maximal_delta_changes_only_the_window_of_the_kept_additions() {
+    let t = |index: usize, width: usize| Token::new(VertexIndex(index), width);
+    let [a, b, c, d] = [0, 1, 2, 3].map(|i| occ(i, t(i, 1)));
+    let abcd = [a, b, c, d];
+    let bc = occ(1, t(10, 2));
+    assert_eq!(
+        delta(&abcd, &[bc]),
+        Ok((1..3, vec![b, c], vec![bc])),
+        "contained neighbours are removed"
+    );
+    let (ab, cd) = (occ(0, t(11, 2)), occ(2, t(12, 2)));
+    assert_eq!(
+        delta(&[ab, cd], &[occ(1, t(1, 1))]),
+        Ok((0..0, vec![], vec![])),
+        "an addition contained in an existing occurrence is dropped"
+    );
+    assert_eq!(
+        delta(&abcd, &[occ(1, t(20, 1))]),
+        Ok((0..0, vec![], vec![])),
+        "an exact tie keeps the existing occurrence"
+    );
+    let abc = occ(0, t(13, 3));
+    assert_eq!(
+        delta(&abcd, &[bc, abc, occ(1, t(21, 2))]),
+        Ok((0..3, vec![a, b, c], vec![abc])),
+        "additions contained in later ones cancel"
+    );
+    let bcd = occ(1, t(14, 3));
+    assert_eq!(delta(&abcd, &[abc]), Ok((0..3, vec![a, b, c], vec![abc])), "first");
+    assert_eq!(delta(&abcd, &[bcd]), Ok((1..4, vec![b, c, d], vec![bcd])), "last");
+    assert_eq!(
+        delta(&abcd, &[abc, bcd]),
+        Ok((0..4, vec![a, b, c, d], vec![abc, bcd])),
+        "overlapping additions share removed occurrences"
+    );
+    assert_eq!(
+        delta(&[ab, cd], &[bc]),
+        Ok((1..1, vec![], vec![bc])),
+        "a crossing addition is inserted between its neighbours"
+    );
+    assert_eq!(
+        delta(&abcd, &[occ(0, t(15, 4))]),
+        Err(CompositionError::TooFew),
+        "a whole-width addition"
+    );
+    assert_eq!(
+        delta(&abcd, &[occ(5, t(16, 1))]),
+        Err(CompositionError::Gap(4.into())),
+        "an addition past the end leaves a gap"
+    );
 }
 
 #[test]

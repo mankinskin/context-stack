@@ -76,12 +76,14 @@ pub use self::{
     model::{
         Composition,
         CompositionError,
+        MaximalDelta,
         Occurrence,
         OccurrenceLocation,
         PositionedError,
         PositionedVertex,
         VertexNode,
         maximal,
+        maximal_delta,
         slice,
     },
     store::{

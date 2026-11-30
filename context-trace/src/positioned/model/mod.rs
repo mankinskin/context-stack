@@ -16,8 +16,10 @@ pub use self::{
     composition::{
         Composition,
         CompositionError,
+        MaximalDelta,
         Occurrence,
         maximal,
+        maximal_delta,
     },
     error::PositionedError,
     location::OccurrenceLocation,

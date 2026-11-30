@@ -1,6 +1,9 @@
 //! Positioned child occurrences and the maximal cover of a vertex.
 
-use std::fmt;
+use std::{
+    fmt,
+    ops::Range,
+};
 
 use crate::{
     graph::vertex::id::Plain,
@@ -14,6 +17,7 @@ use crate::{
         has_vertex_index::HasVertexIndex,
         wide::Wide,
     },
+    positioned::store::CompositionRead,
 };
 
 /// A child token placed at an atom offset inside its owner.
@@ -230,6 +234,40 @@ impl<I: VertexId> Composition<I> {
         self.0.push(occurrence);
         dropped
     }
+    /// [`maximal_delta`] of this composition.
+    pub fn maximal_delta(
+        &self,
+        added: &[Occurrence<I>],
+    ) -> Result<MaximalDelta<I>, CompositionError<I>> {
+        maximal_delta(self, added)
+    }
+    /// Apply `delta`, computed by [`maximal_delta`] on this composition:
+    /// replace its window by the merged occurrences (one `Vec::splice`).
+    /// Panics if `delta` does not fit (other length, or the window minus
+    /// `removed` differs from the replacement minus `inserted`).
+    pub(crate) fn splice(
+        &mut self,
+        delta: &MaximalDelta<I>,
+    ) {
+        assert_eq!(self.0.len(), delta.len, "delta of another composition");
+        let window = &self.0[delta.range.clone()];
+        let unchanged = |all: &[Occurrence<I>], changed: &[Occurrence<I>]| {
+            let mut changed = changed.iter().peekable();
+            all.iter()
+                .filter(|o| changed.next_if_eq(o).is_none())
+                .copied()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            unchanged(window, &delta.removed),
+            unchanged(&delta.replacement, &delta.inserted),
+            "delta of another composition"
+        );
+        let width = self.width();
+        self.0
+            .splice(delta.range.clone(), delta.replacement.iter().copied());
+        assert_eq!(self.width(), width, "a delta keeps the width");
+    }
     /// The unique occurrence at offset 0.
     pub fn prefix(&self) -> &Occurrence<I> {
         &self.0[0]
@@ -254,6 +292,171 @@ impl Composition<CommittedIndex> {
         // the same committed vertex.
         unsafe { std::slice::from_raw_parts(self.0.as_ptr().cast(), self.0.len()) }
     }
+}
+
+/// The net change of `old := maximal(old ∪ added)` ([`maximal_delta`]):
+/// the window `range` of `old` is replaced by `replacement`; `removed` are
+/// the occurrences of `old` not in the result, `inserted` those of the
+/// result not in `old`, both sorted (as `diff(old, new)` would list them).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MaximalDelta<I: VertexId = CommittedIndex> {
+    len: usize,
+    range: Range<usize>,
+    replacement: Vec<Occurrence<I>>,
+    removed: Vec<Occurrence<I>>,
+    inserted: Vec<Occurrence<I>>,
+}
+
+impl<I: VertexId> MaximalDelta<I> {
+    /// The result equals `old`.
+    pub fn is_empty(&self) -> bool {
+        self.inserted.is_empty() && self.removed.is_empty()
+    }
+    /// The replaced window of `old`.
+    pub fn range(&self) -> Range<usize> {
+        self.range.clone()
+    }
+    /// The new occurrences of the window.
+    pub fn replacement(&self) -> &[Occurrence<I>] {
+        &self.replacement
+    }
+    pub fn removed(&self) -> &[Occurrence<I>] {
+        &self.removed
+    }
+    pub fn inserted(&self) -> &[Occurrence<I>] {
+        &self.inserted
+    }
+    /// `(removed, inserted)`.
+    pub fn into_changes(self) -> (Vec<Occurrence<I>>, Vec<Occurrence<I>>) {
+        (self.removed, self.inserted)
+    }
+}
+
+/// `maximal(old ∪ added)` as a local change of the complete composition
+/// `old`, without touching it: O(added · log k + window).
+///
+/// Same semantics as [`maximal`] on the union with `old` first: an added
+/// occurrence contained in an old one (also an exact tie) or in an earlier
+/// added one (sorted by offset, wider first) is dropped; old occurrences
+/// contained in a kept added one are removed. Old occurrences are never
+/// contained in each other, so only the windows of the kept additions
+/// change. The result is checked locally with the rules and errors of
+/// [`Composition::new`]. `added` must lie inside `0..width` (checked by the
+/// callers).
+pub fn maximal_delta<C: CompositionRead>(
+    old: C,
+    added: &[Occurrence<C::Index>],
+) -> Result<MaximalDelta<C::Index>, CompositionError<C::Index>> {
+    let len = old.len();
+    let at = |k: usize| old.get(k).expect("index below len");
+    let mut sorted = added.to_vec();
+    sorted.sort_by(|a, b| {
+        a.offset
+            .cmp(&b.offset)
+            .then(b.child.width().cmp(&a.child.width()))
+    });
+    let mut kept: Vec<Occurrence<C::Index>> = Vec::with_capacity(sorted.len());
+    let mut reach = AtomPosition::default();
+    for occurrence in sorted {
+        if occurrence.end() <= reach {
+            continue;
+        }
+        reach = occurrence.end();
+        // The last old occurrence starting at or before it reaches furthest.
+        if old
+            .covering(occurrence.offset)
+            .is_some_and(|o| o.end() >= occurrence.end())
+        {
+            continue;
+        }
+        kept.push(occurrence);
+    }
+    let Some((first, last)) = kept.first().zip(kept.last()) else {
+        return Ok(MaximalDelta {
+            len,
+            range: 0..0,
+            replacement: Vec::new(),
+            removed: Vec::new(),
+            inserted: Vec::new(),
+        });
+    };
+    // Old occurrences contained in `o`: `offset ≥ o.offset`, `end ≤ o.end`,
+    // a contiguous range as offsets and ends increase strictly.
+    let contained = |o: &Occurrence<C::Index>| {
+        let start = old.partition_point(|x| x.offset < o.offset);
+        start..old.partition_point(|x| x.end() <= o.end()).max(start)
+    };
+    let range = contained(first).start..contained(last).end;
+    let mut removed = Vec::new();
+    let mut next = range.start;
+    for occurrence in &kept {
+        let inside = contained(occurrence);
+        for k in next.max(inside.start)..inside.end {
+            removed.push(at(k));
+        }
+        next = next.max(inside.end);
+    }
+    // Merge the remaining window with the kept additions by offset (no
+    // remaining old occurrence shares an offset with a kept one).
+    let mut replacement = Vec::with_capacity(range.len() - removed.len() + kept.len());
+    let mut gone = removed.iter().peekable();
+    let mut new = kept.iter().peekable();
+    for k in range.clone() {
+        let occurrence = at(k);
+        if gone.next_if_eq(&&occurrence).is_some() {
+            continue;
+        }
+        while let Some(n) = new.next_if(|n| n.offset < occurrence.offset) {
+            replacement.push(*n);
+        }
+        replacement.push(occurrence);
+    }
+    replacement.extend(new.copied());
+
+    if len - removed.len() + kept.len() < 2 {
+        return Err(CompositionError::TooFew);
+    }
+    // The rules of `Composition::new` on the window and its neighbours; the
+    // rest of `old` is unchanged and complete.
+    let before = range.start.checked_sub(1).map(at);
+    let after = (range.end < len).then(|| at(range.end));
+    let local: Vec<_> = before
+        .into_iter()
+        .chain(replacement.iter().copied())
+        .chain(after)
+        .collect();
+    for pair in local.windows(2) {
+        let (prev, next) = (pair[0], pair[1]);
+        if prev.order_key() == next.order_key() {
+            return Err(CompositionError::Duplicate(next));
+        }
+        if next.end() <= prev.end() {
+            return Err(CompositionError::Contained {
+                inner: next,
+                outer: prev,
+            });
+        }
+        if next.offset == prev.offset {
+            return Err(CompositionError::Contained {
+                inner: prev,
+                outer: next,
+            });
+        }
+    }
+    let mut covered = before.map_or(AtomPosition::default(), |o| o.end());
+    for occurrence in local.iter().skip(before.is_some() as usize) {
+        if occurrence.offset > covered {
+            return Err(CompositionError::Gap(covered));
+        }
+        covered = occurrence.end();
+    }
+    Ok(MaximalDelta {
+        len,
+        range,
+        replacement,
+        removed,
+        inserted: kept,
+    })
 }
 
 /// The search primitives of [`Composition`] on its occurrence slice, shared

@@ -34,6 +34,7 @@ use context_trace::{
     },
     GraphKind,
     positioned::{
+        MaximalDelta,
         NodeRef,
         Occurrence,
         PositionedVertex,
@@ -333,6 +334,24 @@ impl<G: GraphKind> raw::VertexWrite for OverlayVertexMut<'_, G> {
                 &mut vertex.width,
                 occurrence,
             ),
+        }
+    }
+    fn splice_composition(
+        &mut self,
+        delta: &MaximalDelta<StageIndex>,
+    ) {
+        match &mut self.0 {
+            VertexMut::Base { vertex, deltas } => {
+                let VertexNode::Composite(base) = vertex.node() else {
+                    panic!("composition splice on atom {}", vertex.index());
+                };
+                let composition = VertexMut::delta(deltas, vertex)
+                    .composition
+                    .get_or_insert_with(|| base.map_index(StageIndex::lift));
+                raw::splice(composition, delta);
+            },
+            VertexMut::Staged(vertex) =>
+                raw::splice_node(&mut vertex.node, delta),
         }
     }
     fn link_parent(

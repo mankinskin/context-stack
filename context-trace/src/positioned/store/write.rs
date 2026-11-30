@@ -24,6 +24,8 @@ pub mod raw {
             VertexId,
         },
         positioned::model::{
+            Composition,
+            MaximalDelta,
             Occurrence,
             VertexNode,
         },
@@ -137,6 +139,14 @@ pub mod raw {
             &mut self,
             occurrence: Occurrence<Self::Index>,
         ) -> Vec<Occurrence<Self::Index>>;
+        /// Apply `delta` ([`maximal_delta`](crate::positioned::maximal_delta),
+        /// computed on this vertex's current composition) in place
+        /// ([`splice`]; panics if the vertex is an atom or `delta` does not
+        /// fit). The width is unchanged; parent links are not touched.
+        fn splice_composition(
+            &mut self,
+            delta: &MaximalDelta<Self::Index>,
+        );
         fn link_parent(
             &mut self,
             parent: Self::Index,
@@ -172,6 +182,26 @@ pub mod raw {
         let dropped = composition.extend_tail(occurrence);
         *width = TokenWidth(occurrence.end().0);
         dropped
+    }
+
+    /// [`VertexWrite::splice_composition`] on a stored composition.
+    pub fn splice<I: VertexId>(
+        composition: &mut Composition<I>,
+        delta: &MaximalDelta<I>,
+    ) {
+        composition.splice(delta);
+    }
+
+    /// [`VertexWrite::splice_composition`] on the stored `node` of one
+    /// vertex.
+    pub fn splice_node<A, I: VertexId>(
+        node: &mut VertexNode<A, I>,
+        delta: &MaximalDelta<I>,
+    ) {
+        let VertexNode::Composite(composition) = node else {
+            panic!("composition splice on an atom");
+        };
+        composition.splice(delta);
     }
 
     impl<T: Write + ?Sized> Write for &mut T {

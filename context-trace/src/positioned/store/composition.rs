@@ -47,6 +47,24 @@ pub trait CompositionRead: Copy + Wide {
     fn occurrences(
         self
     ) -> impl DoubleEndedIterator<Item = Occurrence<Self::Index>> + ExactSizeIterator;
+    /// The index of the first occurrence for which `pred` is false, for a
+    /// `pred` that is true on a prefix (binary search, as
+    /// [`slice::partition_point`](<[_]>::partition_point)).
+    fn partition_point(
+        self,
+        mut pred: impl FnMut(&Occurrence<Self::Index>) -> bool,
+    ) -> usize {
+        let (mut lo, mut hi) = (0, self.len());
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if pred(&self.get(mid).expect("index below len")) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
+    }
 }
 
 /// Direct slice access.
