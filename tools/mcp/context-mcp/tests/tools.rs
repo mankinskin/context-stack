@@ -1,7 +1,6 @@
 //! In-process tests: an rmcp client talks to the server over a duplex pipe.
 
 use std::{
-    borrow::Cow,
     fs,
     sync::{
         Arc,
@@ -27,8 +26,6 @@ use rmcp::{
     model::{
         CallToolRequestParams,
         ClientRequest,
-        Meta,
-        NumberOrString,
         ProgressNotificationParam,
         ProgressToken,
         ServerResult,
@@ -42,6 +39,15 @@ use rmcp::{
 use serde_json::{
     Value,
     json,
+};
+use tokio::io::{
+    AsyncBufReadExt,
+    AsyncWriteExt,
+    BufReader,
+    DuplexStream,
+    Lines,
+    ReadHalf,
+    WriteHalf,
 };
 
 type Client = RunningService<RoleClient, ()>;
@@ -144,35 +150,24 @@ async fn call(
     (value, is_error)
 }
 
-/// A tool call with the progress token `token` (request `_meta`). The rmcp
-/// client sends a progress token with every request; passing it in the
-/// options replaces the generated one (a `meta` in the params would be
-/// serialized as a second `_meta` key).
-async fn call_with_token(
+/// A tool call and the progress token the rmcp client generated for it
+/// (it sets one in every request's `_meta`).
+async fn call_with_progress(
     client: &Peer<RoleClient>,
     tool: &str,
     arguments: Value,
-    token: ProgressToken,
-) -> (String, bool) {
+) -> (String, bool, ProgressToken) {
     let Value::Object(arguments) = arguments else {
         panic!("arguments must be an object")
     };
     let request = ClientRequest::CallToolRequest(rmcp::model::Request::new(
-        CallToolRequestParams {
-            meta: None,
-            name: Cow::Owned(tool.to_string()),
-            arguments: Some(arguments),
-            task: None,
-        },
+        CallToolRequestParams::new(tool.to_string()).with_arguments(arguments),
     ));
-    let options = PeerRequestOptions {
-        meta: Some(Meta::with_progress_token(token)),
-        ..PeerRequestOptions::no_options()
-    };
     let handle = client
-        .send_request_with_option(request, options)
+        .send_request_with_option(request, PeerRequestOptions::no_options())
         .await
         .unwrap_or_else(|e| panic!("{tool}: protocol error {e}"));
+    let token = handle.progress_token.clone();
     let ServerResult::CallToolResult(result) = handle
         .await_response()
         .await
@@ -185,7 +180,7 @@ async fn call_with_token(
         .expect("text content")
         .text
         .clone();
-    (text, result.is_error == Some(true))
+    (text, result.is_error == Some(true), token)
 }
 
 async fn call_text(
@@ -197,12 +192,7 @@ async fn call_text(
         panic!("arguments must be an object")
     };
     let result = client
-        .call_tool(CallToolRequestParams {
-            meta: None,
-            name: Cow::Owned(tool.to_string()),
-            arguments: Some(arguments),
-            task: None,
-        })
+        .call_tool(CallToolRequestParams::new(tool.to_string()).with_arguments(arguments))
         .await
         .unwrap_or_else(|e| panic!("{tool}: protocol error {e}"));
     let text = result.content[0]
@@ -621,43 +611,38 @@ async fn read_progress_notifications() {
         handler.clone(),
     )
     .await;
-    let token = |n| ProgressToken(NumberOrString::Number(n));
-
-    for (n, graph, arguments) in [
-        (1, "texts", json!({"graph": "texts", "texts": [text], "create": true})),
-        (2, "files", json!({"graph": "files", "files": ["a.txt"], "create": true})),
+    for (graph, arguments) in [
+        ("texts", json!({"graph": "texts", "texts": [text], "create": true})),
+        ("files", json!({"graph": "files", "files": ["a.txt"], "create": true})),
     ] {
-        let (read, err) =
-            call_with_token(&client, "context_read", arguments, token(n))
-        .await;
+        let (read, err, token) =
+            call_with_progress(&client, "context_read", arguments).await;
         assert!(!err, "{graph}: {read}");
         let read: Value = serde_json::from_str(&read).unwrap();
         assert_eq!(read["ok"]["read"]["inputs"][0]["chars"], chars);
-        assert_progress(&handler.settled(&token(n)).await, chars);
+        assert_progress(&handler.settled(&token).await, chars);
     }
 
     // A tiny input still returns (and reports at least its saving).
-    let (read, err) = call_with_token(
+    let (read, err, token) = call_with_progress(
         &client,
         "context_create_graph",
         json!({"graph": "tiny", "texts": ["ab"]}),
-        token(3),
     )
     .await;
     assert!(!err, "{read}");
-    assert_progress(&handler.settled(&token(3)).await, 2);
+    assert_progress(&handler.settled(&token).await, 2);
 
     // context_execute observes reads and keeps the caller's id.
-    let (read, err) = call_with_token(
+    let (read, err, token) = call_with_progress(
         &client,
         "context_execute",
         json!({"id": 9, "command": "read", "graph": "tiny", "inputs": [{"kind": "text", "text": "cd"}]}),
-        token(4),
     )
     .await;
     assert!(!err, "{read}");
     assert!(read.starts_with(r#"{"id":9,"#), "{read}");
-    assert_progress(&handler.settled(&token(4)).await, 2);
+    assert_progress(&handler.settled(&token).await, 2);
 
     client.cancel().await.unwrap();
 }
@@ -666,38 +651,18 @@ async fn read_progress_notifications() {
 /// all of them before the result.
 #[tokio::test(flavor = "multi_thread")]
 async fn progress_on_the_wire() {
-    use tokio::io::{
-        AsyncBufReadExt,
-        AsyncWriteExt,
-        BufReader,
-    };
     let (_dir, config) = store();
-    let (server_io, client_io) = tokio::io::duplex(1 << 20);
-    tokio::spawn(async move {
-        let service = ContextServer::new(config)
-            .serve(server_io)
-            .await
-            .expect("server starts");
-        let _ = service.waiting().await;
-    });
-    let (read, mut write) = tokio::io::split(client_io);
-    let mut lines = BufReader::new(read).lines();
-    let mut send = async |message: Value| {
-        write
-            .write_all(format!("{message}\n").as_bytes())
-            .await
-            .unwrap();
-    };
-    send(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-        "protocolVersion": "2025-03-26",
-        "capabilities": {},
-        "clientInfo": {"name": "raw", "version": "0"}
-    }}))
-    .await;
-    let init: Value =
-        serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
-    assert_eq!(init["id"], 1, "{init}");
-    send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await;
+    let mut raw = RawClient::connect(config);
+    let init = raw
+        .request(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": {"name": "raw", "version": "0"}
+        }}))
+        .await;
+    assert!(init.get("result").is_some(), "{init}");
+    raw.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+        .await;
 
     let text = "the quick brown fox jumps over the lazy dog. ".repeat(80);
     for (id, meta) in [(2, None), (3, Some(json!({"progressToken": "p"})))] {
@@ -708,12 +673,11 @@ async fn progress_on_the_wire() {
         if let Some(meta) = &meta {
             params["_meta"] = meta.clone();
         }
-        send(json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params}))
+        raw.send(json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params}))
             .await;
         let mut progress = 0;
         loop {
-            let line = lines.next_line().await.unwrap().expect("open stream");
-            let message: Value = serde_json::from_str(&line).unwrap();
+            let message = raw.recv().await;
             if message["id"] == id {
                 assert!(message["result"]["isError"] != true, "{message}");
                 break;
@@ -724,7 +688,156 @@ async fn progress_on_the_wire() {
         }
         assert_eq!(progress > 0, meta.is_some(), "request {id}: {progress}");
         let after =
-            tokio::time::timeout(Duration::from_millis(400), lines.next_line()).await;
+            tokio::time::timeout(Duration::from_millis(400), raw.lines.next_line())
+                .await;
         assert!(after.is_err(), "request {id}: message after the result: {after:?}");
     }
+}
+
+/// Newline-delimited JSON-RPC over a duplex pipe to an in-process server.
+struct RawClient {
+    lines: Lines<BufReader<ReadHalf<DuplexStream>>>,
+    write: WriteHalf<DuplexStream>,
+}
+
+impl RawClient {
+    fn connect(config: McpConfig) -> Self {
+        let (server_io, client_io) = tokio::io::duplex(1 << 20);
+        tokio::spawn(async move {
+            let service = ContextServer::new(config)
+                .serve(server_io)
+                .await
+                .expect("server starts");
+            let _ = service.waiting().await;
+        });
+        let (read, write) = tokio::io::split(client_io);
+        Self {
+            lines: BufReader::new(read).lines(),
+            write,
+        }
+    }
+
+    async fn send(
+        &mut self,
+        message: Value,
+    ) {
+        self.write
+            .write_all(format!("{message}\n").as_bytes())
+            .await
+            .unwrap();
+    }
+
+    async fn recv(&mut self) -> Value {
+        let line =
+            tokio::time::timeout(Duration::from_secs(10), self.lines.next_line())
+                .await
+                .expect("server answers")
+                .unwrap()
+                .expect("open stream");
+        serde_json::from_str(&line).unwrap()
+    }
+
+    /// Send a request; its response (no notifications expected).
+    async fn request(
+        &mut self,
+        message: Value,
+    ) -> Value {
+        let id = message["id"].clone();
+        self.send(message).await;
+        let response = self.recv().await;
+        assert_eq!(response["id"], id, "{response}");
+        response
+    }
+}
+
+fn tool_names(response: &Value) -> Vec<&str> {
+    response["result"]["tools"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{response}"))
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect()
+}
+
+/// Request `_meta` of the 2026-07-28 (inline) lifecycle.
+fn lifecycle_meta() -> Value {
+    json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {},
+        "io.modelcontextprotocol/clientInfo": {"name": "raw", "version": "0"}
+    })
+}
+
+/// A `server/discover` probe without request metadata is answered with an
+/// error and leaves the connection open for the `initialize` lifecycle.
+#[tokio::test(flavor = "multi_thread")]
+async fn discover_probe_falls_back_to_initialize() {
+    let (_dir, config) = store();
+    let mut raw = RawClient::connect(config);
+    let probe = raw
+        .request(json!({"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {}}))
+        .await;
+    assert!(probe.get("error").is_some(), "{probe}");
+
+    let init = raw
+        .request(json!({"jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "raw", "version": "0"}
+        }}))
+        .await;
+    assert_eq!(init["result"]["serverInfo"]["name"], "context-mcp", "{init}");
+    raw.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+        .await;
+
+    let tools = raw
+        .request(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}}))
+        .await;
+    let names = tool_names(&tools);
+    assert!(names.contains(&"context_help"), "{names:?}");
+    assert!(!names.contains(&"context_delete_graph"), "{names:?}");
+
+    let help = raw
+        .request(json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+            "params": {"name": "context_help", "arguments": {}}}))
+        .await;
+    assert!(help["result"]["isError"] != true, "{help}");
+}
+
+/// The 2026-07-28 lifecycle: discovery, then tool calls without
+/// `initialize`, each carrying the request metadata.
+#[tokio::test(flavor = "multi_thread")]
+async fn discover_lifecycle() {
+    let (_dir, config) = store();
+    let mut raw = RawClient::connect(config);
+    let meta = lifecycle_meta();
+    let discover = raw
+        .request(json!({"jsonrpc": "2.0", "id": 1, "method": "server/discover",
+            "params": {"_meta": meta}}))
+        .await;
+    let result = &discover["result"];
+    assert!(
+        result["supportedVersions"]
+            .as_array()
+            .is_some_and(|versions| versions.contains(&json!("2026-07-28"))),
+        "{discover}"
+    );
+    assert!(result["capabilities"]["tools"].is_object(), "{discover}");
+    assert_eq!(
+        result["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+        "context-mcp",
+        "{discover}"
+    );
+
+    let tools = raw
+        .request(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list",
+            "params": {"_meta": meta}}))
+        .await;
+    assert!(tool_names(&tools).contains(&"context_help"), "{tools}");
+
+    let help = raw
+        .request(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": {"name": "context_help", "arguments": {}, "_meta": meta}}))
+        .await;
+    assert!(help["result"]["isError"] != true, "{help}");
 }

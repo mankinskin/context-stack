@@ -47,13 +47,13 @@ use rmcp::{
     },
     model::{
         CallToolResult,
-        Content,
+        ContentBlock,
         Implementation,
-        Meta,
+        RequestMetaObject,
         ProgressNotificationParam,
         ProgressToken,
         ServerCapabilities,
-        ServerInfo,
+        ServerConfig,
     },
     tool,
     tool_handler,
@@ -308,7 +308,7 @@ impl ContextServer {
                 serde_json::to_value(&response).expect("responses serialize");
             budget::fit(value, self.config.max_output)
         };
-        let content = vec![Content::text(fitted.text)];
+        let content = vec![ContentBlock::text(fitted.text)];
         if ok && !fitted.overflow {
             CallToolResult::success(content)
         } else {
@@ -357,7 +357,7 @@ struct ProgressTarget {
 
 impl ProgressTarget {
     fn new(
-        meta: &Meta,
+        meta: &RequestMetaObject,
         peer: Peer<RoleServer>,
     ) -> Option<Self> {
         meta.get_progress_token()
@@ -477,12 +477,11 @@ fn notification(
     if last.is_some_and(|last| progress <= last) {
         return None;
     }
-    Some(ProgressNotificationParam {
-        progress_token: token.clone(),
-        progress,
-        total: Some((snapshot.total + 1) as f64),
-        message: Some(progress_message(snapshot)),
-    })
+    Some(
+        ProgressNotificationParam::new(token.clone(), progress)
+            .with_total((snapshot.total + 1) as f64)
+            .with_message(progress_message(snapshot)),
+    )
 }
 
 /// `input 2/5 chapter-02.txt · ETA ~4m 10s`, `saving graph` or `finishing`.
@@ -564,7 +563,7 @@ impl ContextServer {
     )]
     async fn context_create_graph(
         &self,
-        meta: Meta,
+        meta: RequestMetaObject,
         peer: Peer<RoleServer>,
         Parameters(p): Parameters<CreateGraphParams>,
     ) -> Result<CallToolResult, McpError> {
@@ -591,7 +590,7 @@ impl ContextServer {
     )]
     async fn context_read(
         &self,
-        meta: Meta,
+        meta: RequestMetaObject,
         peer: Peer<RoleServer>,
         Parameters(p): Parameters<ReadParams>,
     ) -> Result<CallToolResult, McpError> {
@@ -689,7 +688,7 @@ impl ContextServer {
     )]
     async fn context_execute(
         &self,
-        meta: Meta,
+        meta: RequestMetaObject,
         peer: Peer<RoleServer>,
         Parameters(request): Parameters<Request>,
     ) -> Result<CallToolResult, McpError> {
@@ -718,25 +717,19 @@ impl ContextServer {
         annotations(read_only_hint = true)
     )]
     async fn context_help(&self) -> Result<CallToolResult, McpError> {
-        Ok(CallToolResult::success(vec![Content::text(HELP)]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(HELP)]))
     }
 }
 
-#[tool_handler]
+#[tool_handler(router = self.tool_router)]
 impl ServerHandler for ContextServer {
-    fn get_info(&self) -> ServerInfo {
-        ServerInfo {
-            capabilities: ServerCapabilities::builder().enable_tools().build(),
-            server_info: Implementation {
-                name: "context-mcp".into(),
-                title: Some("context engine".into()),
-                version: env!("CARGO_PKG_VERSION").into(),
-                icons: None,
-                website_url: None,
-            },
-            instructions: Some(INSTRUCTIONS.into()),
-            ..ServerInfo::default()
-        }
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(
+                Implementation::new("context-mcp", env!("CARGO_PKG_VERSION"))
+                    .with_title("context engine"),
+            )
+            .with_instructions(INSTRUCTIONS)
     }
 }
 

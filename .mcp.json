@@ -1,0 +1,17 @@
+{
+	"mcpServers": {
+		"context": {
+			"type": "stdio",
+			"command": "/home/codespace/.cargo/bin/context-mcp",
+			"args": [
+				"--store",
+				"/workspaces/context-stack/.context-engine",
+				"--allow-fs",
+				"/workspaces/context-stack"
+			],
+			"tools": [
+				"*"
+			]
+		}
+	}
+}

@@ -33,6 +33,6 @@ assert_cmd = "2"
 predicates = "3"
 tempfile = "3"
 context-trace = { path = "../../../context-trace", default-features = false, features = ["test-api"] }
-rmcp = { version = "0.14", features = ["client"] }
+rmcp = { version = "3.12", features = ["client"] }
 tokio = { version = "1", features = ["full"] }
 regex = "1"

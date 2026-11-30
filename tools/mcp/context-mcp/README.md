@@ -10,6 +10,10 @@ parents), through typed tools over the `context-api` `Session`.
   `{"ok": {...}}` or `{"error": {"kind", "message", "hint"}}`. API errors are
   tool results with `isError: true` (not protocol errors).
 - stdout is reserved for MCP JSON-RPC; logs go to stderr (`RUST_LOG`).
+- Built on `rmcp` 3: clients may open with `initialize` or with the
+  2026-07-28 `server/discover` lifecycle. A `server/discover` probe without
+  request `_meta` gets an error and the connection stays open for
+  `initialize`.
 
 Plan: `context-api/agents/plans/20261126_PLAN_CONTEXT_TOOLS/05_MCP.md`.
 

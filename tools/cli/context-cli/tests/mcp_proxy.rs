@@ -7,7 +7,6 @@
 mod common;
 
 use std::{
-    borrow::Cow,
     sync::{
         Arc,
         Mutex,
@@ -32,10 +31,7 @@ use rmcp::{
     model::{
         CallToolRequestParams,
         ClientRequest,
-        Meta,
-        NumberOrString,
         ProgressNotificationParam,
-        ProgressToken,
         ServerResult,
     },
     service::{
@@ -70,12 +66,7 @@ async fn call(
         panic!("arguments must be an object")
     };
     let result = client
-        .call_tool(CallToolRequestParams {
-            meta: None,
-            name: Cow::Owned(tool.to_string()),
-            arguments: Some(arguments),
-            task: None,
-        })
+        .call_tool(CallToolRequestParams::new(tool.to_string()).with_arguments(arguments))
         .await
         .unwrap_or_else(|e| panic!("{tool}: protocol error {e}"));
     let text = result.content[0]
@@ -148,12 +139,7 @@ async fn mcp_proxy() {
         unreachable!()
     };
     let refused = proxy
-        .call_tool(CallToolRequestParams {
-            meta: None,
-            name: Cow::Borrowed("context_create_graph"),
-            arguments: Some(arguments),
-            task: None,
-        })
+        .call_tool(CallToolRequestParams::new("context_create_graph").with_arguments(arguments))
         .await
         .unwrap();
     assert_eq!(refused.is_error, Some(true));
@@ -198,30 +184,21 @@ async fn mcp_proxy_progress() {
 
     let text = "the quick brown fox jumps over the lazy dog. ".repeat(80);
     let chars = text.chars().count();
-    let token = ProgressToken(NumberOrString::String("proxy".into()));
     let Value::Object(arguments) =
         json!({"graph": "g", "texts": [text], "create": true})
     else {
         unreachable!()
     };
     let request = ClientRequest::CallToolRequest(rmcp::model::Request::new(
-        CallToolRequestParams {
-            meta: None,
-            name: Cow::Borrowed("context_read"),
-            arguments: Some(arguments),
-            task: None,
-        },
+        CallToolRequestParams::new("context_read").with_arguments(arguments),
     ));
-    // The token goes into the options: rmcp sets a request's progress
-    // token itself, and a `meta` in the params would be a second `_meta`.
-    let options = PeerRequestOptions {
-        meta: Some(Meta::with_progress_token(token.clone())),
-        ..PeerRequestOptions::no_options()
-    };
-    let response = client
-        .send_request_with_option(request, options)
+    // rmcp generates the request's progress token itself.
+    let handle = client
+        .send_request_with_option(request, PeerRequestOptions::no_options())
         .await
-        .unwrap()
+        .unwrap();
+    let token = handle.progress_token.clone();
+    let response = handle
         .await_response()
         .await
         .unwrap();
