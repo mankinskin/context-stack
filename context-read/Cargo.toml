@@ -6,7 +6,11 @@ version = "0.1.0"
 resolver = "2"
 [features]
 test-hashing = []
-test-api = []
+test-api = [
+    "context-trace/test-api",
+    "context-search/test-api",
+    "context-insert/test-api",
+]
 # `read_scaling` binary (reader scaling plan S0): dumps need `interchange`.
 scaling = ["context-trace/interchange"]
 async = ["dep:tokio", "dep:tokio-stream"]
@@ -42,9 +46,12 @@ nrfind = "1"
 ngram = "0.1"
 csv = "1"
 derivative = "^2.2"
-context-trace = { path = "../context-trace", default-features = false, features = ["test-api", "edit"] }
-context-search = { path = "../context-search", default-features = false, features = ["test-api"] }
-context-insert = { path = "../context-insert", default-features = false, features = ["test-api"] }
+# No `test-api` here: it turns on the debug graph validation, which release
+# builds of downstream crates must not run. Tests and benches get it through
+# the dev-dependencies below.
+context-trace = { path = "../context-trace", default-features = false, features = ["edit"] }
+context-search = { path = "../context-search", default-features = false }
+context-insert = { path = "../context-insert", default-features = false }
 derive_builder = "^0.20"
 tracing = { version = "^0.1", features = ["attributes", "valuable"] }
 uuid = { version = "^1.10", features = ["v4", "fast-rng", "serde", "js"] }
@@ -104,7 +111,9 @@ optional = true
 features = ["sync", "time", "io-util"]
 
 [dev-dependencies]
-context-trace = { path = "../context-trace", default-features = false, features = ["serde"] }
+context-trace = { path = "../context-trace", default-features = false, features = ["serde", "test-api", "edit"] }
+context-search = { path = "../context-search", default-features = false, features = ["test-api"] }
+context-insert = { path = "../context-insert", default-features = false, features = ["test-api"] }
 bincode = "1"
 ngrams = { path = "../ngrams" }
 criterion = { version = "0.5", features = ["html_reports"] }
