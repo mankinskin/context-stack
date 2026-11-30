@@ -217,6 +217,8 @@ const BAR_WIDTH: usize = 20;
 const MIN_BAR: usize = 5;
 /// Labels are not shortened below this before less important parts go.
 const MIN_LABEL: usize = 8;
+/// Chars of the widest ETA text (`estimating…`).
+const ETA_WIDTH: usize = 11;
 
 /// One progress line of at most `width` chars (§5 of the read progress
 /// plan). Parts go in this order when the line is too wide: the bar
@@ -272,14 +274,22 @@ fn reading_line(
         Eta::Stalled => "?".to_string(),
         Eta::Remaining(remaining) => approx(remaining),
     };
+    // The bar's width is chosen with the fields of varying length at their
+    // widest, so it stays the same while the counts, time and ETA change.
+    let total = number(snapshot.total);
+    let widest = format!(
+        "{}/{total} chars  {:>7}  ETA {:ETA_WIDTH$}",
+        " ".repeat(total.chars().count()),
+        "",
+        ""
+    );
     let (prefix, counts, eta) = (&prefix, &counts, &eta);
-    let with_bar = |bar: usize| {
+    let with_bar = |bar: usize, fields: &str| {
         let filled = bar_fill(snapshot.done, snapshot.total, bar);
         let bar = format!("{}{}", "#".repeat(filled), "-".repeat(bar - filled));
-        move |label: &str| {
-            format!("{spinner} {prefix}{label}  [{bar}] {percent:>3}%  {counts}  {elapsed}  ETA {eta}")
-        }
+        format!("{spinner} {prefix}{label}  [{bar}] {percent:>3}%  {fields}")
     };
+    let fields = format!("{counts}  {elapsed}  ETA {eta}");
     let without_bar: [Layout<'_>; 3] = [
         Box::new(|label| format!("{spinner} {prefix}{label}  {percent}%  {counts}  {elapsed}  ETA {eta}")),
         Box::new(|label| format!("{spinner} {prefix}{label}  {percent}%  {elapsed}  ETA {eta}")),
@@ -287,9 +297,8 @@ fn reading_line(
     ];
     let fits = |line: &String| line.chars().count() <= width;
     for bar in (MIN_BAR..=BAR_WIDTH).rev() {
-        let line = with_bar(bar)(label);
-        if fits(&line) {
-            return Some(line);
+        if fits(&with_bar(bar, &widest)) {
+            return Some(with_bar(bar, &fields));
         }
     }
     for layout in &without_bar {
@@ -480,6 +489,29 @@ mod tests {
         }
     }
 
+    /// The bar keeps its width while counts, elapsed time and ETA change.
+    #[test]
+    fn bar_width_is_stable() {
+        let bar = |snapshot: &ProgressSnapshot| {
+            let line = render_line(snapshot, '⠋', 80);
+            let start = line.find('[').expect("a bar");
+            line[start..].find(']').unwrap()
+        };
+        let label = "/tmp/rp/big.txt";
+        let widths: Vec<usize> = [
+            reading((0, 1), label, 0, 39_852, 0, Eta::Estimating),
+            reading((0, 1), label, 8_394, 39_852, 5, eta(19)),
+            reading((0, 1), label, 12_359, 39_852, 15, eta(70)),
+            reading((0, 1), label, 20_941, 39_852, 65, eta(160)),
+            reading((0, 1), label, 30_000, 39_852, 610, Eta::Stalled),
+            reading((0, 1), label, 39_000, 39_852, 3_700, eta(4_000)),
+        ]
+        .iter()
+        .map(bar)
+        .collect();
+        assert!(widths.windows(2).all(|pair| pair[0] == pair[1]), "{widths:?}");
+    }
+
     /// At 80 columns the bar shrinks; at 40 it is dropped and long labels
     /// are shortened in the middle. No line is wider than the terminal.
     #[test]
@@ -490,7 +522,7 @@ mod tests {
             .collect();
         assert_eq!(
             lines[0],
-            "⠹ notes.txt  [########--------]  52%  260 000/500 000 chars  2m 10s  ETA ~2m 05s"
+            "⠹ notes.txt  [######-----]  52%  260 000/500 000 chars  2m 10s  ETA ~2m 05s"
         );
         assert_eq!(lines[4], "⠴ saving graph…  400 000 chars  6m 18s");
         let lines: Vec<_> = examples()
