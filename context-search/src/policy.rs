@@ -33,10 +33,9 @@ pub trait DirectedTraversalPolicy: Sized + Debug {
         parent: &ParentState<G::Index>,
     ) -> Option<ParentBatch<G::Index>> {
         let batch = Self::gen_parent_batch(graph, parent.root(), |p, o| {
-            let mut parent = parent.clone();
-            parent.path_raise(p, o);
-            crate::search::stats::record_raise(parent.path.len());
-            parent
+            let raised = parent.raised(p, o);
+            crate::search::stats::record_raise(raised.path.len());
+            raised
         });
         (!batch.is_empty()).then_some(batch)
     }

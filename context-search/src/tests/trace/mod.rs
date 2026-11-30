@@ -267,3 +267,64 @@ fn span_coverage_classification() {
         assert_eq!(SpanCoverage::of(&(pos(s)..pos(e)), width), expected);
     }
 }
+
+/// [`crate::path::RolePath::raised`] and [`ParentState::raised`] equal
+/// `clone()` + raise for start and end paths of every fixture vertex, raised
+/// into every parent occurrence, with spans at and off the role's border.
+#[test]
+fn raised_equals_clone_and_raise() {
+    use crate::path::{
+        EndPath,
+        PathRole,
+        StartPath,
+    };
+    use context_trace::positioned::{
+        GraphRead,
+        Navigate,
+    };
+    let (mut border, mut inner) = (0, 0);
+    for f in fixture_graphs() {
+        let graph = &f.graph;
+        for &root in f.names.values() {
+            let width = root.width.0;
+            let vertex = graph.vertex(root).unwrap();
+            for (parent, o) in vertex.parent_occurrences() {
+                let spans = [pos(0)..pos(width), pos(1)..pos(width), pos(0)..pos(width - 1)];
+                for p in 0..width {
+                    for span in &spans {
+                        if let Some(path) = StartPath::start_at(graph, root, p) {
+                            let mut expected = path.clone();
+                            expected.raise(parent, o, span);
+                            assert_eq!(path.raised(parent, o, span), expected);
+                            if crate::path::role::Start::spans_border(span, root.width) {
+                                border += 1;
+                            } else {
+                                inner += 1;
+                            }
+                        }
+                        if let Some(path) = EndPath::start_at(graph, root, p) {
+                            let mut expected = path.clone();
+                            expected.raise(parent, o, span);
+                            assert_eq!(path.raised(parent, o, span), expected);
+                            if End::spans_border(span, root.width) {
+                                border += 1;
+                            } else {
+                                inner += 1;
+                            }
+                        }
+                    }
+                }
+                for start in 0..width {
+                    let Some((leaf, _)) = vertex.start_at(start) else {
+                        continue;
+                    };
+                    let state = ParentState::new(leaf, root, pos(start), pos(3));
+                    let mut expected = state.clone();
+                    expected.path_raise(parent, o);
+                    assert_eq!(state.raised(parent, o), expected);
+                }
+            }
+        }
+    }
+    assert!(border > 0 && inner > 0, "{border} border, {inner} inner spans");
+}

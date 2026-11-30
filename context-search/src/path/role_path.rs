@@ -257,6 +257,35 @@ impl<R: PathRole, I: VertexId> RolePath<R, Token<I>> {
         self.root_child = self.root;
         self.root = parent;
     }
+    /// [`Self::raise`] on a copy, without cloning steps the border rule
+    /// drops and without growing the steps afterwards.
+    pub fn raised(
+        &self,
+        parent: Token<I>,
+        offset: impl Into<AtomPosition>,
+        span: &std::ops::Range<AtomPosition>,
+    ) -> Self {
+        let step = OccurrenceLocation {
+            parent: parent.index,
+            offset: offset.into(),
+            child: self.root.index,
+        };
+        let (mut steps, leaf) = if R::spans_border(span, Wide::width(&self.root)) {
+            (Vec::with_capacity(1), self.root)
+        } else {
+            let mut steps = Vec::with_capacity(self.steps.len() + 1);
+            steps.extend_from_slice(&self.steps);
+            (steps, self.leaf)
+        };
+        R::push_root(&mut steps, step);
+        Self {
+            root: parent,
+            root_child: self.root,
+            leaf,
+            steps,
+            _role: PhantomData,
+        }
+    }
 }
 
 impl<Root: PathRoot> RolePath<End, Root> {

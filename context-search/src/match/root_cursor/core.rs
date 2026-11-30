@@ -1,8 +1,6 @@
 //! Root cursor types and parent exploration (legacy
 //! `match/root_cursor/core.rs`).
 
-use std::collections::VecDeque;
-
 use crate::trace::state::parent::ParentBatch;
 use context_trace::{
     CommittedIndex,
@@ -87,16 +85,15 @@ pub(crate) struct CompareParentBatch<I: VertexId = CommittedIndex> {
 }
 
 impl<I: VertexId> CompareParentBatch<I> {
-    pub(crate) fn into_compare_batch(self) -> VecDeque<ParentCompareState<I>> {
+    pub(crate) fn into_compare_batch(self) -> impl ExactSizeIterator<Item = ParentCompareState<I>> {
         let cursor = self.cursor;
         self.batch
             .parents
             .into_iter()
-            .map(|parent_state| ParentCompareState {
+            .map(move |parent_state| ParentCompareState {
                 parent_state,
                 cursor: cursor.clone(),
             })
-            .collect()
     }
 }
 

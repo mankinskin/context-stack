@@ -74,6 +74,18 @@ pub fn with_tie_order<R>(
     result
 }
 
+#[cfg(test)]
+thread_local! {
+    static POP_TRACE: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Keys popped from search queues on this thread since the last call
+/// (differential test of the queue order).
+#[cfg(test)]
+pub(crate) fn take_pop_trace() -> Vec<String> {
+    POP_TRACE.with(|trace| std::mem::take(&mut *trace.borrow_mut()))
+}
+
 fn current_tie_order() -> TieOrder {
     #[cfg(any(test, feature = "test-api"))]
     {
@@ -129,10 +141,12 @@ enum TieKey<I: VertexId> {
 /// insertion order.
 type QueueKey<I> = (Reverse<usize>, TieKey<I>, Reverse<usize>);
 
+/// Heap entry: the key and the slot of the node in [`SearchQueue::slots`],
+/// so that heap moves copy only the key and an index.
 #[derive(Debug)]
 struct QueueEntry<I: VertexId> {
     key: QueueKey<I>,
-    node: SearchNode<I>,
+    slot: usize,
 }
 
 impl<I: VertexId> PartialEq for QueueEntry<I> {
@@ -164,6 +178,9 @@ impl<I: VertexId> Ord for QueueEntry<I> {
 #[derive(Debug)]
 pub(crate) struct SearchQueue<I: VertexId = CommittedIndex> {
     nodes: BinaryHeap<QueueEntry<I>>,
+    /// Queued nodes; `None` slots are listed in `free`.
+    slots: Vec<Option<SearchNode<I>>>,
+    free: Vec<usize>,
     pushed: usize,
     order: TieOrder,
 }
@@ -172,6 +189,8 @@ impl<I: VertexId> SearchQueue<I> {
     pub(crate) fn new() -> Self {
         Self {
             nodes: BinaryHeap::new(),
+            slots: Vec::new(),
+            free: Vec::new(),
             pushed: 0,
             order: current_tie_order(),
         }
@@ -192,10 +211,24 @@ impl<I: VertexId> SearchQueue<I> {
         };
         let key = (Reverse(root.width.0), tie, Reverse(self.pushed));
         self.pushed += 1;
-        self.nodes.push(QueueEntry { key, node });
+        let slot = match self.free.pop() {
+            Some(slot) => {
+                self.slots[slot] = Some(node);
+                slot
+            },
+            None => {
+                self.slots.push(Some(node));
+                self.slots.len() - 1
+            },
+        };
+        self.nodes.push(QueueEntry { key, slot });
     }
     pub(crate) fn pop(&mut self) -> Option<SearchNode<I>> {
-        self.nodes.pop().map(|entry| entry.node)
+        let entry = self.nodes.pop()?;
+        #[cfg(test)]
+        POP_TRACE.with(|trace| trace.borrow_mut().push(format!("{:?}", entry.key)));
+        self.free.push(entry.slot);
+        self.slots[entry.slot].take()
     }
     /// Root width of the next node.
     #[cfg(any(test, feature = "test-api"))]
@@ -204,6 +237,8 @@ impl<I: VertexId> SearchQueue<I> {
     }
     pub(crate) fn clear(&mut self) {
         self.nodes.clear();
+        self.slots.clear();
+        self.free.clear();
     }
 }
 
@@ -212,6 +247,9 @@ impl<I: VertexId> Extend<SearchNode<I>> for SearchQueue<I> {
         &mut self,
         iter: T,
     ) {
+        let iter = iter.into_iter();
+        self.nodes.reserve(iter.size_hint().0);
+        self.slots.reserve(iter.size_hint().0);
         for node in iter {
             self.push(node);
         }
@@ -220,7 +258,8 @@ impl<I: VertexId> Extend<SearchNode<I>> for SearchQueue<I> {
 
 #[derive(Debug)]
 pub(crate) enum NodeResult<I: VertexId> {
-    QueueMore(Vec<SearchNode<I>>),
+    /// The next nodes went to the sink.
+    Expanded,
     FoundMatch(MatchedCompareState<I>),
     Skip,
 }
@@ -246,6 +285,7 @@ impl<'g, G: GraphRead + ?Sized, K: SearchKind> NodeConsumer<'g, G, K> {
     fn compare_next(
         graph: &G,
         state: CompareState<Candidate, Candidate, G::Index>,
+        sink: &mut impl FnMut(SearchNode<G::Index>),
     ) -> NodeResult<G::Index> {
         match state.compare_leaf_tokens(graph) {
             CompareLeafResult::Finished(CompareEndResult::FoundMatch(matched)) => {
@@ -253,18 +293,22 @@ impl<'g, G: GraphRead + ?Sized, K: SearchKind> NodeConsumer<'g, G, K> {
             },
             CompareLeafResult::Finished(CompareEndResult::Mismatch) => NodeResult::Skip,
             CompareLeafResult::Prefixes(next) => {
-                NodeResult::QueueMore(next.into_iter().map(SearchNode::ChildCandidate).collect())
+                next.into_iter().map(SearchNode::ChildCandidate).for_each(sink);
+                NodeResult::Expanded
             },
         }
     }
     /// A parent candidate enters its root at the next graph token, or is
     /// raised into its parents at the root end; a child candidate is
-    /// compared.
-    pub(crate) fn consume(self) -> NodeResult<G::Index> {
+    /// compared. Next nodes go to `sink`, in enumeration order.
+    pub(crate) fn consume(
+        self,
+        sink: &mut impl FnMut(SearchNode<G::Index>),
+    ) -> NodeResult<G::Index> {
         match self.node {
             SearchNode::ParentCandidate(parent) => match parent.advance_state(self.graph) {
-                Ok(state) => Self::compare_next(self.graph, state.candidate),
-                Err(parent) => NodeResult::QueueMore(
+                Ok(state) => Self::compare_next(self.graph, state.candidate, sink),
+                Err(parent) => {
                     K::Policy::next_batch(self.graph, &parent.parent_state)
                         .into_iter()
                         .flat_map(|batch| batch.parents)
@@ -274,10 +318,11 @@ impl<'g, G: GraphRead + ?Sized, K: SearchKind> NodeConsumer<'g, G, K> {
                                 cursor: parent.cursor.clone(),
                             })
                         })
-                        .collect(),
-                ),
+                        .for_each(sink);
+                    NodeResult::Expanded
+                },
             },
-            SearchNode::ChildCandidate(state) => Self::compare_next(self.graph, state),
+            SearchNode::ChildCandidate(state) => Self::compare_next(self.graph, state, sink),
         }
     }
 }
