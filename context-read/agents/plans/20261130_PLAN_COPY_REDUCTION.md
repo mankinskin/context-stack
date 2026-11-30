@@ -1,6 +1,6 @@
 # Plan: Copy Reduction in the Read Path
 
-**Date:** 2026-11-30 · **Status:** 📋 planned ·
+**Date:** 2026-11-30 · **Status:** 🔨 in progress (C0 done; review fixes folded into C1, C2, C5) ·
 **Branch:** `feature/reader-scaling` (follow-up to
 [20261130_PLAN_READER_SCALING](20261130_PLAN_READER_SCALING.md), replaces its
 task S6)
@@ -57,6 +57,10 @@ Workloads: `input 32000`, `input 128000` (one long input) and `graph 64000`
 | `input 32000` | 0.98 s | 8.40 G | 37.7 % |
 | `input 128000` | 5.48 s | 46.79 G | 42.6 % |
 | `graph 64000` | 1.87 s | 13.43 G | 38.9 % |
+
+DHAT (C0, commit 93385a2): `input 32000` copies 14,331.7 MB in 24.14 M
+calls; heap mode: 5.46 M blocks, 5,390 MB allocated in total. Baseline
+dumps, corpus and profiles: `/workspaces/cs-baseline/` (not committed).
 
 ### 2.3 Where the copies are
 
@@ -170,6 +174,13 @@ this plan §2.2.
 - Reuse the queue's capacity across `SearchState`s where the iterator is
   rebuilt, or reserve the size of the first parent batch.
 - Pop order is unchanged: the key and the tie order are the same.
+- Review (2026-11-30): the test-api uniqueness probe
+  (`SearchIterator::probe_equal_width`) consumes nodes into its own LIFO
+  stack, keeps only child candidates and must not advance the queue's
+  `pushed` counter. Keep a result/sink that lets the probe keep that
+  behaviour; only the main loop pushes directly, in the existing
+  enumeration order. Add a differential test: the sequence of popped keys
+  and the probe counters (`search::stats`) are equal before and after.
 
 **Expected:** most of the ≈ 85 % of copied bytes in §2.3 disappears; heap
 share of Ir (30–44 %) drops to the cost of comparisons.
@@ -183,8 +194,18 @@ share of Ir (30–44 %) drops to the cost of comparisons.
 - `QueryRoot` holds a shared segment instead of an owned pattern:
   `tokens: Arc<[Token]>`, `start: usize`, `head: Option<Token>` (the probe's
   postfix in `expand`) and the width from shared prefix sums
-  (`Arc<[usize]>`, computed once per segment). Indexing:
-  `entry 0 → head` (if any), else `tokens[start + i]`.
+  (`Arc<[usize]>`, computed once per segment). Indexing (review fix):
+  `get(i) = head` for `i == 0` with a head, else
+  `tokens[start + i − head.is_some() as usize]`; width
+  `= head width + prefix[len] − prefix[start]`; `entry_position` starts at
+  0 and advances by the width of the current logical token, as today.
+- `QueryRoot::pattern() -> &[Token]` cannot be served by head + shared
+  suffix. Its only users are `QueryPath::pattern` and one search test, so
+  replace it by logical accessors (`len`, `get`, `tokens()` iterator).
+- `PartialEq`/`Eq`/`Hash` of `QueryRoot` are implemented over the logical
+  tokens and `entry`/`entry_position`, never over backing data (`start`,
+  unused prefix), so equal logical queries stay equal (`Response` is
+  compared in tests).
 - A new `Searchable` impl for a `QuerySegment` value; `Vec<Token>` and
   `&[Token]` keep working (one copy, as today) for all other callers.
 - The reader converts each `Segment::known` run into a `QuerySegment` once;
@@ -192,6 +213,9 @@ share of Ir (30–44 %) drops to the cost of comparisons.
   `segment.at(cursor)`.
 - Responses keep sharing the query (`Arc`), so search-state reuse for
   insertion and adjacent searches is unaffected.
+- Tests: nonzero start, unequal token widths, head → suffix advance, query
+  exhaustion, checkpoint continuation (`&Response` as `Searchable`), equal
+  responses and hashes for head/sliced/`Vec` forms of the same query.
 
 **Expected:** `QueryRoot::new` (11.4 % at 128k, growing with n) → O(1) per
 probe.
@@ -227,21 +251,36 @@ probe.
 for `extend_composition`), `context-insert/src/edit/operations.rs`,
 `edit/mod.rs`, `join/mod.rs`.
 
-- `Composition::insert_maximal(added)`: for each added occurrence (sorted),
-  binary-search its position, remove the neighbours it contains, insert it;
-  check the maximal/gap/containment rules only against the new neighbours.
-  Returns the removed occurrences.
-- A vertex-local raw write (like `extend_composition`) applies it in place;
-  `add_occurrences` relinks only removed and added occurrences (`relink`),
-  without `composite()`, `clone`, `maximal` and the full diff.
+- Review fixes (2026-11-30): validate first, mutate second; and work with
+  the **net** delta.
+  1. `Composition::maximal_delta(&self, added) -> Result<Delta>` (pure, no
+     mutation): the window of existing occurrences that the added ones
+     touch (binary search), merged with `maximal` semantics in that window
+     only (an added occurrence contained in an existing one is dropped; an
+     exact tie keeps the existing one; existing ones contained in an added
+     one are removed; additions removed by later additions cancel). Result:
+     `removed = old − final`, `inserted = final − old`, and the splice range.
+     Checks the final composition's rules locally (≥ 2 occurrences, no gap,
+     no containment at the window borders) and returns the same
+     `CompositionError`s as `Composition::new` would.
+  2. `add_occurrences` runs its existing checks and the debug/test-api
+     checks (`check_agrees`, `check_overlap_closure`) on the delta before
+     any write; a rejected edit leaves composition, links and publication
+     records unchanged.
+  3. An infallible vertex-local raw write (like `extend_composition`)
+     applies the splice in place; `relink` gets only `removed` and
+     `inserted`.
+  Cost: O(log k + window) to find and merge, plus one `Vec::splice` (moves
+  the tail once, memmove, not a rebuild); not O(added · log k).
 - `join` borrows only the window of occurrences that overlaps the split
   intervals (binary search with `Composition::covering`), and
   `inside_child`/`pieces` search in that window.
 - Debug/test-api builds compare the in-place result with the old rebuild
-  (`maximal(old ∪ added)`), as `extend` does since S2.
+  (`maximal(old ∪ added)`) and the old `diff` (links and `VertexEdit`
+  records), as `extend` does since S2.
 
 **Expected:** `add_occurrences` (16.9 % at 128k) and most of `join` (22.5 %)
-fall to O(added · log k) per insertion.
+fall to a window merge plus one tail move per insertion.
 
 ### C6 — Measure and record
 
@@ -269,9 +308,11 @@ $B /tmp/corpus.txt input 128000 --dump /tmp/after128k.json && cmp /tmp/base128k.
   segment query and the equal `Vec` query give equal responses.
 - C3: unit test that `raised` equals `clone()` + `path_raise` for border and
   non-border spans.
-- C5: unit tests for `insert_maximal` (contained neighbours removed, offset
-  ties, gap rejection, first/last position) and a property test against
-  `maximal(old ∪ added)`.
+- C5: unit tests for `maximal_delta` (contained neighbours removed, added
+  contained in existing, exact ties, cancelled additions, whole-width
+  addition → `TooFew`, gap rejection, first/last position), a property
+  test against `maximal(old ∪ added)` + `diff`, and rejection tests that
+  assert unchanged composition, links and publication.
 
 ### 5.2 Performance (every task, against the previous commit)
 
