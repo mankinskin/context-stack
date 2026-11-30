@@ -159,8 +159,15 @@ roughly constant, and the current estimator becomes about right.
 ### S0 — Scaling harness and baseline
 
 **Files:**
-- New `context-read/examples/read_scaling.rs` (from the session probe).
-- `context-read/Cargo.toml`: dev-dependency `serde_json` if it is missing.
+- New `context-read/src/bin/read_scaling.rs` (from the session probe), a
+  `[[bin]]` with `required-features = ["scaling"]`.
+- `context-read/Cargo.toml`: feature `scaling = ["context-trace/interchange"]`
+  (`interchange` adds no validation).
+- It is a binary, not an example: examples and benches build with the
+  dev-dependencies, which enable `test-api` after S3 and would measure the
+  validated path (plan review).
+- Run it as
+  `cargo run --release -p context-read --features scaling --bin read_scaling -- …`.
 
 **CLI:**
 `read_scaling <corpus> input <n> [--dump <file>] [--trace <file>]` and
@@ -171,9 +178,7 @@ roughly constant, and the current estimator becomes about right.
   forward chars, vertices).
 - `graph`: pre-reads n chars as 2k inputs, then times a fixed 2k input taken
   from the end of the corpus.
-- `--dump`: writes `graph.read().to_interchange()` as JSON. Check the
-  ownership guard for the cleanest way to get the committed graph, and use
-  the `interchange` feature through dev-dependencies.
+- `--dump`: writes `graph.read().to_interchange()` as JSON.
 - `--trace`: writes `elapsed_ms,chars` after every step, as input for E-tests.
 
 **Pinned corpus**, generated, not checked in:
@@ -231,6 +236,11 @@ naive diff on generated sorted occurrence lists:
    - The new end widens the vertex. Settle together with `set_width`
      whether it is one write or two; the width must stay consistent with the
      last occurrence end.
+   - Reject `occurrence.offset == 0` before any mutation, with today's error
+     (`Composition { owner, error: TooFew }`, which `Composition::new`
+     returns for a single occurrence). Such an occurrence would contain every
+     old occurrence. Test that the rejection leaves width, links and
+     publication unchanged.
    - Correctness: the old composition is maximal and every old occurrence
      ends ≤ width < `occurrence.end()`. So `maximal(old + [occurrence])` keeps
      exactly the old occurrences starting before `occurrence.offset`, followed
@@ -240,14 +250,16 @@ naive diff on generated sorted occurrence lists:
    - Keep the existing checks: staged, parentless, bounds, `check_child`.
    - In debug and `test-api` builds, keep `check_agrees` and
      `check_overlap_closure`; they may still build the full union.
-   - In release, call the raw write, then unlink the dropped occurrences and
+   - In release, call the raw write without `composite()`, which copies all
+     occurrences. Then unlink the dropped occurrences and
      link the new one. Record the `VertexEdit` like `recompose` does, without
      copying the old composition.
    - Factor the shared bookkeeping out of `recompose` instead of duplicating
      it.
 3. `ReadStage::commit`: the child ending at the root's end is the last
-   occurrence of the maximal composition (G2). Take it directly instead of
-   scanning with a linear `find`, and debug-assert its end.
+   occurrence of the maximal composition (G2; ends increase strictly). Use
+   the existing O(1) `postfix()` (`model/composition.rs`, overlay
+   `lifted.rs`) instead of the linear `find`.
 
 **Tests:**
 - `extend` gives the same composition, links and `Publication` as before for:
@@ -277,7 +289,9 @@ naive diff on generated sorted occurrence lists:
 **Guard:** extend `crates_depend_only_on_lower_layers`
 (`context-trace/src/positioned/tests/guard.rs`), or add a sibling test using
 the same `cargo metadata` output. Fail if a normal dependency (`kind` null) on
-a stack crate lists `test-api` in `features`.
+a stack crate lists `test-api` in `features`. Check only the modern stack and
+the tools: the frozen `*-legacy` crates enable `test-api` normally and stay
+untouched.
 
 **Command check:**
 `cargo tree -p context-api -e features,normal | grep test-api` prints nothing.
@@ -327,9 +341,14 @@ After S1–S3:
 
 - **Rounding**: < 1 min to 5 s steps; < 10 min to 15 s; < 1 h to 1 min;
   else 5 min.
-- **Hysteresis**: keep the previous `Remaining` value while the new one is
-  within ±15% of it and fewer than 5 s have passed since the last change.
-  Always let it count down with elapsed time.
+- **Anchoring**: the shown estimate is an anchor `(time, remaining)` that
+  counts down with elapsed time. A new estimate replaces the anchor when it
+  differs from the counted-down value by more than 15%, or when the anchor is
+  at least 5 s old.
+- Keep this anchor state where the tracker is mutable. If the CLI and MCP
+  callers allow it, change `snapshot` to `&mut self`; otherwise re-anchor in
+  `update`.
+- MCP progress is unaffected: it filters on characters, not on the ETA.
 - `Estimating`/`Stalled` rules unchanged.
 
 ### E3 — Power-law estimate (only if S4 shows an error > 25%)
@@ -354,7 +373,7 @@ After S1–S3:
 | New unit tests | S1 merge diff vs. naive diff; S2 tail extend vs. union path (compositions, links, publications, errors) | pass; fail if the old naive code is swapped back or the cut is off by one |
 | Release validation off | S3 guard test; `cargo tree -p context-api -e features,normal \| grep test-api` empty | pass / empty |
 | Scaling | S4 targets on the pinned corpus | §S4 targets |
-| ETA, synthetic | Unit tests with injected `Instant`s: cost t = c·xᵖ for p = 1, 2, 3, one input; plan of 10 × 1k + 1 × 30k; content spikes (alternating 0.1/0.9 s windows) | relative error ≤ 25% from 20% progress for p ≤ 2 (E1/E2) and p ≤ 3 (with E3); displayed value changes ≤ once per 5 s under spikes |
+| ETA, synthetic | Unit tests with injected `Instant`s: linear cost on one input; a plan of 10 × 1k + 1 × 30k; skipped inputs, missing boundary events, `reconcile` and batch offsets; content spikes (alternating 0.1/0.9 s windows); a re-anchor after a change of more than 15% | E1/E2: relative error ≤ 25% from 20% progress for linear costs. A rate-based estimate can't meet this for superlinear costs: for t = c·x² it predicts a third of the remaining time at 20%. Under spikes, the anchor changes at most once per 5 s. With E3, the error target also holds for t = c·x² and c·x³. |
 | ETA, real trace | Replay a downsampled `--trace` of the 32k read (~200 rows, checked in as `context-api/tests/data/read_trace_32k.csv`) through `ProgressTracker` in a test | median relative error ≤ 25% after 20% progress |
 | End to end | `context-cli` 40 kB local read from the progress plan §6.2 (was 383 s); note the ETA at 25%, 50% and 75% against the actual remaining time | read ≤ 30 s; ETA within ±25% |
 
@@ -386,7 +405,43 @@ S0 ─┬─ S1 ─ S2 ─┐
 - **Disk space** during parallel builds (filled up during the progress
   plan). Mitigation: at most two concurrent worktree builds, and delete
   `target/*/incremental` when free space drops below 10 GB.
+- **Plan review** (rubber duck, 2026-11-30): its findings are folded in —
+  rejecting offset 0 in S2, the harness as a binary, the guard limited to
+  the modern stack, a linear-only accuracy target for E1/E2, and explicit
+  anchor state for E2.
 
 ## 8. Baseline and outcome
 
-*(Filled in by S0 and S4.)*
+### 8.1 Baseline (S0, 2026-11-30, base 86d5cba)
+
+**Setup:** corpus from §S0 (`REV=74d78f4`, 2 165 296 bytes), release build of
+the `read_scaling` binary. Normal dependencies still enable `test-api`, so
+validation is on, as in the tools today.
+
+**Single input, by length:**
+
+| Input | Total | Steps | Expansions | Vertices |
+|---|---|---|---|---|
+| 4k | 1.67 s | 1 703 | 986 | 1 088 |
+| 8k | 5.78 s | 2 746 | 1 891 | 1 962 |
+| 16k | 29.5 s | 5 178 | 4 019 | 3 886 |
+| 32k | 77.2 s | 7 078 | 5 794 | 5 449 |
+
+**Fixed 2k input, by graph size:**
+
+| Graph (chars pre-read as 2k inputs) | 0 | 8k | 32k | 128k |
+|---|---|---|---|---|
+| Vertices | 0 | 1 966 | 5 494 | 18 822 |
+| 2k read | 0.16 s | 0.45 s | 0.57 s | 1.21 s |
+
+**Reference files** (outside the repository, for the `cmp` checks):
+- graph dumps `/tmp/rs/base-{8,16,32}k.json`;
+- trace `/tmp/rs/base-32k.csv`;
+- baseline binary `/tmp/rs/read_scaling_base`.
+
+The numbers differ from §2.3 because the corpus order differs (sorted paths
+here).
+
+### 8.2 Outcome
+
+*(Filled in by S4.)*

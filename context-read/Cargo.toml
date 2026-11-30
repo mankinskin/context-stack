@@ -7,6 +7,8 @@ resolver = "2"
 [features]
 test-hashing = []
 test-api = []
+# `read_scaling` binary (reader scaling plan S0): dumps need `interchange`.
+scaling = ["context-trace/interchange"]
 async = ["dep:tokio", "dep:tokio-stream"]
 # `oracle_speedup` bench: no per-run time budget by default.
 long-bench = []
@@ -106,6 +108,10 @@ context-trace = { path = "../context-trace", default-features = false, features 
 bincode = "1"
 ngrams = { path = "../ngrams" }
 criterion = { version = "0.5", features = ["html_reports"] }
+
+[[bin]]
+name = "read_scaling"
+required-features = ["scaling"]
 
 [[bench]]
 name = "staging"
