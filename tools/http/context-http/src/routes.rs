@@ -373,6 +373,22 @@ fn enum_param<T: DeserializeOwned>(
         .transpose()
 }
 
+fn u64_param(
+    params: &HashMap<String, String>,
+    name: &str,
+) -> Result<Option<u64>, Rejected> {
+    params
+        .get(name)
+        .map(|value| {
+            value.parse().map_err(|_| {
+                bad_request(format!(
+                    "invalid {name} '{value}': expected a number"
+                ))
+            })
+        })
+        .transpose()
+}
+
 fn usize_param(
     params: &HashMap<String, String>,
     name: &str,
@@ -508,13 +524,14 @@ async fn read(
     Query(params): Params,
     raw: Result<Bytes, BytesRejection>,
 ) -> HttpResponse {
-    let command: Result<Command, Rejected> = (|| {
+    let request: Result<Request, Rejected> = (|| {
         let raw = body(raw)?;
         let text = String::from_utf8(Vec::from(raw)).map_err(|err| {
             bad_request(format!("request body is not valid UTF-8: {err}"))
         })?;
         let split: Option<Split> = enum_param(&params, "split")?;
-        Ok(Command::Read {
+        let id = u64_param(&params, "id")?;
+        let command = Command::Read {
             graph,
             inputs: vec![Input::Text {
                 text,
@@ -525,10 +542,11 @@ async fn read(
             save: SavePolicy::Auto,
             steps: false,
             dry_run: false,
-        })
+        };
+        Ok(Request { id, command })
     })();
-    match command {
-        Ok(command) => run(&state, command).await,
+    match request {
+        Ok(request) => reply(state.execute(request).await),
         Err(rejected) => rejected.into_response(),
     }
 }

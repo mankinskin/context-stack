@@ -62,7 +62,7 @@ All routes are under `/v1`. Unless noted, the body is the `Response` JSON
 | `GET /v1/graphs/{g}/search?q=&view=&limit=&width=` | `search` (`view`: `summary`, `path`, `contexts`, `occurrences`, `parents`; `width` = context width) |
 | `GET /v1/graphs/{g}/vertex/{ref}` | `vertex`; digits select an index, anything else the vertex text |
 | `GET /v1/graphs/{g}/render?format=&root=&depth=&force=` | `render`; raw body: `dot` → `text/vnd.graphviz`, `ascii`/`ascii_dag`/`mermaid` → `text/plain; charset=utf-8`, `json` → the `Response` JSON |
-| `POST /v1/graphs/{g}/read?label=&split=&create=` | `read` of the `text/plain` body (UTF-8) as one input source (`split`: `none`, `lines`, `paragraphs`) |
+| `POST /v1/graphs/{g}/read?label=&split=&create=&id=` | `read` of the `text/plain` body (UTF-8) as one input source (`split`: `none`, `lines`, `paragraphs`); `id` (a `u64`, optional) tags the request: its `read_progress` events and the response carry it (an invalid id → 400 `invalid_input`) |
 | `POST /v1/graphs/{g}/save` | `save` |
 
 Status codes by error kind: `invalid_input` 400, `forbidden` 403,
@@ -98,7 +98,8 @@ Text frames, one JSON message per frame. Authentication: the
 {"id": 1, "ok": {"search": {...}}}
 {"id": 2, "ok": {"subscribed": ["graph_changed", "read_progress"]}}
 {"id": 3, "ok": {"unsubscribed": "corpus"}}
-{"event": "read_progress", "graph": "corpus", "request": 7, "input": 0, "chars": 120000, "total": 500000}
+{"event": "read_progress", "graph": "corpus", "request": 7, "input": 1, "chars": 120000, "total": 500000,
+ "phase": "reading", "label": "chapter-02.txt", "inputs": 5, "request_chars": 210000, "request_total": 900000}
 {"event": "graph_changed", "graph": "corpus", "generation": 42, "vertex_count": 18304, "new_inputs": [3]}
 {"event": "saved", "graph": "corpus", "generation": 42}
 {"event": "lagged", "skipped": 17}
@@ -108,6 +109,14 @@ Text frames, one JSON message per frame. Authentication: the
   out of order (a query finishes before an earlier long read).
 - `subscribe` without `topics` subscribes to all (`graph_changed`,
   `read_progress`, `saved`); `unsubscribe` without `graph` drops all.
+- `read_progress` reports a running `read`/`create` (also a dry run) of
+  the request with id `request` (absent for requests without id): `input`
+  (index after splitting), `chars`/`total` of that input, and — omitted by
+  older servers, so optional — `phase` (`reading`, or `saving` once before
+  the graph is saved, then followed by `saved`), `label` of the input,
+  `inputs` (items of the request), `request_chars`/`request_total` (chars
+  of the whole request). An event is sent at the start and end of every
+  non-empty input and at most every 100 ms in between.
 - Events come from a bounded broadcast channel (1024); a subscriber that
   falls behind receives `{"event":"lagged","skipped":N}` instead of slowing
   the server.

@@ -134,6 +134,41 @@ fn create_from_args_files_stdin() {
     assert_eq!(input_labels(&store, "g"), ["<text>"]);
 }
 
+/// A read above the progress threshold with piped stderr draws no
+/// progress line; stdout is the same as with `-q`.
+#[test]
+fn piped_stderr_shows_no_progress() {
+    let store = Store::new();
+    let file = store.path().join("big.txt");
+    let text: String = (0..2_048u32)
+        .map(|n| char::from(b'a' + (n * 7 % 13) as u8))
+        .collect();
+    fs::write(&file, text).unwrap();
+    let output = store
+        .cmd()
+        .args(["create", "g", "-f", file.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(
+        !output.stderr.iter().any(|b| *b == b'\r' || *b == 0x1b),
+        "{:?}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let quiet = store
+        .cmd()
+        .args(["-q", "create", "h", "-f", file.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .replace("created g", "created h")
+            .replace("g.ctx", "h.ctx"),
+        String::from_utf8(quiet.stdout).unwrap()
+    );
+}
+
 #[test]
 fn read_appends_and_saves_atomically() {
     let store = Store::new();

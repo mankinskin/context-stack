@@ -38,11 +38,9 @@ use clap::{
 use context_api::{
     Command,
     CommandResult,
-    Event,
     Outcome,
     Request,
     Response,
-    Topic,
     client::RemoteBackend,
     types::{
         ExportFormat,
@@ -69,6 +67,7 @@ use crate::{
         LocalBackend,
         Selection,
     },
+    progress::ProgressDisplay,
     error::{
         CliError,
         EXIT_COMMAND,
@@ -120,36 +119,50 @@ struct Prepared {
     input_bytes: usize,
 }
 
-/// A request id unlikely to collide with other clients' (matches progress
-/// events of a remote read to this process).
-fn request_id() -> u64 {
-    context_api::unique_request_id()
+/// The progress line of a reading command (stderr).
+fn start_display(command: &Command) -> ProgressDisplay {
+    let plan = backend::read_inputs(command)
+        .and_then(|(inputs, split)| context_api::plan_read(inputs, split));
+    ProgressDisplay::start(
+        plan,
+        Box::new(std::io::stderr()),
+        progress::terminal_width(),
+    )
 }
 
-/// Run a command remotely, showing read progress from the server's events
-/// when `progress`. The response carries no id (as a local one).
-fn execute_remote(
-    remote: &RemoteBackend,
-    command: Command,
+/// Run `request` locally or remotely with an optional progress line; the
+/// line is cleared before this returns. Warnings about missing progress
+/// are printed unless `quiet`.
+fn execute_with_progress(
+    backend: Target<'_>,
+    request: Request,
     progress: bool,
+    quiet: bool,
 ) -> Response {
-    let id = progress.then(request_id);
-    let watcher = id.zip(command.graph()).and_then(|(id, graph)| {
-        let sink = progress::sink();
-        remote
-            .watch(graph, &[Topic::ReadProgress], move |event| {
-                if let Event::ReadProgress { request, .. } = &event
-                    && request.is_none_or(|request| request == id)
-                {
-                    sink(&event);
-                }
-            })
-            .ok()
-    });
-    let mut response = backend::execute_remote(remote, Request { id, command });
-    drop(watcher);
-    response.id = None;
+    let display = progress.then(|| start_display(&request.command));
+    let mut warnings = Vec::new();
+    let response = match (backend, &display) {
+        (Target::Local(backend), Some(display)) =>
+            backend.execute_observed(request, display.sink()),
+        (Target::Local(backend), None) => backend.execute(request),
+        (Target::Remote(remote), display) =>
+            backend::execute_remote(remote, request, display.as_ref(), &mut warnings),
+    };
+    if let Some(display) = display {
+        display.finish();
+    }
+    if !quiet {
+        for warning in warnings {
+            eprintln!("warning: no read progress: {warning}");
+        }
+    }
     response
+}
+
+/// Where [`execute_with_progress`] runs a request.
+enum Target<'a> {
+    Local(&'a dyn Backend),
+    Remote(&'a RemoteBackend),
 }
 
 fn run(
@@ -181,26 +194,26 @@ fn run(
     {
         eprintln!("{note}");
     }
-    let progress = !cli.quiet
-        && prepared.input_bytes > progress::PROGRESS_THRESHOLD
-        && std::io::stderr().is_terminal();
+    let progress = progress::enabled(
+        cli.quiet,
+        prepared.input_bytes,
+        std::io::stderr().is_terminal(),
+    );
+    let request = Request::new(prepared.command);
     let response = match selection {
-        Selection::Local => {
-            let backend = LocalBackend::new(
-                cli.store.clone(),
-                progress.then(progress::sink),
-            );
-            backend.execute(Request::new(prepared.command))
-        },
-        Selection::Remote { url, token, .. } => execute_remote(
-            &RemoteBackend::new(url, token),
-            prepared.command,
+        Selection::Local => execute_with_progress(
+            Target::Local(&LocalBackend::new(cli.store.clone())),
+            request,
             progress,
+            cli.quiet,
+        ),
+        Selection::Remote { url, token, .. } => execute_with_progress(
+            Target::Remote(&RemoteBackend::new(url, token)),
+            request,
+            progress,
+            cli.quiet,
         ),
     };
-    if progress {
-        progress::finish();
-    }
     finish(command.name(), response, &prepared.post, format)
 }
 

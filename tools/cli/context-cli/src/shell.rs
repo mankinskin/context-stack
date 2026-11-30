@@ -38,12 +38,12 @@ use clap::{
 use context_api::{
     CommandResult,
     Event,
-    EventSink,
     Outcome,
     Request,
     Response,
     SaveMode,
     Session,
+    Topic,
     client::{
         EventWatcher,
         RemoteBackend,
@@ -109,9 +109,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 struct Shared {
     /// Prints a message line (above the prompt on a terminal).
     printer: Mutex<Box<dyn FnMut(String) + Send>>,
-    /// Show read progress of the running command.
-    progress: AtomicBool,
-    progress_sink: EventSink,
     /// Print change events of other clients.
     events: AtomicBool,
     own: Mutex<OwnChanges>,
@@ -122,7 +119,6 @@ struct Shared {
 struct OwnChanges {
     /// Graph of the running mutating command: its events are ours.
     busy: Option<String>,
-    request: Option<u64>,
     inputs: HashSet<(String, u32)>,
     generations: HashSet<(String, u64)>,
 }
@@ -142,14 +138,8 @@ impl Shared {
     ) {
         let own = lock(&self.own);
         match &event {
-            Event::ReadProgress { request, .. } => {
-                if self.progress.load(Ordering::SeqCst)
-                    && (request.is_none() || *request == own.request)
-                {
-                    (self.progress_sink)(&event);
-                }
-                return;
-            },
+            // Not subscribed: progress is observed per request.
+            Event::ReadProgress { .. } => return,
             Event::GraphChanged {
                 graph,
                 generation,
@@ -256,8 +246,6 @@ pub fn run(
     }
     let shared = Arc::new(Shared {
         printer: Mutex::new(Box::new(|message| println!("{message}"))),
-        progress: AtomicBool::new(false),
-        progress_sink: progress::sink(),
         events: AtomicBool::new(false),
         own: Mutex::new(OwnChanges::default()),
     });
@@ -271,7 +259,6 @@ pub fn run(
         mode: Mode::Local(local_session(
             cli.store.clone(),
             SaveMode::OnWrite,
-            &shared,
         )),
         shared,
         last_error: EXIT_OK,
@@ -298,19 +285,11 @@ pub fn run(
 fn local_session(
     store: PathBuf,
     save: SaveMode,
-    shared: &Arc<Shared>,
 ) -> Session {
     let mut config = backend::local_config(store);
     config.keep_open = true;
     config.save = save;
-    let mut session = Session::new(config);
-    let shared = shared.clone();
-    session.set_event_sink(Arc::new(move |event: &Event| {
-        if shared.progress.load(Ordering::SeqCst) {
-            (shared.progress_sink)(event);
-        }
-    }));
-    session
+    Session::new(config)
 }
 
 /// `$XDG_STATE_HOME/context-cli/history` (default `~/.local/state`).
@@ -505,43 +484,36 @@ impl Shell {
                 return;
             },
         };
-        let progress = !self.quiet
-            && prepared.input_bytes > progress::PROGRESS_THRESHOLD
-            && std::io::stderr().is_terminal();
-        let id = crate::request_id();
-        {
-            let mut own = lock(&self.shared.own);
-            own.busy = prepared
-                .command
-                .is_mutation()
-                .then(|| prepared.command.graph().map(str::to_string))
-                .flatten();
-            own.request = Some(id);
-        }
-        self.shared.progress.store(progress, Ordering::SeqCst);
+        let progress = progress::enabled(
+            self.quiet,
+            prepared.input_bytes,
+            std::io::stderr().is_terminal(),
+        );
+        // Change events of the graph a running mutation uses are ours.
+        lock(&self.shared.own).busy = prepared
+            .command
+            .is_mutation()
+            .then(|| prepared.command.graph().map(str::to_string))
+            .flatten();
         let request = Request::new(prepared.command);
         let response = match &self.mode {
-            Mode::Local(session) => session.execute(request),
-            Mode::Remote { remote, .. } => {
-                let mut response = backend::execute_remote(
-                    remote,
-                    Request {
-                        id: Some(id),
-                        ..request
-                    },
-                );
-                response.id = None;
-                response
-            },
+            Mode::Local(session) => crate::execute_with_progress(
+                crate::Target::Local(session),
+                request,
+                progress,
+                self.quiet,
+            ),
+            Mode::Remote { remote, .. } => crate::execute_with_progress(
+                crate::Target::Remote(remote),
+                request,
+                progress,
+                self.quiet,
+            ),
             Mode::Closed => Response::from_result(
                 None,
                 Err(context_api::ApiError::Internal("no backend".into())),
             ),
         };
-        self.shared.progress.store(false, Ordering::SeqCst);
-        if progress {
-            progress::finish();
-        }
         self.record_own(&response);
         let code =
             crate::finish(command.name(), response, &prepared.post, format);
@@ -557,7 +529,6 @@ impl Shell {
     ) {
         let mut own = lock(&self.shared.own);
         own.busy = None;
-        own.request = None;
         if let Outcome::Ok(CommandResult::Read(report)) = &response.outcome {
             for input in &report.inputs {
                 own.inputs.insert((report.graph.clone(), input.id));
@@ -586,11 +557,8 @@ impl Shell {
             (":local", []) => {
                 if !matches!(self.mode, Mode::Local(_)) {
                     self.close();
-                    self.mode = Mode::Local(local_session(
-                        self.store.clone(),
-                        self.save,
-                        &self.shared,
-                    ));
+                    self.mode =
+                        Mode::Local(local_session(self.store.clone(), self.save));
                 }
                 self.status();
             },
@@ -621,11 +589,8 @@ impl Shell {
                         if closed != EXIT_OK {
                             self.last_error = closed;
                         }
-                        self.mode = Mode::Local(local_session(
-                            self.store.clone(),
-                            save,
-                            &self.shared,
-                        ));
+                        self.mode =
+                            Mode::Local(local_session(self.store.clone(), save));
                     },
                     Mode::Remote { .. } => self.fail(CliError::invalid(
                         "the server's --save policy applies in remote mode",
@@ -698,7 +663,8 @@ impl Shell {
             return;
         };
         let shared = self.shared.clone();
-        match remote.watch(graph, &[], move |event| shared.on_event(event)) {
+        let topics = [Topic::GraphChanged, Topic::Saved];
+        match remote.watch(graph, &topics, move |event| shared.on_event(event)) {
             Ok(new) => *watcher = Some(new),
             Err(err) if !self.quiet =>
                 eprintln!("warning: no event subscription: {}", err.message),

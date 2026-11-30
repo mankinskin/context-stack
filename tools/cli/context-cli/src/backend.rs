@@ -20,8 +20,10 @@ use context_api::{
     SessionConfig,
     client::{
         self,
+        EventWatcher,
         RemoteBackend,
     },
+    plan_read,
     store::{
         GraphStore,
         is_path_ref,
@@ -29,8 +31,12 @@ use context_api::{
     types::{
         Input,
         ReadReport,
+        Split,
     },
+    unique_request_id,
 };
+
+use crate::progress::ProgressDisplay;
 
 /// Texts above this size are sent through the streamed read route.
 pub const STREAM_THRESHOLD: usize = 1 << 20;
@@ -43,18 +49,13 @@ pub struct LocalBackend {
 }
 
 impl LocalBackend {
-    pub fn new(
-        store: PathBuf,
-        events: Option<EventSink>,
-    ) -> Self {
+    pub fn new(store: PathBuf) -> Self {
         let mut config = local_config(store);
         config.keep_open = false;
         config.save = SaveMode::OnWrite;
-        let mut session = Session::new(config);
-        if let Some(sink) = events {
-            session.set_event_sink(sink);
+        Self {
+            session: Session::new(config),
         }
-        Self { session }
     }
 }
 
@@ -64,6 +65,14 @@ impl Backend for LocalBackend {
         request: Request,
     ) -> Response {
         self.session.execute(request)
+    }
+
+    fn execute_observed(
+        &self,
+        request: Request,
+        on_event: EventSink,
+    ) -> Response {
+        self.session.execute_observed(request, on_event)
     }
 }
 
@@ -138,19 +147,59 @@ impl Selection {
 /// [`STREAM_THRESHOLD`] sends each of them through the streamed read
 /// route (consecutive small inputs together through `/v1/execute`), in
 /// order, and merges the reports into one.
+///
+/// With a `display`, every group runs under its own fresh request id
+/// whose progress events are mapped onto the whole read; a failed event
+/// subscription is reported in `warnings` (the command still runs). The
+/// response carries the caller's id.
 pub fn execute_remote(
     remote: &RemoteBackend,
     request: Request,
+    display: Option<&ProgressDisplay>,
+    warnings: &mut Vec<String>,
 ) -> Response {
-    execute_remote_with(remote, request, STREAM_THRESHOLD)
+    execute_remote_with(remote, request, STREAM_THRESHOLD, display, warnings)
+}
+
+/// The text inputs and split of a reading command.
+pub(crate) fn read_inputs(command: &Command) -> Option<(&[Input], Split)> {
+    match command {
+        Command::Read { inputs, split, .. } | Command::Create { inputs, split, .. } =>
+            Some((inputs, *split)),
+        _ => None,
+    }
+}
+
+/// Watch the progress of request `wire` on `graph` as a group starting
+/// at item `items` and char `chars` of the read.
+fn watch_group(
+    remote: &RemoteBackend,
+    graph: &str,
+    wire: u64,
+    display: &ProgressDisplay,
+    (items, chars): (usize, usize),
+    warnings: &mut Vec<String>,
+) -> Option<EventWatcher> {
+    let sink = display.offset_sink(items, chars);
+    remote
+        .watch_request(graph, wire, move |event| sink(&event))
+        .map_err(|err| {
+            if !warnings.contains(&err.message) {
+                warnings.push(err.message);
+            }
+        })
+        .ok()
 }
 
 fn execute_remote_with(
     remote: &RemoteBackend,
     request: Request,
     threshold: usize,
+    display: Option<&ProgressDisplay>,
+    warnings: &mut Vec<String>,
 ) -> Response {
     let id = request.id;
+    let large = |input: &Input| matches!(input, Input::Text { text, .. } if text.len() > threshold);
     let Command::Read {
         graph,
         inputs,
@@ -161,11 +210,10 @@ fn execute_remote_with(
         dry_run: false,
     } = &request.command
     else {
-        return remote.execute(request);
+        return execute_single(remote, request, display, warnings);
     };
-    let large = |input: &Input| matches!(input, Input::Text { text, .. } if text.len() > threshold);
     if !inputs.iter().any(large) {
-        return remote.execute(request);
+        return execute_single(remote, request, display, warnings);
     }
     let mut merged: Option<ReadReport> = None;
     let mut batch: Vec<Input> = Vec::new();
@@ -183,12 +231,19 @@ fn execute_remote_with(
     if !batch.is_empty() {
         groups.push(batch);
     }
+    // Items and chars of the groups before the current one.
+    let mut offset = (0, 0);
     for group in groups {
+        let wire = display.map(|_| unique_request_id());
+        let watcher = display.zip(wire).and_then(|(display, wire)| {
+            watch_group(remote, graph, wire, display, offset, warnings)
+        });
+        let group_plan = plan_read(&group, *split).unwrap_or_default();
         let response = match group.as_slice() {
             [Input::Text { text, label }] if text.len() > threshold =>
-                remote.read_text(graph, label.as_deref(), text, *split, *create, None),
+                remote.read_text(graph, label.as_deref(), text, *split, *create, wire),
             _ => remote.execute(Request {
-                id,
+                id: wire.or(id),
                 command: Command::Read {
                     graph: graph.clone(),
                     inputs: group,
@@ -200,10 +255,16 @@ fn execute_remote_with(
                 },
             }),
         };
+        // Late events of a finished group are never mapped onto the next.
+        drop(watcher);
         let report = match response.outcome {
             Outcome::Ok(CommandResult::Read(report)) => report,
             outcome => return Response { id, outcome },
         };
+        offset = (offset.0 + group_plan.len(), offset.1 + group_plan.total_chars());
+        if let Some(display) = display {
+            display.reconcile(offset.0, offset.1);
+        }
         merged = Some(match merged {
             None => report,
             Some(mut merged) => {
@@ -221,6 +282,38 @@ fn execute_remote_with(
             merged.expect("at least one large input"),
         )),
     }
+}
+
+/// One request through `/v1/execute`; with a `display` and a reading
+/// command under a fresh id whose progress is shown.
+fn execute_single(
+    remote: &RemoteBackend,
+    request: Request,
+    display: Option<&ProgressDisplay>,
+    warnings: &mut Vec<String>,
+) -> Response {
+    let (Some(display), Some(graph), Some((inputs, split))) = (
+        display,
+        request.command.graph(),
+        read_inputs(&request.command),
+    ) else {
+        return remote.execute(request);
+    };
+    let plan = plan_read(inputs, split).unwrap_or_default();
+    let graph = graph.to_string();
+    let Request { id, command } = request;
+    let wire = unique_request_id();
+    let watcher = watch_group(remote, &graph, wire, display, (0, 0), warnings);
+    let mut response = remote.execute(Request {
+        id: Some(wire),
+        command,
+    });
+    drop(watcher);
+    if response.is_ok() {
+        display.reconcile(plan.len(), plan.total_chars());
+    }
+    response.id = id;
+    response
 }
 
 #[cfg(all(test, feature = "server"))]
@@ -291,7 +384,7 @@ mod tests {
         let task = runtime.spawn(server.run(async {
             let _ = stopped.await;
         }));
-        let local = LocalBackend::new(dir.path().join("local"), None);
+        let local = LocalBackend::new(dir.path().join("local"));
 
         let inputs = vec![
             text("ab", "a"),
@@ -305,7 +398,7 @@ mod tests {
                 Ok(CommandResult::Read(report)) => report,
                 other => panic!("{other:?}"),
             };
-        let response = execute_remote_with(&remote, read(inputs), 5);
+        let response = execute_remote_with(&remote, read(inputs.clone()), 5, None, &mut Vec::new());
         assert_eq!(response.id, Some(7));
         let remote_report = match response.into_result() {
             Ok(CommandResult::Read(report)) => report,
@@ -334,8 +427,62 @@ mod tests {
                 dry_run: false,
             }),
             5,
+            None,
+            &mut Vec::new(),
         );
         assert!(!response.is_ok());
+
+        // With a display: every group under its own fresh id, mapped onto
+        // the whole read; the caller's id stays (also `None`).
+        // Texts long enough that each group's start event arrives before
+        // its response (events in flight at the response are dropped).
+        let long = |seed: u32, len: u32| -> String {
+            (0..len).map(|n| char::from(b'a' + ((n * 7 + seed) % 13) as u8)).collect()
+        };
+        let inputs = vec![
+            text(&long(1, 40), "a"),
+            text(&format!("{}\n{}", long(2, 300), long(3, 200)), "big1"),
+            text("", "empty"),
+            text(&long(4, 40), "c"),
+            text(&long(5, 300), "big2"),
+        ];
+        let plan = plan_read(&inputs, Split::Lines).unwrap();
+        for caller in [Some(7), None] {
+            let display = ProgressDisplay::start(
+                Some(plan.clone()),
+                Box::new(std::io::sink()),
+                80,
+            );
+            let mut warnings = Vec::new();
+            let request = Request {
+                id: caller,
+                ..read(inputs.clone())
+            };
+            let response = execute_remote_with(&remote, request, 100, Some(&display), &mut warnings);
+            assert!(warnings.is_empty(), "{warnings:?}");
+            assert_eq!(response.id, caller);
+            assert!(response.is_ok(), "{response:?}");
+            let snapshot = display.snapshot();
+            assert_eq!(snapshot.done, plan.total_chars());
+            assert_eq!(snapshot.inputs, plan.len());
+            let trace = display.trace.lock().unwrap().clone();
+            display.finish();
+            // groups: [a], [big1], [empty, c], [big2]: one id each
+            let mut ids: Vec<u64> = Vec::new();
+            for (id, _, _) in &trace {
+                let id = id.expect("tagged event");
+                if ids.last() != Some(&id) {
+                    assert!(!ids.contains(&id), "ids are not reused: {trace:?}");
+                    ids.push(id);
+                }
+            }
+            assert_eq!(ids.len(), 4, "{trace:?}");
+            assert!(ids.iter().all(|id| Some(*id) != caller));
+            assert!(
+                trace.windows(2).all(|pair| pair[0].1 <= pair[1].1 && pair[0].2 <= pair[1].2),
+                "{trace:?}"
+            );
+        }
 
         stop.send(()).unwrap();
         runtime.block_on(task).unwrap().unwrap();

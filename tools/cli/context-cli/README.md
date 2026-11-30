@@ -59,8 +59,8 @@ INPUT (repeatable, kept in order, each becomes one reader input unless split)
 
 Files are read by the CLI (UTF-8 required) and sent as text labelled with
 their path; stdin is labelled `<stdin>`. Directories are walked in sorted
-order. Inputs larger than 1 MiB show a progress line on stderr when it is a
-terminal (suppressed by `-q`).
+order. A `read` or `create` whose inputs are together at least 1 kB
+(1 000 bytes) shows a progress line, see [Progress](#progress).
 
 `show -o FILE` writes atomically and infers the format from the extension
 when `--format` is not given: `.dot`, `.mmd`, `.md` (mermaid in a fenced
@@ -74,6 +74,42 @@ as a v3 interchange JSON document.
 
 stdout carries only the result; errors (`error: …`), hints (`hint: …`) and
 progress go to stderr.
+
+### Progress
+
+A `read` or `create` whose text inputs are together at least 1 kB (1 000
+bytes, all inputs summed) draws one line on **stderr**, redrawn in place
+every 200 ms, when stderr is a terminal; `-q` suppresses it, and piped or
+redirected stderr never receives it (no `\r` or escape codes). The line is
+cleared before the result is printed. It shows the input being read
+(`N/M` in front when there are several items after `--split`), a bar and
+percentage of all characters of the command, characters read, elapsed time
+and an estimate of the remaining time:
+
+```text
+⠹ notes.txt  [##########----------]  52%  260 000/500 000 chars  2m 10s  ETA ~2m 05s
+⠋ notes.txt  [--------------------]   0%  0/500 000 chars  0m 12s  ETA estimating…
+⠸ 2/5 chapter-02.txt  [######--------------]  30%  121 000/400 000 chars  1m 40s  ETA ~4m
+⠼ 3/5 chapter-03.txt  [##########----------]  49%  196 400/400 000 chars  3m 02s  ETA ?
+⠴ saving graph…  400 000 chars  6m 18s
+⠦ finishing…  400 000 chars  6m 18s
+```
+
+`ETA estimating…` is shown during the first 2 s and until there is progress,
+`ETA ?` after 10 s without progress (one long step). The estimate comes
+from the rate of the last 10 s; it is rounded to 5 s below an hour, written
+without seconds when they round to 0 (`~4m`) and in hours and minutes above
+an hour (`~1h 05m`). `saving graph…` is shown while the graph is saved,
+`finishing…` when all characters are read and no save follows (dry run,
+manual save). The width comes from `COLUMNS` (default 80): on narrow
+terminals the bar shrinks and is dropped first, then the label is
+shortened in the middle (`ch…02.txt`), then counts and elapsed time go.
+
+Remote reads show the same line from the server's `read_progress` events
+of this command only (each request, and each streamed group of a large
+`read`, runs under its own request id). If the event subscription fails,
+the command still runs and stderr shows `warning: no read progress:
+<message>` (not with `-q`).
 
 | Exit code | Meaning |
 |---|---|
@@ -157,7 +193,8 @@ both modes. Files and stdin are always read by the CLI and sent as text (the
 server needs no `--allow-fs`); a `read` input larger than 1 MiB is sent
 through the streamed `POST /v1/graphs/{g}/read` route, one input per request
 in order, and the reports are merged into one. Progress of remote reads
-comes from the server's WebSocket events. Graph paths (`*.ctx`) are never
+(also of streamed ones) comes from the server's WebSocket events, see
+[Progress](#progress). Graph paths (`*.ctx`) are never
 auto-discovered.
 
 ```bash

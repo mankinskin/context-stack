@@ -120,3 +120,47 @@ async fn large_bodies() {
     assert_eq!(status, StatusCode::NOT_FOUND, "nothing was read");
     server.stop().await;
 }
+
+/// `?id=` tags the read: its progress events (including the `saving`
+/// phase before the `saved` event) and the response carry the id.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn read_text_with_id() {
+    let server = TestServer::start().await;
+    let mut ws = server.ws().await;
+    ws.send(json!({ "id": 1, "subscribe": { "graph": "g", "topics": ["read_progress", "saved"] } }))
+        .await;
+    ws.until_id(1).await;
+
+    let text = "the quick brown fox\njumps over the lazy dog\n\näöü fox dog\n";
+    let (status, read) = server
+        .post_text("/v1/graphs/g/read?create=true&split=lines&id=42", text)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{read}");
+    assert_eq!(read["id"], 42);
+    let report = ok(&read, "read");
+    let chars: u64 = report["inputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|input| input["chars"].as_u64().unwrap())
+        .sum();
+
+    let mut saving = false;
+    loop {
+        let event = ws.recv().await;
+        match event["event"].as_str() {
+            Some("read_progress") => {
+                assert_eq!(event["request"], 42, "{event}");
+                assert_eq!(event["request_total"], chars, "{event}");
+                saving |= event["phase"] == "saving";
+            },
+            Some("saved") => break,
+            other => panic!("unexpected message {other:?}: {event}"),
+        }
+    }
+    assert!(saving, "no saving progress before saved");
+
+    let (status, invalid) = server.post_text("/v1/graphs/g/read?id=x", "abc").await;
+    assert_eq!((status, error_kind(&invalid)), (StatusCode::BAD_REQUEST, "invalid_input"));
+    server.stop().await;
+}
