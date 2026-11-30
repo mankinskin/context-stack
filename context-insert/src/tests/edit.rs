@@ -362,3 +362,89 @@ fn overlap_disagreement_is_rejected_by_create() {
     edit.finish();
     graph.validate().unwrap();
 }
+
+/// The `Vec::contains` diff `recompose` used before the merge.
+fn naive_diff(
+    old: &[Occurrence],
+    new: &[Occurrence],
+) -> (Vec<Occurrence>, Vec<Occurrence>) {
+    (
+        old.iter().filter(|o| !new.contains(o)).copied().collect(),
+        new.iter().filter(|o| !old.contains(o)).copied().collect(),
+    )
+}
+
+fn at(
+    offset: usize,
+    index: usize,
+    width: usize,
+) -> Occurrence {
+    occ(offset, Token::new(VertexIndex(index), width))
+}
+
+#[test]
+fn merge_diff_equals_the_naive_diff() {
+    let base = [at(0, 1, 2), at(1, 2, 3), at(3, 3, 2), at(4, 4, 3)];
+    let cases: Vec<(&str, Vec<Occurrence>, Vec<Occurrence>)> = vec![
+        ("equal", base.to_vec(), base.to_vec()),
+        ("empty old", vec![], base.to_vec()),
+        (
+            "disjoint",
+            base.to_vec(),
+            vec![at(0, 5, 3), at(2, 6, 4), at(5, 7, 3)],
+        ),
+        // The dropped tail starts exactly at the new occurrence's offset.
+        (
+            "tail replaced",
+            base.to_vec(),
+            vec![at(0, 1, 2), at(1, 2, 3), at(3, 8, 5)],
+        ),
+        (
+            "middle insertion",
+            base.to_vec(),
+            vec![at(0, 1, 2), at(1, 2, 3), at(2, 9, 3), at(3, 3, 2), at(4, 4, 3)],
+        ),
+        (
+            "same key, different child",
+            base.to_vec(),
+            vec![at(0, 1, 2), at(1, 10, 3), at(3, 3, 2), at(4, 11, 3)],
+        ),
+    ];
+    for (name, old, new) in cases {
+        assert_eq!(
+            crate::edit::diff(&old, &new),
+            naive_diff(&old, &new),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        crate::edit::diff(&base, &[at(0, 1, 2), at(1, 2, 3), at(3, 8, 5)]),
+        (vec![at(3, 3, 2), at(4, 4, 3)], vec![at(3, 8, 5)])
+    );
+
+    // Generated sorted lists with unique keys over a small key and child
+    // space, so equal keys and equal occurrences are frequent.
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut next = |bound: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % bound) as usize
+    };
+    for _ in 0..2000 {
+        let mut list = || {
+            let mut list: Vec<Occurrence> = (0..next(8))
+                .map(|_| {
+                    // A child index implies its width, as in a graph.
+                    let width = 1 + next(4);
+                    at(next(6), 10 * width + next(3), width)
+                })
+                .collect();
+            list.sort_by_key(|o| (o.offset, o.child.width));
+            list.dedup_by_key(|o| (o.offset, o.child.width));
+            list
+        };
+        let (old, new) = (list(), list());
+        assert_eq!(crate::edit::diff(&old, &new), naive_diff(&old, &new));
+    }
+}

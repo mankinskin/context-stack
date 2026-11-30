@@ -169,19 +169,18 @@ impl<'g> ReadStage<'g> {
                 )
             },
         };
-        // By G2 exactly one child occurrence ends at the root's end.
+        // By G2 exactly one child occurrence ends at the root's end: the
+        // last one, as ends increase strictly.
         let last = if in_place {
             self.handle
                 .graph()
                 .vertex(root)
-                .and_then(|vertex| {
-                    vertex.node().composite().and_then(|composition| {
-                        composition
-                            .occurrences()
-                            .find(|o| usize::from(o.offset) + o.child.width.0 == root.width.0)
-                    })
+                .and_then(|vertex| vertex.node().composite())
+                .map(|composition| {
+                    let postfix = composition.postfix();
+                    debug_assert_eq!(postfix.end().0, root.width.0);
+                    postfix.child.index
                 })
-                .map(|o| o.child.index)
         } else {
             None
         };

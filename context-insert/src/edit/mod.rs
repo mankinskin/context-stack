@@ -35,9 +35,12 @@ pub use self::{
     stage::Stage,
 };
 
-use std::collections::{
-    BTreeMap,
-    BTreeSet,
+use std::{
+    cmp::Ordering,
+    collections::{
+        BTreeMap,
+        BTreeSet,
+    },
 };
 
 use context_trace::positioned::check::expect_vertex;
@@ -56,7 +59,10 @@ use context_trace::{
     },
 };
 use context_trace::{
-    graph::vertex::wide::Wide,
+    graph::vertex::{
+        VertexId,
+        wide::Wide,
+    },
     positioned::{
         Composition,
         CompositionRead,
@@ -74,6 +80,45 @@ use context_trace::{
     Token,
     TokenWidth,
 };
+
+/// `(old \ new, new \ old)`, each in its input order, by one merge over
+/// two lists sorted by `(offset, width)` with unique keys (as the
+/// occurrences of a [`Composition`]). Equal keys with different children
+/// are one removed and one added occurrence.
+pub(crate) fn diff<I: VertexId>(
+    old: &[Occurrence<I>],
+    new: &[Occurrence<I>],
+) -> (Vec<Occurrence<I>>, Vec<Occurrence<I>>) {
+    let key = |o: &Occurrence<I>| (o.offset, o.child.width);
+    debug_assert!(old.windows(2).all(|p| key(&p[0]) < key(&p[1])));
+    debug_assert!(new.windows(2).all(|p| key(&p[0]) < key(&p[1])));
+    let (mut removed, mut added) = (Vec::new(), Vec::new());
+    let (mut i, mut j) = (0, 0);
+    while i < old.len() && j < new.len() {
+        let (o, n) = (old[i], new[j]);
+        match key(&o).cmp(&key(&n)) {
+            Ordering::Less => {
+                removed.push(o);
+                i += 1;
+            },
+            Ordering::Greater => {
+                added.push(n);
+                j += 1;
+            },
+            Ordering::Equal => {
+                if o != n {
+                    removed.push(o);
+                    added.push(n);
+                }
+                i += 1;
+                j += 1;
+            },
+        }
+    }
+    removed.extend_from_slice(&old[i..]);
+    added.extend_from_slice(&new[j..]);
+    (removed, added)
+}
 
 /// Opens a [`GraphEdit`] on any store it can write.
 pub trait EditExt: GraphWrite {
@@ -188,23 +233,30 @@ impl<'g, S: GraphWrite + ?Sized> GraphEdit<'g, S> {
         old: &[Occurrence<S::Index>],
         composition: Composition<S::Index>,
     ) {
-        let new = composition.occurrences();
-        let removed: Vec<Occurrence<S::Index>> =
-            old.iter().filter(|o| !new.contains(o)).copied().collect();
-        let added: Vec<Occurrence<S::Index>> =
-            new.iter().filter(|o| !old.contains(o)).copied().collect();
+        let (removed, added) = diff(old, composition.occurrences());
         if added.is_empty() && removed.is_empty() {
             return;
         }
         self.mutate();
+        self.vertex_mut(vertex)
+            .set_node(VertexNode::Composite(composition));
+        self.relink(vertex, removed, added);
+    }
+
+    /// After the composition of `vertex` lost `removed` and gained `added`:
+    /// update the parent links of their children and record the change.
+    fn relink(
+        &mut self,
+        vertex: S::Index,
+        removed: Vec<Occurrence<S::Index>>,
+        added: Vec<Occurrence<S::Index>>,
+    ) {
         for occurrence in &removed {
             self.unlink(vertex, occurrence);
         }
         for occurrence in &added {
             self.link(vertex, occurrence);
         }
-        self.vertex_mut(vertex)
-            .set_node(VertexNode::Composite(composition));
         self.touched.insert(vertex);
         if self.created.iter().any(|token| token.index == vertex) {
             return;

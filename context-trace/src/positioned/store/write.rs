@@ -23,7 +23,10 @@ pub mod raw {
             StageIndex,
             VertexId,
         },
-        positioned::model::VertexNode,
+        positioned::model::{
+            Occurrence,
+            VertexNode,
+        },
     };
 
     /// Proof of being inside `context-trace` (or, with feature `edit`,
@@ -123,6 +126,17 @@ pub mod raw {
             &mut self,
             width: TokenWidth,
         );
+        /// Grow the composite vertex by `occurrence` in place (strict
+        /// preconditions, checked: the vertex is composite and
+        /// `0 < occurrence.offset ≤ width < occurrence.end()`; panics
+        /// otherwise). Drops the tail occurrences contained in
+        /// `occurrence`, pushes it, sets the width to `occurrence.end()`
+        /// and returns the dropped occurrences ([`extend_node`]). Parent
+        /// links are not touched.
+        fn extend_composition(
+            &mut self,
+            occurrence: Occurrence<Self::Index>,
+        ) -> Vec<Occurrence<Self::Index>>;
         fn link_parent(
             &mut self,
             parent: Self::Index,
@@ -138,6 +152,26 @@ pub mod raw {
             &mut self,
             label: String,
         );
+    }
+
+    /// [`VertexWrite::extend_composition`] on the stored `node` and
+    /// `width` of one vertex.
+    pub fn extend_node<A, I: VertexId>(
+        node: &mut VertexNode<A, I>,
+        width: &mut TokenWidth,
+        occurrence: Occurrence<I>,
+    ) -> Vec<Occurrence<I>> {
+        let VertexNode::Composite(composition) = node else {
+            panic!("tail extension of an atom");
+        };
+        assert_eq!(
+            composition.width(),
+            *width,
+            "width out of sync with the composition"
+        );
+        let dropped = composition.extend_tail(occurrence);
+        *width = TokenWidth(occurrence.end().0);
+        dropped
     }
 
     impl<T: Write + ?Sized> Write for &mut T {

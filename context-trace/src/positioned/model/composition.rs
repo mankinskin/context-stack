@@ -201,6 +201,35 @@ impl<I: VertexId> Composition<I> {
     ) -> &[Occurrence<I>] {
         slice::crossing(&self.0, position.into())
     }
+    /// Grow by `occurrence`, which starts inside or at the end of the owner
+    /// but not at 0 and reaches beyond it (`0 < offset ≤ width < end`;
+    /// panics otherwise): drop the tail occurrences starting at or after
+    /// `occurrence.offset`, push `occurrence` and return the dropped ones.
+    ///
+    /// This is `maximal(self ∪ {occurrence})`: every old occurrence ends at
+    /// or before the width, so before `occurrence.end()`. Those starting at
+    /// or after `occurrence.offset` are contained in it; those starting
+    /// before it are not, and as `self` is maximal they stay so. The prefix
+    /// is kept (`0 < offset`), so the result has at least two occurrences,
+    /// and `offset ≤ width` keeps it gap-free.
+    pub(crate) fn extend_tail(
+        &mut self,
+        occurrence: Occurrence<I>,
+    ) -> Vec<Occurrence<I>> {
+        let width = self.width();
+        assert!(
+            0 < occurrence.offset.0
+                && occurrence.offset.0 <= width.0
+                && width.0 < occurrence.end().0,
+            "tail extension {}@{} outside (0, {width}] or not beyond it",
+            Plain(occurrence.child.index),
+            occurrence.offset,
+        );
+        let cut = self.0.partition_point(|o| o.offset < occurrence.offset);
+        let dropped = self.0.split_off(cut);
+        self.0.push(occurrence);
+        dropped
+    }
     /// The unique occurrence at offset 0.
     pub fn prefix(&self) -> &Occurrence<I> {
         &self.0[0]
