@@ -1,6 +1,6 @@
 # Plan: reader scaling and a better read ETA
 
-**Date:** 2026-11-30 · **Status:** 📋 planned ·
+**Date:** 2026-11-30 · **Status:** ✅ implemented (2026-11-30, §8.2; follow-ups S6, E4 open) ·
 **Scope:** `context-insert` (root edits), `context-trace` (vertex-local
 composition write), manifests of `context-search` and `context-read`
 (release validation), `context-read` (scaling harness), `context-api`
@@ -317,6 +317,40 @@ After S1–S3:
 - Record whether E3 is needed: compute the ETA error of the current
   estimator on a `--trace` of 64k by replaying it (E-tests below).
 
+### S5 — Shared query pattern (added after S4's profile)
+
+**File:** `context-search/src/path/root.rs`.
+
+After S1–S3, the 32k profile showed 94% of the time in the expansion search
+probes, 37% of it in creating parent candidates. Every search state holds a
+query path, and `QueryRoot` owned its pattern as a `Vec`. The reader's
+queries are the rest of its input, so every cloned state copied up to the
+whole remaining input.
+
+**Change:** the pattern is `Arc<[Token]>`, so cloning a state is O(1). The
+summed width is cached at construction instead of summed on every
+`root_width` call. This is a representation change only: the search
+architecture is unchanged.
+
+### S6 — Follow-up: query construction per probe (open)
+
+The 128k profile after S5: memcpy 42% inclusive, `QueryRoot::new` 11%
+(the `Vec` → `Arc` copy), plus `RawVec::finish_grow`/`realloc` about 9%.
+
+Each probe still builds its query in O(rest):
+- `rest.to_vec()` in `forward`;
+- `[postfix] ++ rest` in `expand`;
+- the `Arc` conversion and the width sum in `QueryRoot::new`.
+
+A fix needs a shared query segment in the search API, for example a
+`Searchable` over `(Arc<[Token]>, start, head: Option<Token>)` with width
+prefix sums, built once per known run by the reader.
+
+Before designing it, profile which memcpy callers dominate at 128k and 1M.
+The cost of these copies falls as the rest shrinks, while the per-100k time
+grows (4 s → 41 s at 1M), so graph-dependent search work may be the larger
+term.
+
 ### E1 — Per-input cost planning
 
 **File:** `context-api/src/progress.rs` `ProgressTracker`.
@@ -351,7 +385,7 @@ After S1–S3:
 - MCP progress is unaffected: it filters on characters, not on the ETA.
 - `Estimating`/`Stalled` rules unchanged.
 
-### E3 — Power-law estimate (only if S4 shows an error > 25%)
+### E3 — Power-law estimate (needed: S4 replay error 37% > 25%)
 
 **File:** `context-api/src/progress.rs`.
 
@@ -360,6 +394,29 @@ After S1–S3:
   to [1, 3.5].
 - Current input remaining = t(x)·((n/x)^p − 1).
 - Later inputs: c·n_jᵖ, with c from completed inputs.
+- **As implemented:**
+  - The fit uses the √2-spaced checkpoints within ×4 below the latest one
+    (at least three, from 2 000 chars).
+  - It is only used once at least 20% of the current input is read
+    (extrapolation ≤ ×5); before that, the rate is used. An early fit
+    extrapolated ×50 gave 840 s against ~100 s on spiky costs.
+  - Later inputs keep the linear start cost from E1. A superlinear later
+    input is underestimated.
+
+### E4 — Follow-up: early phase of long single inputs (open)
+
+On the 1M read the cost exponent grows from about 1.45 (at 20%) to 1.9 (at
+90%). No fit to the first 20% predicts that rise. Offline variants on the
+recorded trace:
+- spans ×1.5, ×2, ×4;
+- a marginal-rate exponent.
+
+All of them stay 30–50% low at 20–40%, or swing by ±70%.
+
+Revisit after S6 changes the cost curve. Options:
+- a calibrated prior exponent;
+- an ETA range;
+- saying "at least …" before 40%.
 
 ## 5. Validation
 
@@ -390,6 +447,11 @@ S0 ─┬─ S1 ─ S2 ─┐
 - E1 and E2 touch only `context-api/src/progress.rs` and can start right after
   S0. They are tested with synthetic and recorded traces, which don't depend
   on the speed-ups.
+- As run:
+  - S0 by hand.
+  - S1 → S2 and S3 → E1 → E2 by two agents in separate worktrees.
+  - Merge, S4, then S5 and E3 by hand.
+  - S6 and E4 are open.
 
 ## 7. Risks
 
@@ -442,6 +504,85 @@ validation is on, as in the tools today.
 The numbers differ from §2.3 because the corpus order differs (sorted paths
 here).
 
-### 8.2 Outcome
+### 8.2 Outcome (2026-11-30)
 
-*(Filled in by S4.)*
+**Commits on `feature/reader-scaling`:**
+- 86d5cba plan;
+- 6b2bbc7 S0;
+- fa1eb5f S1;
+- 85577a6 S2;
+- 1b3ab9b S3;
+- 91b1cee E1+E2;
+- e1e01ae, 24691f3 merges;
+- cd69133 S5;
+- ebb4a03 E3.
+
+**Graph results unchanged:** the dumps of 8k, 16k and 32k are byte-identical
+to the baseline after S1, S2, S3 (each on its branch), after the merge and
+after S5.
+
+**Tests:** these all pass in debug, with validation on:
+
+```
+cargo test -p context-trace -p context-search -p context-insert -p context-read \
+  -p context-api -p context-cli -p context-http -p context-mcp
+```
+
+Clippy reports nothing on changed lines. `cargo tree -p context-api -e
+features,normal | grep test-api` (and the same for `context-cli`) prints
+nothing. The guard test `no_normal_dependency_enables_test_api` fails
+against the old `context-search` manifest.
+
+**Single input (release `read_scaling`, same corpus):**
+
+| Input | Baseline | After S1–S3 | After S5 |
+|---|---|---|---|
+| 4k | 1.67 s | 0.13 s | 0.11 s |
+| 8k | 5.78 s | 0.45 s | 0.20 s |
+| 16k | 29.5 s | 2.11 s | 0.61 s |
+| 32k | 77.2 s | 8.01 s | **0.94 s** |
+| 64k | — | 22.2 s | **1.95 s** |
+| 256k | — | — | 15.1 s |
+| 1M | — | — | 208 s |
+
+**Fixed 2k read by graph size:**
+
+| Graph | 0 | 128k chars (18 822 vertices) |
+|---|---|---|
+| Baseline | 0.16 s | 1.21 s |
+| After S5 | 0.03 s | 0.33 s |
+
+**S4 targets** (32k ≤ 8 s, t(32k)/t(16k) ≤ 3, 64k ≤ 40 s, identical dumps)
+are met after S5. After S1–S3 alone, 32k was borderline (8.0 s) and the
+ratio was 3.8.
+
+**Remaining scaling:** from 64k to 1M the time per char still grows (100k
+windows: 4 s at the start, 41 s at the end; exponent ≈ 1.9). See S6.
+
+**ETA:**
+- The synthetic linear, batch, spike and re-anchor tests and the quadratic
+  and cubic single-input tests (E3) pass.
+- Replaying a recorded 1M read (`context-api/tests/data/read_trace_1m.csv`;
+  it replaces the stale 32k trace) gives a median relative error after 20%
+  of 0.330 for the old window rate, 0.371 with E1/E2 alone, and **0.245
+  with E3**, asserted ≤ 0.25.
+
+**End to end (release `context-cli --local create`):**
+- 40 kB: **1.2 s** (progress plan: 383 s).
+- 1 MB: 235.6 s including saving.
+
+ETA on the 1 MB read:
+
+| Progress | Elapsed | Shown ETA | Actual remaining | Error |
+|---|---|---|---|---|
+| 25% | 16 s | ~1m 45s | ~214 s | −51% |
+| 50% | 57 s | ~2m 15s | ~173 s | −22% |
+| 75% | 122 s | ~1m 30s | ~108 s | −17% |
+
+The early underestimate is E4.
+
+**Deviations:**
+- S5 was added after S4's profile.
+- E3 was needed and uses the 20% extrapolation limit.
+- The harness is a `[[bin]]`, not an example (plan review).
+- The agents wrote their dumps to `target/rs/` instead of `/tmp/rs/`.
