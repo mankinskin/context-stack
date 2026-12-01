@@ -3,7 +3,9 @@
 **Date:** 2026-12-01 · **Status:** 📋 ready ·
 **Scope:** transports only: `context-api` (session, store, client,
 protocol types), `tools/http/context-http`, `tools/cli/context-cli`,
-`tools/mcp/context-mcp`, `packages/context-types` (generated bindings).
+`tools/mcp/context-mcp`, `packages/context-types` (generated bindings);
+in `context-trace` only the two helpers moved there from `context-api`
+(§6.1, S3 and S4).
 
 Out of scope:
 
@@ -27,8 +29,12 @@ Out of scope:
    tenant with an exclusive lease can close a graph and give up its lease.
 2. **MCP servers become thin clients** of the daemon. They share the loaded
    graph safely instead of each loading their own copy.
-3. **The transports are easier to use**: bounded and readable output,
-   correct reporting of budget limits, and shell quoting that works.
+3. **The transports stay transports.** Commands that compute graph
+   algorithms in `context-api` (occurrence enumeration, statistics, graph
+   copies) are removed until the algorithmic crates provide them;
+   duplicated graph code moves into `context-trace` (§6.1).
+4. **The transports are easier to use**: full vertex text on demand and
+   shell parsing that works (§6.2).
 
 ## 2. Evidence
 
@@ -533,21 +539,49 @@ as the files that were read into them.
 - Wait estimates and `graph_busy` events show other tenants' activity
   (not content) to everyone who leases the same graph.
 
-## 6. Transport usability fixes
+## 6. Transport scope and usability
 
-These cover formatting, reporting and parsing only, with no new
-computation.
+### 6.1 Graph algorithms in the transport layer
+
+`context-api` is the interface to the graph. Graph algorithms belong in
+the algorithmic crates (`context-{trace,search,insert,read}`), where they
+are general and optimized. An inventory of every function in
+`context-api/src/ops` and the front ends (`context-cli`, `context-http`,
+`context-mcp`) found graph traversal only in `context-api/src/ops`; the
+front ends format results and pass requests through.
+
+| # | Code | What it does | Problem | Change |
+|---|---|---|---|---|
+| S1 | `ops/search.rs`: `enumerate`, `Reach`, `contexts`, `occurrences`, `LineCounter`, `query_len`; `text::snippet` | breadth-first climb over all parent occurrences from the match, deduplicated by `(ancestor, offset)`, bounded by `max_visited` (100,000); the `contexts` and `occurrences` search views list and count the result | a naive occurrence enumeration and count. Occurrence counts are planned as per-vertex data in the graph, maintained by the algorithmic crates (a later plan); this recomputes them per request, unbounded in cost except by the budget, and reports wrong totals when the budget is hit | **remove** the views `contexts` and `occurrences`, the types `ContextList`, `ContextItem`, `OccurrenceList`, `OccurrenceItem`, `Snippet`, `Limits::{context_width, max_depth, max_visited}`, `SessionConfig::max_visited_cap` and the server's `--max-visited`; the CLI options `--view contexts\|occurrences`, `--width`, `--max-depth`; the MCP parameters; `context-api/tests/acceptance/contexts.rs` (except the `parents` test) and the matching parts of `search.rs`. `search` keeps `summary`, `path` and `parents`. |
+| S2 | `ops/info.rs`: `stats` | scans every vertex per request for a width histogram, a parent-count histogram and the average composition size | graph statistics computed by a full scan in the transport | **remove** the `stats` command (CLI `stats`, MCP `context_graph_info {stats}`, HTTP route) and `GraphStats`. `info` keeps the counts stored in the graph header (`GraphSummary`). |
+| S3 | `ops/info.rs`: `validate`, `retention_violations` | re-implements the retention check G6 that `context-trace` has as `PositionedGraph::validate_retention` (`committed/graph.rs:133`, test builds only) | two implementations of one invariant | **move:** `context-trace` gets a release-build `retention_violations(inputs) -> Vec<VertexIndex>`, and `validate_retention` uses it; `validate` calls it. |
+| S4 | `ops/text.rs`: `read_range` | reads a char range of a vertex by descending through covering occurrences | duplicates `Navigate::read_interval` (`context-trace/src/positioned/store/navigate.rs`), whose `read_into` scans occurrences from the first one | **move:** one range read in `context-trace` (the covering descent, which is cheaper for ranges far from the start), used by `read_interval`, `string_repr` and `context-api` |
+| S5 | `ops/read.rs`: `copy` (dry-run reads) | clones the whole graph (about 300 MB for `test`) for each `read --dry-run` | expensive work in the transport | **remove** `dry_run` from `read` (CLI `--dry-run`, MCP, HTTP, `ReadReport::dry_run`) until `context-read` can run a read whose staged overlay is discarded |
+| S6 | `ops/render.rs`: `subgraph` | breadth-first walk over stored children from a root, down to `depth`, bounded by the render gate | a bounded walk of stored edges for display | **keep** |
+
+Kept as they are, since they delegate to the algorithmic crates or only
+read stored data:
+
+- `search::find`: atom lookups and `find_ancestor`;
+- `path_info`: converts the search response;
+- `info::parents` and `vertex`: a vertex's stored parents and composition;
+- `text::resolve_vertex`: `find_ancestor`;
+- `export` and `import`: the `context-trace` interchange format, and
+  `find_ancestor` for the corpus texts;
+- `read_items`: `context_read::read_observed`.
+
+### 6.2 Usability fixes
+
+These cover formatting and parsing only.
 
 | # | Problem | Where | Fix |
 |---|---|---|---|
-| U1 | `stats` prints about 1,800 histogram rows (16 KB) | `context-api/src/ops/info.rs:57`; CLI and MCP output | Group the already computed maps into power-of-two ranges for text and MCP output (`1`, `2–3`, `4–7`, …). The exact maps stay available in JSON with `--detail`. |
-| U2 | When the budget is hit, "at least N" uses N = items shown | `ops/search.rs:431` (`total: None`), `context-cli/src/output/search.rs:170` | Return the number of offsets already found as `total_lower_bound`, and print "at least 9,812 occurrences (work budget hit; raise with --max-visited)". Expose the existing `Limits::max_visited` in the CLI and MCP, capped by the session's `max_visited_cap`. |
-| U3 | No way to print a vertex's or an input's full text; labels are cut at 80 chars (`ops/text.rs:29`) | CLI, MCP | A `text` command and MCP tool `context_text`: the text of `#index`, or of an input with an optional line range or offset and length. Cost O(chars returned), bounded by `--max-output`. |
-| U4 | Shell: `vertex g #36` loses the argument, because `shell_words` treats a `#` that starts a word as a comment (`context-cli/src/shell.rs:401`). In bash, `#36` needs quoting. | shell, `VertexRef` parsing | Comments only at the start of a line (as at `shell.rs:398`). Also accept `@36` as an index reference. |
-| U5 | `show --depth` lists the composites it stopped at under "Atoms:" | `context-api/src/ascii_graph.rs:74` | "Leaves (not expanded):" when depth-limited. |
-| U6 | `vertex` shows overlapping children without explanation | CLI output | A header line: "composition: N children (overlapping cover)". |
-| U7 | Each one-shot command pays the 2.2 s load | CLI | With `--daemon off` (the default), print one stderr hint when the load takes more than 1 s: "graph loaded in 2.2 s; `--daemon start` keeps it loaded". |
-| U8 | Outdated `context-mcp` README, `05_MCP.md` §5.3 | docs | Describe the daemon, the `--daemon` modes, the error instructions, and the `.mcp.json` setup. |
+| U1 | No way to print a vertex's full text; labels are cut at 80 chars (`ops/text.rs:29`) | `Limits`, CLI, MCP | Arguments on the commands that show vertices, no new command: `--label-width full` (MCP `"full"`); `vertex --span A..B` reads chars `A..B` of the vertex (`Limits::span`, through the read of S4); `inputs` gets `--label-width` and returns each input's vertex as a `TokenInfo`. Output stays bounded by the MCP `--max-output`. |
+| U2 | Shell: in `vertex g #36` the `#36` is dropped, because `shell_words::split` (`context-cli/src/shell.rs:401`) treats a word starting with `#` as a comment. With a default graph the retry then runs `vertex g g`. | `shell.rs` | The shell keeps POSIX quoting and escapes, but a `#` starts a comment only at the start of a line. A line starts with a command name, so comments and vertex references cannot collide. In bash, where the shell's rule applies, a missing `<VERTEX>` gets the hint to quote it: `'#36'`. |
+| U3 | `show --depth` lists the composites it stopped at under "Atoms:" | `context-api/src/ascii_graph.rs:74` | "Leaves (not expanded):" when depth-limited. |
+| U4 | `vertex` shows overlapping children without explanation | CLI output | A header line: "composition: N children (overlapping cover)". |
+| U5 | Each one-shot command pays the 2.2 s load | CLI | With `--daemon off`, print one stderr hint when the load takes more than 1 s: "graph loaded in 2.2 s; `--daemon start` keeps it loaded". |
+| U6 | Outdated `context-mcp` README, `05_MCP.md` §5.3 | docs | Describe the daemon, the `--daemon` modes, the error instructions, the `.mcp.json` setup, and the removed commands. |
 
 ## 7. Tasks
 
@@ -560,8 +594,9 @@ computation.
 | D4 | One connection path (§5.9): `context_api::connect` with `DaemonMode` and `lifetime`; HTTP and WebSocket client over the Unix socket (`ureq` 2 has no socket transport: upgrade to `ureq` 3 with a custom transport, or a minimal HTTP/1.1 exchange; `tungstenite` runs over any stream); start lock, spawning `current_exe`, detached stdio, `hello` wait; version and protocol check; error hints; `daemon run` in both binaries; socket owner and peer uid check, cleared spawn environment; CLI `--daemon` option (replacing `--local`), retirement of per-graph discovery, `daemon`/`lease`/`release`/`close` subcommands, shell commands; shared progress and wait rendering; front-end guard test | D3 | `context-api/src/{client,connect}.rs`, `context-http/src/lib.rs`, `context-cli/src/{backend,args,shell,main,progress}.rs`, `context-mcp/src/main.rs` |
 | D5 | MCP as a tenant through `connect`: `--daemon off|connect|start` (default `start`), lazy connection per tool call with wait progress, `hello` and implicit leases, `context_daemon`/`open`/`close` tools, error results with hints, client-side `files`, read progress through tenant events, retry policy, `.mcp.json` | D4 | `context-mcp/src/{lib,main,server,params}.rs`, `context-cli/src/mcp.rs`, `.mcp.json` |
 | D6 | `--daemon off` hardening: idle eviction in `Session` lease mode; `--wait` polling on a file lock held by another process, reporting the holder pid | D2 | `session.rs`, `store/mod.rs` |
-| U | Usability fixes U1–U7 | — (U7 after D4) | see §6 |
-| DOC | U8, and update `05_MCP.md` and `04_CLIENT_SHELL.md` | D5 | READMEs, plan files |
+| S | Scope cleanup S1–S5: remove the `contexts`/`occurrences` views, `stats` and `--dry-run` with their options, types, tests and docs; move the retention check and the range read into `context-trace`; regenerate the bindings | — | `context-api/src/{ops,types,session}.rs`, `context-api/tests/acceptance`, `context-trace/src/positioned/{committed/graph,store/navigate}.rs`, CLI, MCP, HTTP, `packages/context-types` |
+| U | Usability fixes U1–U5 | S (U1 uses the read of S4); U5 after D4 | see §6.2 |
+| DOC | U6, and update `05_MCP.md` and `04_CLIENT_SHELL.md` | D5 | READMEs, plan files |
 
 ## 8. Verification
 
@@ -574,7 +609,8 @@ computation.
 | D4 | CLI tests:<br>• a one-shot command on a cold store runs in process and leaves no daemon process;<br>• with a daemon running, a one-shot command without `--daemon` still runs in process (and gets `Locked` with the hints if the daemon holds the graph): routing depends only on flags;<br>• `--daemon connect` on a cold store fails with `DaemonUnavailable`, exit status non-zero, the hints on stderr, and no process started;<br>• `--daemon start` on a cold store starts one daemon, and a second command with `--daemon connect` finishes without a local load (on `test`, well under the 2.2 s load time);<br>• a daemon that cannot start (for example a store directory without write permission) gives `DaemonUnavailable` with the log tail and hints, and nothing runs in process;<br>• a protocol mismatch with a busy daemon gives `DaemonIncompatible` with hints; with an idle daemon in mode `start` it is replaced;<br>• a queued `--daemon connect` read prints the wait line with an estimate;<br>• the guard test: no front end constructs `Session` or `RemoteBackend` outside `connect`;<br>• a socket owned by another uid is refused by the client before any request;<br>• the spawned daemon's environment (`/proc/<pid>/environ`) contains only the allowed variables. |
 | D5 | MCP tests (`context-mcp/tests/tools.rs`, raw JSON-RPC client):<br>• starting an MCP server starts no daemon;<br>• the first graph tool call starts it and sends progress;<br>• `context_daemon {status}` on a cold store reports `running: false` without starting one;<br>• killing the daemon between calls: the next call starts a new one and registers again;<br>• two MCP servers making their first call at the same moment start one daemon;<br>• the spawned daemon writes nothing to the MCP stdout (the JSON-RPC stream stays valid) and survives the MCP process's exit;<br>• two MCP servers share one daemon, and a read through A is visible to B without a reload;<br>• A's read progress reaches only A; B's read queued behind it reports progress with a wait estimate;<br>• `files` inputs outside the MCP server's `--allow-fs` are refused by the MCP server, even if the daemon was started with a wider one;<br>• with a daemon that cannot start, the tool call returns `isError` with the hints, the MCP server keeps serving, and no graph is loaded in the MCP process;<br>• `--daemon connect` without a daemon returns `isError` and starts nothing;<br>• ending A's stdio releases its leases;<br>• `--daemon off` runs the existing lease-mode tests. |
 | D6 | The existing `leased_sessions_share_graphs` test, plus eviction tests, and `--wait` on a file locked by another process (it reports the pid and succeeds after the lock is released). |
-| U | Unit and snapshot tests per fix; `context-cli --format json stats test` without `--detail` ≤ 2 KB; `vertex g #3` in the shell resolves `#3`; `@3` equals `#3`; `text` of an input equals the file (and its lines, for line ranges). |
+| S | • `cargo test -p context-api` (acceptance suite without the removed views) and `-p context-trace`;<br>• `retention_violations` agrees with `validate_retention` on the oracle fixtures, and `validate` on `test` reports the same result as before;<br>• the shared range read equals `string_repr` slices for every vertex of the oracle fixtures (all ranges for small vertices, random ranges for large ones), and a Criterion or `read_scaling` comparison shows it is not slower than either old implementation;<br>• `search --view occurrences`, `stats` and `read --dry-run` are rejected as unknown by the CLI, MCP (schema) and HTTP;<br>• `git diff packages/context-types` removes only the listed types and fields;<br>• no remaining reference: `grep -rn "max_visited\|OccurrenceList\|GraphStats\|dry_run" context-api/src tools/*/*/src` is empty. |
+| U | Unit and snapshot tests per fix; `vertex g '#3' --label-width full` prints the whole text; `vertex --span` equals the slice of the full text; `inputs --label-width full --limit 1` equals the first file; the shell line `vertex g #3` resolves `#3`, with and without a default graph; `# comment` lines are skipped. |
 | Manual run on `test` | Three VS Code chat sessions use `test`: one daemon at about 300 MB plus MCP clients of a few MB each (`ps -o rss`). A read in one chat does not block searches in another, and none of them reloads. `context-cli daemon status` shows the tenants and leases. A read started in one chat while another chat's read runs shows "queued behind read … (~N s)" in its progress, and the estimate is within the read progress tolerance. Closing the graph from the shell unloads it, and the next search loads it again. |
 | all | `cargo test -p context-api -p context-cli -p context-mcp -p context-http`; `cargo build --workspace --all-targets --exclude context-editor-kernel --exclude sandbox-app`. |
 
