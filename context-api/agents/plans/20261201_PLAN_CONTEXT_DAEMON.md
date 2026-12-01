@@ -102,70 +102,90 @@ exclusive lock locked out everyone else. It is correct
 
 ## 5. Design: the store daemon
 
-### 5.1 Process and discovery
+### 5.1 Process and addressing (no state files)
 
 - **One daemon per store directory:** `context-cli daemon run --store DIR`.
   It is the existing HTTP server plus a tenant and lease layer, so `serve`
-  and the daemon share one code base. `serve` stays as the foreground
-  variant.
-- **Single instance:** the daemon holds an exclusive flock on
-  `<store>/.daemon.lock` for its whole life.
-- **Discovery:** `<store>/.daemon.json` (mode 0600) holds `url`, `pid`,
-  `token`, `version`, `build_id` and `started_at`.
-  - Clients read it, check `/v1/health` (with a timeout), and compare
-    `version` and `build_id`.
-  - The per-graph `<graph>.ctx.server.json` files stay for `serve` and for
-    backward compatibility.
-- **Auto-start** (shared helper `ensure_daemon(store)` in
-  `context-api/src/client.rs`, used by the CLI, the shell and MCP):
-  - Steps: read `.daemon.json`; check `/v1/health`; if there is no live
-    daemon, take `<store>/.daemon.start.lock`, check again, spawn, and wait
-    for the health check (default 10 s). Several clients starting at once
-    spawn exactly one daemon.
+  and the daemon share one code base (§5.9).
+- **The address is derived, not recorded.** The daemon listens on the Unix
+  socket `<store>/.daemon.sock`. If that path is longer than the
+  `sun_path` limit (108 bytes), it uses
+  `$XDG_RUNTIME_DIR/context-engine/<sha256(canonical store path)[..16]>.sock`
+  instead. Every client computes the same path from `--store` alone, so
+  there is nothing to read and nothing to configure.
+- **No discovery file and no stored token.** The socket file has mode 0600
+  (and the fallback directory 0700). The kernel enforces that only the same
+  user can connect, so the socket needs no token, and connections through
+  it get the admin scope (§5.6).
+- **Single instance:** the daemon holds an exclusive flock on the empty
+  file `<store>/.daemon.lock` for its whole life. The kernel releases it if
+  the daemon dies, so a stale socket is detected without a pid file: if
+  `connect` fails and the lock is free, the socket is stale, and the
+  starting daemon removes it before binding.
+- **Identity comes from the daemon, not from a file:** `hello` and
+  `/v1/health` return `version`, `build_id`, `protocol`, `pid` and
+  `started_at`.
+- **Diagnostics:** the daemon writes its log to `<store>/.daemon.log`.
+  This is output, not configuration; the error instructions (§5.7) point
+  to it. `daemon run --foreground` logs to stderr instead.
+- **Starting** (in `context_api::connect`, mode `start`, §5.7):
+  - Steps: connect to the socket; if that fails, take
+    `<store>/.daemon.start.lock`, try again, spawn, and wait until `hello`
+    succeeds (default 10 s, reported as a wait with an estimate, §5.8).
+    Several clients starting at once spawn exactly one daemon.
   - **What is spawned:** the calling binary itself
     (`std::env::current_exe() daemon run --store …`). Both `context-cli` and
     `context-mcp` get a `daemon run` subcommand backed by one library
-    function in `context-http`. This works when only `context-mcp` is
-    installed, and the daemon has the caller's version.
+    function in `context-http`, so starting works when only `context-mcp`
+    is installed, and the daemon has the caller's version.
   - **Detached:** `setsid`, and **stdin, stdout and stderr redirected** to
-    `/dev/null` and `<store>/.daemon.log`. An MCP process's stdout is its
-    JSON-RPC channel and must never reach the daemon. The daemon outlives
-    the client that started it (VS Code may kill the MCP process group).
-  - **Configuration:** the daemon gets only store-level settings: store,
-    loopback address, token, render and visit caps, timeouts. Permissions
-    for each client are not daemon settings (§5.5).
-- **Version mismatch** (for example after `cargo install`): if the running
-  daemon is idle (no loaded graphs and no running requests; connected
-  tenants register again), the client asks it to shut down and starts the
-  new binary. Otherwise the client uses it if the protocol is compatible,
-  and warns once.
-- **Network access:** loopback only, with the token always required. Unix
-  domain sockets are an optional later step.
+    `/dev/null` and `.daemon.log`. An MCP process's stdout is its JSON-RPC
+    channel and must never reach the daemon. The daemon outlives the
+    client that started it (VS Code may kill the MCP process group).
+  - **Configuration:** the daemon gets only store-level settings as flags
+    (store, caps, timeouts). Permissions for each client are not daemon
+    settings (§5.5).
+- **Version mismatch** (for example after `cargo install`):
+  - same protocol: the client uses the daemon and reports the version
+    difference once, as a note on the first result;
+  - different protocol, daemon idle (no loaded graphs, no running
+    requests), mode `start`: the client asks it to shut down and starts its
+    own binary;
+  - different protocol otherwise: the request fails with
+    `DaemonIncompatible` and instructions (§5.7).
+- **Network access:** the socket only. TCP listeners exist only when `serve`
+  asks for them (§5.6).
+- **Platforms:** Unix sockets on Linux and macOS. On other platforms the
+  modes `connect` and `start` return `DaemonUnavailable` with the
+  instruction to use `--daemon off` or `serve` (named pipes are a later
+  step).
 - **Exit:** the daemon exits after `--idle-exit` (default 15 min) with
   **no loaded graphs and no running requests**. Connected but idle tenants
-  do not keep it alive, because clients start it again on demand (§5.5).
-  It saves dirty graphs first, then removes its discovery file. Connected
-  tenants see the connection close and register again on their next call.
+  do not keep it alive; clients in mode `start` start it again on demand.
+  It saves dirty graphs first, then removes the socket. Connected tenants
+  see the connection close and register again on their next call.
 
 ### 5.2 Tenants
 
-- A tenant is one client connection with an identity: `POST /v1/tenants`
-  with `{name, kind: mcp|cli|shell|viewer, pid}` returns a `tenant_id`.
-- The tenant keeps a WebSocket (`/v1/ws?tenant=…`) open as its heartbeat.
-  When it closes, or when no heartbeat arrives within the lease TTL
-  (default 60 s), the daemon releases all of the tenant's leases.
+- A tenant is one client connection with an identity: `hello` with
+  `{name, kind: mcp|cli|shell|viewer, pid}` returns a `tenant_id`.
+- The tenant keeps a WebSocket (`/v1/ws?tenant=…`, over the socket or a
+  public listener) open as its heartbeat. When it closes, or when no
+  heartbeat arrives within the lease TTL (default 60 s), the daemon
+  releases all of the tenant's leases.
 - One-shot CLI commands need no registration. Each request gets an
   implicit shared lease for its own duration.
 - Every request carries `tenant_id` (an additive optional field of
-  `Request`). Events about a request go to its tenant. `graph_changed` and
-  `saved` events go to all tenants that lease the graph.
+  `Request`). Events about a request (progress, waits) go to its tenant.
+  `graph_changed`, `saved` and `graph_busy` events go to all tenants that
+  lease the graph.
 
 ### 5.3 Leases and graph residency
 
 | Lease | Grants | Others meanwhile |
 |---|---|---|
-| `shared` (default) | queries, and reads that queue on the graph's writer slot | other shared tenants query concurrently; their reads queue (no `Locked` error) |
-| `exclusive` | everything, including `close`, `delete` and `import --overwrite`; reads without queuing behind others | requests get `Busy { holder, since }`, or wait up to `wait` if the request asks to |
+| `shared` (default) | queries, and reads that queue on the graph's writer slot | other shared tenants query concurrently; their reads queue (no `Locked` error) and receive wait estimates (§5.8) |
+| `exclusive` | everything, including `close`, `delete` and `import --overwrite`; reads without queuing behind others | requests get `Busy { holder, since, eta_ms }`, or wait up to `wait_ms` if the request asks to, with wait estimates |
 
 **How leases are taken and how they expire.** VS Code keeps idle chat
 sessions, and so their MCP tenants, alive. A lease that lasted as long as
@@ -186,9 +206,8 @@ the tenant would therefore keep a 300 MB graph loaded indefinitely.
 
 - **Loading:** the daemon loads a graph on its first lease or request. It
   holds the graph's **exclusive file lock while the graph is loaded**, so
-  no other process can write behind its back. A one-shot CLI command with
-  `--local` gets `Locked`, with the daemon's URL as a hint (the existing
-  behaviour of `serve`).
+  no other process can write behind its back. A command with
+  `--daemon off` on that graph gets `Locked` with instructions (§5.7).
 - **Unloading:** when the last lease is gone and the graph has been unused
   for `--graph-idle` (default 10 min), the daemon saves the graph if it is
   dirty, unloads it, and releases the file lock.
@@ -198,15 +217,14 @@ the tenant would therefore keep a 300 MB graph loaded indefinitely.
   file. Requests already running finish first. Queued writers and new
   requests during the close get `Closed`. Their tenants' next request
   loads the graph again.
-- **Graph held elsewhere:** if `context-cli serve` or a `--local` process
-  holds the file lock, loading fails with `Locked`. The error includes that
-  holder's per-graph discovery URL, so clients can route that graph to it
-  (the existing `client::discover`).
+- **Graph held by another process** (a `--daemon off` command, or an older
+  `serve`): loading fails with `Locked`. The daemon names the holder's pid
+  when the kernel exposes it (Linux: the `FLOCK` line for the file's inode
+  in `/proc/locks`), and returns the instructions of §5.7. No holder file
+  is written.
 - **Saving:** the daemon saves after every read by default (`on-read`), so
   a crash loses nothing that a tenant saw as committed. `interval` and
   `manual` stay available for interactive use.
-- **Lease mode in `Session`** (`ff1f127`) stays for `--local` MCP, as a
-  fallback when no daemon can be started. It gets an idle eviction (D6).
 
 ### 5.4 Control commands
 
@@ -215,59 +233,56 @@ They are additive, and the data model does not change.
 
 | Control | Effect |
 |---|---|
-| `hello {name, kind, pid, protocol}` → `{tenant_id, daemon: {version, build_id, protocol}}` | register a tenant; an unsupported `protocol` gets `Incompatible` (the client falls back, §5.5) |
+| `hello {name, kind, pid, protocol}` → `{tenant_id, daemon: {version, build_id, protocol, pid, started_at}}` | register a tenant; an unsupported `protocol` gets `DaemonIncompatible` with instructions (§5.7) |
 | `lease {graph, mode: shared\|exclusive, wait_ms?}` | take or upgrade a lease; loads the graph |
 | `release {graph}` | give up a lease (the graph stays loaded until it is idle) |
 | `load {graph}` | preload without a lease (warm-up) |
 | `close {graph, save: true}` | save, unload, and drop the file lock and all leases; needs an exclusive lease, or no other holders |
-| `status` | daemon: version, uptime, tenants, and per graph: loaded, memory estimate (file size and vertex count), leases and holders, idle time, writer queue length |
+| `status` | daemon: version, pid, uptime, socket, listeners, tenants; per graph: loaded, memory estimate (file size and vertex count), leases and holders, idle time, writer queue with estimates (§5.8) |
 | `shutdown {force?}` | refused while other tenants hold leases, unless `force` |
-| `configure {graph_idle?, idle_exit?}` | runtime timeouts |
+| `configure {graph_idle?, idle_exit?, save?}` | runtime settings |
+| `listen {addr, token, cors}` / `unlisten {addr}` | open or close a public listener (§5.6) |
 
-CLI: `context-cli daemon start|stop|status|run`, and
-`context-cli lease|release|close` against the daemon. Shell: `:status`,
-`:lease g exclusive`, `:release g`, `:close g`.
+CLI: `context-cli daemon start|stop|status|run|listen|unlisten`, and
+`context-cli lease|release|close`. These always talk to the daemon (they
+imply `--daemon connect`; `daemon start` implies `--daemon start`). Shell:
+`:status`, `:lease g exclusive`, `:release g`, `:close g`.
 
 MCP tools:
 
 | Tool | Effect |
 |---|---|
-| `context_daemon` `{action: status\|start\|stop}` | `status` never starts a daemon; it reports `running: false` and the store path. `start` runs `ensure_daemon`. `stop` sends `shutdown` without `force`, so it is refused while other tenants hold leases. |
+| `context_daemon` `{action: status\|start\|stop}` | `status` never starts a daemon; it reports `running: false`, the store and the socket path. `start` connects with mode `start`. `stop` sends `shutdown` without `force`, so it is refused while other tenants hold leases. |
 | `context_open_graph` `{graph, mode?, ttl?}` | pinned lease; loads the graph |
 | `context_close_graph` `{graph, unload?}` | release; with an exclusive lease and `unload`, close the graph |
 
-An MCP server registers as a tenant on its first graph tool call, not when
-it starts (§5.5).
-
 ### 5.5 MCP as a client
 
-- **Modes:** `context-mcp --daemon auto|required|off`.
-  - `auto` is the default (and goes into `.mcp.json`).
-  - `off` keeps today's in-process lease mode.
-  - `--server URL` stays an explicit proxy.
-- **Starting the daemon from tool calls:**
-  - The MCP process does nothing at startup; VS Code starts MCP servers
-    for chats that may never use a graph.
-  - **Before every graph tool call**, it runs `ensure_daemon`: reuse the
-    known connection, or discover the daemon, or start it, then `hello`.
-    Every later call after a daemon exit or crash restarts it the same
-    way. There is no "restart once" limit; failed start attempts are
-    spaced at least 2 s apart.
-  - While the daemon starts and loads the graph, the tool call sends MCP
-    progress ("starting daemon", "loading graph test (19 MB)").
+- **Mode:** `context-mcp --daemon off|connect|start` (§5.7). The MCP
+  default is `start`, and `.mcp.json` states it explicitly. `--server URL`
+  stays an explicit remote target.
+- **Lazy connection:** the MCP process does nothing at startup; VS Code
+  starts MCP servers for chats that may never use a graph. Before every
+  graph tool call it connects with its mode: reuse the known connection,
+  or connect to the socket, or (mode `start`) start the daemon, then
+  `hello`. After a daemon exit or crash, the next call does the same again.
+  Failed start attempts are spaced at least 2 s apart; a call inside that
+  interval returns the previous error.
+- **Progress while waiting:** starting the daemon, loading the graph and
+  queuing behind a writer are reported as MCP progress with estimates
+  (§5.8): "starting daemon", "loading graph test (19 MB, ~2 s)",
+  "queued behind read by shell (~1m10s)".
 - **Daemon restarted:** the old `tenant_id` is unknown to the new daemon.
   The client sends `hello` again transparently and takes its implicit
   leases again on use. Pinned leases are lost, and the next tool result
   says so.
-- **Retries:** after a connection failure, queries are retried once after
-  the restart. Reads are not retried, because they may have been committed
-  and saved; the error says to check `inputs`.
-- **Start failure** (no daemon within the timeout, or a protocol version
-  the client does not support):
-  - `auto` falls back to in-process lease mode for this call and later
-    ones, and the tool result carries a warning, so the agent knows it now
-    has a private copy;
-  - `required` returns an error.
+- **Retries:** after a connection failure, queries are retried once on the
+  restarted daemon. Reads are not retried, because they may have been
+  committed and saved; the error says to check `inputs`.
+- **No fallback.** If the daemon cannot be reached or started, or is
+  incompatible, the tool call returns an error result (`isError: true`)
+  with the instructions of §5.7. The MCP server keeps running, and it never
+  switches to a private in-process copy by itself.
 - **Per-client permissions:**
   - The MCP client **reads `files` inputs itself**, under its own
     `--allow-fs`, and sends their text with the file path as the label,
@@ -279,14 +294,15 @@ it starts (§5.5).
   - `--max-output` stays an MCP-side budget, as today.
 - **Read progress** reaches the MCP client through the tenant's event
   stream (request id), as in remote CLI reads.
-- **The process stays small:** a few MB; it holds no graph.
+- **The process stays small:** a few MB; it holds no graph unless it runs
+  with `--daemon off`.
 
 ### 5.6 CLI and HTTP transports: one server per store
 
 **Decision:** the daemon *is* the HTTP server. `context-http`,
-`context-cli serve` and the auto-started daemon become one process type
-with one `Session`, one lease table and one event bus per store. They
-differ only in how they were started and in which listeners they open.
+`context-cli serve` and the started daemon become one process type with
+one `Session`, one lease table and one event bus per store. They differ
+only in how they were started and in which listeners they open.
 
 Why not run a separate HTTP server next to the daemon:
 
@@ -300,63 +316,194 @@ Why not run a separate HTTP server next to the daemon:
 
 | Started by | Lifetime | Listeners |
 |---|---|---|
-| a client (`ensure_daemon`: MCP, shell, `context-cli daemon start`) | exits when idle (§5.1) | the internal loopback listener only: an ephemeral port, with the **admin token** from `.daemon.json` (0600) |
-| the user: `context-cli serve [--http ADDR] [--token T] [--save …] [--persistent]` / `context-http` | foreground; never exits when idle with `--persistent` (the default for `serve`) | internal listener, plus a **public listener** on `ADDR` with the **client token** `T` (required when not loopback) and the existing origin guard and CORS |
+| a client in mode `start` (MCP, `shell --daemon start`, `context-cli daemon start`) | exits when idle (§5.1) | the store socket only (admin scope) |
+| the user: `context-cli serve [--http ADDR] [--token T] [--save …]` / `context-http` | foreground, persistent: never exits when idle | the store socket, plus a **public TCP listener** on `ADDR` with the **client token** `T` (required when not loopback) and the existing origin guard and CORS |
 
 - **`serve` on a store whose daemon is already running** does not start a
-  second process. It sends the control `listen {addr, token, cors}`, so the
-  running daemon opens the public listener, and it sets `persistent`.
-  `--foreground` stays attached and streams the daemon's log until
-  Ctrl-C, then sends `unlisten`. If the running daemon's version or
-  protocol does not match and it is busy, `serve` refuses and prints the
-  holder (pid, url).
-- **`serve` on a store with no daemon** starts the daemon in the
-  foreground, writes `.daemon.json`, and opens both listeners.
-- **The same router serves both listeners.** Scopes:
-  - **admin:** the internal token. All graph commands and all controls,
-    including `shutdown`, `configure`, `listen` and `unlisten`.
-  - **client:** the public token. Graph commands, `hello`, `lease`,
-    `release`, `close` (lease rules apply) and `status`, but not the
-    daemon-wide controls.
-- **The save policy is per daemon** (`--save`). An auto-started daemon
-  uses `on-read`. `serve --save interval=30s` on a running daemon changes
-  it through `configure`, which needs the admin token: `serve` reads it
-  from `.daemon.json` as the same user.
+  second process. It connects to the socket and sends
+  `listen {addr, token, cors}` and `configure {save}`, stays attached,
+  streams the daemon's log until Ctrl-C, then sends `unlisten`. If the
+  running daemon has a different protocol and is busy, `serve` fails with
+  `DaemonIncompatible` and its instructions.
+- **`serve` on a store with no daemon** runs the daemon in the foreground
+  with both listeners; Ctrl-C saves and exits.
+- **The same router serves all listeners.** Scopes:
+  - **admin** (the socket; same user, enforced by file permissions): all
+    graph commands and all controls, including `shutdown`, `configure`,
+    `listen` and `unlisten`.
+  - **client** (public listener with its token): graph commands, `hello`,
+    `lease`, `release`, `close` (lease rules apply) and `status`, but not
+    the daemon-wide controls.
+- **The save policy is per daemon.** A started daemon uses `on-read`;
+  `serve --save …` sets it through `configure`.
 
 **HTTP clients**
 
 - The wire protocol stays as it is: `/v1/execute`, the REST routes, and
-  `/v1/ws` events. New routes are added for the controls: `/v1/hello`,
-  `/v1/leases`, `/v1/graphs/{g}/close`, `/v1/status`, and admin
-  `/v1/daemon/{shutdown,configure,listen}`. All of them are also
+  `/v1/ws` events, on the socket and on public listeners. New routes are
+  added for the controls: `/v1/hello`, `/v1/leases`,
+  `/v1/graphs/{g}/close`, `/v1/status`, and admin
+  `/v1/daemon/{shutdown,configure,listen,unlisten}`. All of them are also
   reachable as `Control` requests through `/v1/execute`.
 - **Anonymous clients** (plain `curl`, or a request without `tenant_id`):
   each request gets an implicit shared lease for its own duration. They
   cannot take exclusive or pinned leases, because those need a tenant with
-  a heartbeat.
-- **The viewer** registers as tenant kind `viewer` and subscribes to the
-  events of the graphs it shows. It sees MCP and CLI reads live.
+  a heartbeat. `curl --unix-socket <store>/.daemon.sock` works locally
+  without a token.
+- **The viewer** (a browser, so it needs a public listener: `serve`)
+  registers as tenant kind `viewer` and subscribes to the events of the
+  graphs it shows. It sees MCP and CLI reads live.
 - **Later:** an MCP streamable-HTTP endpoint (`/v1/mcp`) on the same
-  router lets remote agents use the daemon without a stdio process. It is
-  not part of this plan's gate.
+  router. It is not part of this plan's gate.
 
-**CLI routing** (`context-cli/src/backend.rs`)
+**Per-graph discovery files** (`<graph>.ctx.server.json`) and the CLI's
+auto-discovery of a server holding a graph (`backend.rs:102`) are
+**removed**: routing depends only on flags (§5.7), and the socket path
+replaces discovery.
 
-| Invocation | Behaviour |
-|---|---|
-| one-shot command, daemon running | always routed to the daemon (any graph, loaded or not), so access stays coordinated and the graph stays cached for the next command |
-| one-shot command, no daemon | runs locally as today, and **does not** start a daemon (scripts and CI should not leave background processes). `--daemon start` or `CONTEXT_DAEMON=auto` starts one. Prints the hint from U7 when the load takes more than 1 s. |
-| `--local` | runs locally. If the daemon holds the graph, the command gets `Locked` with the URL and the hint `context-cli close <g>` |
-| `--server URL` | an explicit remote target (another machine, or a non-default token), as today. It can use controls with the client scope. |
-| `shell` | registers as a tenant (kind `shell`), starts the daemon if needed, and shows the daemon's events |
-| `context-cli daemon start\|stop\|status\|listen\|unlisten`, `lease`/`release`/`close` | controls on the store's daemon |
+### 5.7 Connection modes (all front ends)
 
-**Per-graph discovery files** (`<graph>.ctx.server.json`): the daemon
-keeps writing them for loaded graphs (the existing `sync_discovery`), so
-older CLIs still find it. New clients use only `.daemon.json`. The
-per-graph files are removed in a later plan.
+Every front end takes the same option, `--daemon off|connect|start`
+(environment: `CONTEXT_DAEMON`), and the result depends only on that
+option and the daemon's actual state. There is no automatic fallback and
+no automatic routing.
 
-### 5.7 Rejected alternatives
+| Mode | Daemon running | No daemon |
+|---|---|---|
+| `off` | runs in process; if the daemon holds the graph: `Locked` with instructions | runs in process |
+| `connect` | uses it | error `DaemonUnavailable` with instructions |
+| `start` | uses it | starts it, then uses it; if that fails: `DaemonUnavailable` with instructions |
+
+`--server URL` (`CONTEXT_SERVER`) is an explicit remote target and
+excludes `--daemon`.
+
+**Defaults per front end:**
+
+| Front end | Default | Why |
+|---|---|---|
+| CLI one-shot commands | `off` | a direct, simple run that leaves no background process (scripts, CI) |
+| `shell` | `off` | the same; `--daemon start` opts in |
+| `daemon …`, `lease`, `release`, `close` | `connect` (`daemon start`: `start`) | they only make sense with a daemon |
+| MCP | `start` | agent chats share one loaded graph (§5.5) |
+| `serve`, `context-http` | — | they are the daemon |
+
+**`--local` and `--daemon off`.** Today `--local` is a CLI flag: run in
+process and skip the auto-discovery of a server holding the graph, taking
+the graph's exclusive file lock for the whole command. `--daemon off` is
+the planned MCP flag for today's MCP lease mode: graphs cached in process
+without a lock, the lock taken only while a write runs. In this plan both
+become `--daemon off` ("run in this process"). The lock discipline is not a
+user option; it follows from the process's lifetime, as today:
+
+- one-shot CLI commands hold the exclusive lock for the command;
+- long-lived in-process front ends (`shell`, MCP with `--daemon off`) use
+  lease mode, so they do not block other processes for hours.
+
+`--local` stays as a hidden alias of `--daemon off` for one release.
+
+**Errors with instructions.** A failure to use the requested daemon is an
+ordinary error result: a non-zero exit status in the CLI, `isError: true`
+in MCP, an error `Response` over HTTP. The process itself keeps running.
+The error is structured (`DaemonUnavailable`, `DaemonIncompatible`,
+`Locked`) and carries `hints`, which each front end prints:
+
+```text
+error: daemon unavailable for store /ws/.context-engine
+  socket /ws/.context-engine/.daemon.sock: connection refused
+  started `context-mcp daemon run` (pid 48211); no answer within 10 s
+  last lines of /ws/.context-engine/.daemon.log:
+    error: graph test.ctx: Locked (held by pid 47102)
+to run without a daemon:  context-cli --daemon off search test "foo"
+                          (MCP: set "--daemon", "off" in .mcp.json)
+to troubleshoot:          context-cli daemon run --store /ws/.context-engine --foreground
+                          context-cli daemon status
+```
+
+```text
+error: daemon incompatible: daemon 0.4.0 (protocol 3, pid 48211), client 0.5.0 (protocol 4)
+  the daemon is busy: 2 tenants, read by mcp:chat-2 running (~3m10s left)
+to wait:                  rerun when `context-cli daemon status` shows it idle (it is then replaced automatically)
+to replace it now:        context-cli daemon stop --force   (drops the other tenants' leases)
+to run without a daemon:  --daemon off (queries only while the daemon holds the graph)
+```
+
+```text
+error: graph test is locked by the store daemon (pid 48211)
+to use the daemon:        context-cli --daemon connect search test "foo"
+to release the graph:     context-cli close test
+```
+
+### 5.8 Wait estimates for all locking operations
+
+Whenever a request has to wait for a lock, the daemon tells the waiting
+client why, behind whom, and for about how long. This covers every
+locking operation:
+
+| Wait | Holder | Estimate from |
+|---|---|---|
+| writer queue (read, create, import, delete) | the running write and the writes queued ahead | the running read's progress ETA (`20261128_PLAN_READ_PROGRESS.md`); a queued read: its input length × the graph's last measured read rate; otherwise unknown |
+| exclusive lease of another tenant | its holder | the holder's running request ETA; idle: "until released, at most the remaining `exclusive-idle`" |
+| lease upgrade to exclusive | the running shared requests | their ETAs (maximum) |
+| graph loading | the loader | file size ÷ the measured load rate (initially 2.2 s for 19 MB) |
+| close and save | the closer | running requests' ETAs + file size ÷ save rate |
+| daemon start | the starting client | the start timeout, then the load estimate |
+| file lock held by another process | its pid (`/proc/locks`) | unknown; reported without an estimate |
+
+- **Event:** `wait {request_id, graph, reason, holder: {tenant, kind,
+  request}, position, eta_ms?, since}`. It goes to the waiting tenant when
+  the wait begins, whenever the estimate changes by more than 10 %, and at
+  most once per second (the throttle used for read progress), and ends with
+  `wait_end`.
+- **Broadcast:** `graph_busy {graph, holder, eta_ms?}` goes to all tenants
+  leasing the graph when a write or an exclusive lease starts, so clients
+  know before they send a request.
+- **In errors and status:** `Busy`, `Locked`, `Closed` and a `wait_ms`
+  timeout carry the same holder and `eta_ms`; `status` lists each graph's
+  queue with estimates.
+- **Display:** the CLI and shell show a line like the read progress bar
+  (`waiting for test: read by mcp:chat-2 42 % (~1m10s left), 1 ahead`);
+  MCP sends progress notifications with the same text; the viewer shows a
+  busy badge.
+- **Cost:** arithmetic over counters that already exist (read progress,
+  file sizes, two measured rates per graph). No new work is done to
+  estimate.
+- **`--daemon off`:** an in-process writer that meets a file lock reports
+  the holder's pid and no estimate; with `--wait` it polls (D6).
+
+### 5.9 One connection path for all front ends
+
+Today the choice of backend is made separately in each front end: the CLI
+in `context-cli/src/backend.rs` (`LocalBackend`, discovery), MCP in
+`context-mcp/src/lib.rs` (its own `Session` configuration). The daemon
+modes, the error instructions and the wait display must not be written
+three times.
+
+- **`context_api::connect(ConnectOptions) -> Result<Connection, ConnectError>`**
+  is the only way front ends obtain a backend. `ConnectOptions` holds
+  `store`, `daemon: DaemonMode`, `server: Option<Url>`, `tenant` (name and
+  kind) and `lifetime: OneShot|LongLived`. It returns a
+  `Connection` with `backend: Box<dyn Backend>` (the existing trait,
+  `context-api/src/session.rs:1031`), the event stream (progress, waits,
+  graph events), and the control calls.
+  - `off` → the in-process `Session`, configured by `lifetime`;
+  - `connect`/`start` → `RemoteBackend` over the store socket, including
+    starting the daemon;
+  - `server` → `RemoteBackend` over TCP.
+- **Errors and hints** (`ConnectError`, `DaemonUnavailable`,
+  `DaemonIncompatible`, `Locked`) and their instruction text are built in
+  `context-api`; front ends only print them.
+- **The daemon** is one library function, `context_http::run_daemon`,
+  used by `context-cli daemon run`, `context-cli serve`, `context-http` and
+  `context-mcp daemon run`.
+- **Event rendering** (progress and wait lines) lives in one module in
+  `context-cli` and is used by one-shot commands and the shell. MCP maps
+  the same event types to progress notifications.
+- **Guard:** a test that scans `tools/*/src` and fails if a front end
+  constructs `Session`, `RemoteBackend` or a socket client directly instead
+  of calling `connect` (in the style of
+  `context-trace/src/positioned/tests/guard.rs`).
+
+### 5.10 Rejected alternatives
 
 | Alternative | Why not |
 |---|---|
@@ -364,6 +511,10 @@ per-graph files are removed in a later plan.
 | mmap'd shared snapshots | needs a new file format, which is a data-model change |
 | MCP streamable HTTP endpoint only (`/v1/mcp`) | agent hosts start stdio servers and cannot start the daemon. It can be added to the daemon later as an extra endpoint. |
 | A separate HTTP server process next to the daemon | two holders of one store: file-lock conflicts, two copies in memory, and events split between processes (§5.6) |
+| A `.daemon.json` discovery file with URL and token | state that can go stale and must be read, kept secret and cleaned up; the socket path is derived from the store, and file permissions replace the token (§5.1) |
+| A TCP port derived from the store path | collisions with other programs, and it still needs a token |
+| Automatic fallback to an in-process copy | the result would depend on hidden conditions (and silently cost 300 MB per process); errors with instructions keep commands deterministic (§5.7) |
+| Routing one-shot commands to a running daemon automatically | the same command would behave differently depending on background state; routing is chosen by `--daemon` only |
 
 ## 6. Transport usability fixes
 
@@ -378,36 +529,36 @@ computation.
 | U4 | Shell: `vertex g #36` loses the argument, because `shell_words` treats a `#` that starts a word as a comment (`context-cli/src/shell.rs:401`). In bash, `#36` needs quoting. | shell, `VertexRef` parsing | Comments only at the start of a line (as at `shell.rs:398`). Also accept `@36` as an index reference. |
 | U5 | `show --depth` lists the composites it stopped at under "Atoms:" | `context-api/src/ascii_graph.rs:74` | "Leaves (not expanded):" when depth-limited. |
 | U6 | `vertex` shows overlapping children without explanation | CLI output | A header line: "composition: N children (overlapping cover)". |
-| U7 | Each one-shot command pays the 2.2 s load | CLI | Auto-route to the daemon (5.1). Without a daemon, print one stderr hint when the load takes more than 1 s. |
-| U8 | Outdated `context-mcp` README, `05_MCP.md` §5.3 | docs | Describe the daemon, lease mode as the fallback, and the `.mcp.json` setup. |
+| U7 | Each one-shot command pays the 2.2 s load | CLI | With `--daemon off` (the default), print one stderr hint when the load takes more than 1 s: "graph loaded in 2.2 s; `--daemon start` keeps it loaded". No automatic routing (§5.7). |
+| U8 | Outdated `context-mcp` README, `05_MCP.md` §5.3 | docs | Describe the daemon, the `--daemon` modes, the error instructions, and the `.mcp.json` setup. |
 
 ## 7. Tasks
 
 | Id | Task | Depends on | Main files |
 |---|---|---|---|
-| D1 | Protocol types: `Control` requests and replies, `tenant_id` on `Request`, lease and status types; regenerate the TypeScript bindings | — | `context-api/src/command.rs` (or a new `control.rs`), `types/`, `packages/context-types` |
-| D2 | Session support: per-graph lease table (shared/exclusive, holders, TTL), writers that queue with an optional `wait`, `close` that releases the file lock, idle unload | D1 | `context-api/src/session.rs`, `store/mod.rs` |
-| D3 | Daemon: `.daemon.lock`/`.daemon.json`, tenant registry with WS heartbeat, control routes, idle timers, idle exit, shutdown; internal listener with admin scope | D2 | `context-http/src/{state,routes,ws,lib}.rs`, `context-cli/src/{serve,daemon}.rs` |
-| D3b | One server per store: public listener with client scope, the `listen`/`unlisten` control, `serve`/`context-http` as a foreground or persistent daemon (attaching to a running one), per-daemon save policy through `configure` | D3 | `context-http/src/{lib,args,routes,state}.rs`, `context-cli/src/serve.rs` |
-| D4 | Clients: store-level discovery; `ensure_daemon` (start lock, spawning `current_exe`, detached stdio, health wait); version check; `RemoteBackend` control calls; `daemon run` subcommand in both binaries; CLI `daemon` / `lease` / `release` / `close` subcommands; shell commands | D3 | `context-api/src/client.rs`, `context-http/src/lib.rs`, `context-cli/src/{backend,args,shell,main}.rs`, `context-mcp/src/main.rs` |
-| D5 | MCP as a tenant: `--daemon auto|required|off`, lazy `ensure_daemon` per tool call with start progress, `hello` and implicit leases, `context_daemon`/`open`/`close` tools, client-side `files`, progress through tenant events, retry policy, `.mcp.json` | D4 | `context-mcp/src/{lib,main,server,params}.rs`, `context-cli/src/mcp.rs`, `.mcp.json` |
-| D6 | Fallback hardening: idle eviction and lock waiting in `Session` lease mode | D2 | `session.rs` |
-| U | Usability fixes U1–U7 | — (U7 routing after D4) | see §6 |
+| D1 | Protocol types: `Control` requests and replies (including `listen`/`unlisten`), `tenant_id` on `Request`, lease and status types, `wait`/`wait_end`/`graph_busy` events, `DaemonUnavailable`/`DaemonIncompatible` errors and `hints`, `eta_ms` on `Busy`/`Locked`/`Closed`; regenerate the TypeScript bindings | — | `context-api/src/command.rs` (or a new `control.rs`), `types/`, `packages/context-types` |
+| D2 | Session support: per-graph lease table (shared/exclusive, holders, TTL), writers that queue with an optional `wait_ms`, `close` that releases the file lock, idle unload; wait estimates from read progress and measured load, save and read rates (§5.8); lock holder pid from `/proc/locks` | D1 | `context-api/src/session.rs`, `store/mod.rs` |
+| D3 | Daemon: `run_daemon` library function, `.daemon.lock`, derived socket path (and the `$XDG_RUNTIME_DIR` fallback), stale socket removal, tenant registry with WS heartbeat, control routes, wait events and `graph_busy` broadcast, idle timers, idle exit, shutdown; socket listener with admin scope; remove per-graph discovery files | D2 | `context-http/src/{state,routes,ws,lib}.rs`, `context-cli/src/daemon.rs` |
+| D3b | One server per store: public TCP listener with client scope, `listen`/`unlisten`, `serve`/`context-http` as a foreground persistent daemon or attached to a running one, per-daemon save policy through `configure` | D3 | `context-http/src/{lib,args,routes,state}.rs`, `context-cli/src/serve.rs` |
+| D4 | One connection path (§5.9): `context_api::connect` with `DaemonMode` and `lifetime`; HTTP and WebSocket client over the Unix socket (`ureq` 2 has no socket transport: upgrade to `ureq` 3 with a custom transport, or a minimal HTTP/1.1 exchange; `tungstenite` runs over any stream); start lock, spawning `current_exe`, detached stdio, `hello` wait; version and protocol check; error hints; `daemon run` in both binaries; CLI `--daemon` option (`--local` as alias), removal of auto-discovery, `daemon`/`lease`/`release`/`close` subcommands, shell commands; shared progress and wait rendering; front-end guard test | D3 | `context-api/src/{client,connect}.rs`, `context-http/src/lib.rs`, `context-cli/src/{backend,args,shell,main,progress}.rs`, `context-mcp/src/main.rs` |
+| D5 | MCP as a tenant through `connect`: `--daemon off|connect|start` (default `start`), lazy connection per tool call with wait progress, `hello` and implicit leases, `context_daemon`/`open`/`close` tools, error results with hints, client-side `files`, read progress through tenant events, retry policy, `.mcp.json` | D4 | `context-mcp/src/{lib,main,server,params}.rs`, `context-cli/src/mcp.rs`, `.mcp.json` |
+| D6 | `--daemon off` hardening: idle eviction in `Session` lease mode; `--wait` polling on a file lock held by another process, reporting the holder pid | D2 | `session.rs`, `store/mod.rs` |
+| U | Usability fixes U1–U7 | — (U7 after D4) | see §6 |
 | DOC | U8, and update `05_MCP.md` and `04_CLIENT_SHELL.md` | D5 | READMEs, plan files |
 
 ## 8. Verification
 
 | Task | Tests and checks |
 |---|---|
-| D1 | Serde round-trip tests for every control request and reply; the bindings change only by additions (`git diff packages/context-types`). |
-| D2 | Session unit tests:<br>• two shared holders query concurrently while a read runs (a query returns before the read ends);<br>• a second read queues and succeeds;<br>• `Busy` for a non-holder while another tenant holds an exclusive lease, and success after `release`;<br>• an exclusive lease expires after a shortened `exclusive-idle`, and `close {force}` before that time is refused;<br>• an implicit lease expires after `lease-idle` and the graph unloads, while a pinned lease keeps it loaded;<br>• a long-running request keeps its lease alive;<br>• `close` lets running requests finish, gives queued writers `Closed`, and releases the file lock, so a fresh `GraphStore::open(Exclusive)` succeeds;<br>• an expired heartbeat releases a tenant's leases. |
-| D3 | `context-http` integration tests (pattern of `tests/lock_and_discovery.rs`):<br>• only one daemon per store when two are started at once;<br>• `.daemon.json` is written and removed;<br>• a dropped WebSocket releases its tenant's leases;<br>• `status` lists tenants, leases and loaded graphs;<br>• idle exit saves and removes discovery;<br>• `shutdown` is refused while others hold leases, unless forced. |
-| D3b | • `serve` on a store whose daemon is running starts no second process, and the public listener answers with the client token;<br>• the client token cannot call `shutdown`, `configure` or `listen` (403), while the admin token can;<br>• an anonymous `curl` search works and takes no lasting lease;<br>• an anonymous request cannot take an exclusive lease;<br>• a read through MCP produces `graph_changed` on a viewer's WebSocket opened through the public listener;<br>• `serve --persistent` does not exit when idle, and after `unlisten` the daemon falls back to the normal idle exit;<br>• a non-loopback `--http` without a token is refused (existing check). |
-| D4 | CLI tests:<br>• auto-start from a cold store with `--daemon start`; a plain one-shot command on a cold store runs locally and leaves no daemon process;<br>• with a daemon running, one-shot commands are routed to it for loaded and unloaded graphs, and finish without a local load (on `test`, well under the 2.2 s load time);<br>• a stale `.daemon.json` (dead pid) is replaced;<br>• a version mismatch with an idle daemon restarts it;<br>• `--local` against a loaded graph gets `Locked` with the URL and the `close` hint;<br>• an older client that uses only per-graph discovery still finds the daemon. |
-| D5 | MCP tests (`context-mcp/tests/tools.rs`, raw JSON-RPC client):<br>• starting an MCP server starts no daemon;<br>• the first graph tool call starts it and sends progress;<br>• `context_daemon {status}` on a cold store reports `running: false` without starting one;<br>• killing the daemon between calls: the next call starts a new one and registers again;<br>• two MCP servers making their first call at the same moment start one daemon;<br>• the spawned daemon writes nothing to the MCP stdout (the JSON-RPC stream stays valid) and survives the MCP process's exit;<br>• two MCP servers share one daemon, and a read through A is visible to B without a reload;<br>• A's read progress reaches only A;<br>• `files` inputs outside the MCP server's `--allow-fs` are refused by the MCP server, even if the daemon was started with a wider one;<br>• `required` with a daemon that cannot start returns an error, and `auto` falls back with a warning;<br>• ending A's stdio releases its leases;<br>• `--daemon off` runs the existing lease-mode tests. |
-| D6 | The existing `leased_sessions_share_graphs` test, plus eviction and lock-wait tests. |
+| D1 | Serde round-trip tests for every control request and reply, event and error; the bindings change only by additions (`git diff packages/context-types`). |
+| D2 | Session unit tests:<br>• two shared holders query concurrently while a read runs (a query returns before the read ends);<br>• a second read queues and succeeds, and receives `wait` events whose `eta_ms` follows the running read's progress ETA (within its tolerance) and which end with `wait_end`;<br>• a third read reports `position: 2` and an estimate at least the second's;<br>• `Busy` for a non-holder while another tenant holds an exclusive lease, with the holder and an estimate, and success after `release`;<br>• an exclusive lease expires after a shortened `exclusive-idle`, and `close {force}` before that time is refused;<br>• an implicit lease expires after `lease-idle` and the graph unloads, while a pinned lease keeps it loaded;<br>• a long-running request keeps its lease alive;<br>• `close` lets running requests finish, gives queued writers `Closed`, and releases the file lock, so a fresh `GraphStore::open(Exclusive)` succeeds;<br>• an expired heartbeat releases a tenant's leases;<br>• a graph locked by another process gives `Locked` with that process's pid (Linux). |
+| D3 | `context-http` integration tests (pattern of `tests/lock_and_discovery.rs`):<br>• only one daemon per store when two are started at once;<br>• the socket is created with mode 0600, and removed on exit; no other file than `.daemon.lock`, `.daemon.sock` and `.daemon.log` is written to the store;<br>• a stale socket (daemon killed with SIGKILL) is replaced by the next daemon;<br>• a store path longer than 108 bytes uses the `$XDG_RUNTIME_DIR` socket;<br>• a dropped WebSocket releases its tenant's leases;<br>• `status` lists tenants, leases, loaded graphs and queues with estimates;<br>• a tenant leasing a graph receives `graph_busy` when another tenant's read starts;<br>• idle exit saves and removes the socket;<br>• `shutdown` is refused while others hold leases, unless forced;<br>• no `<graph>.ctx.server.json` is written. |
+| D3b | • `serve` on a store whose daemon is running starts no second process, and the public listener answers with the client token;<br>• the client token cannot call `shutdown`, `configure` or `listen` (403), while the socket can;<br>• an anonymous `curl` search (TCP and `--unix-socket`) works and takes no lasting lease;<br>• an anonymous request cannot take an exclusive lease;<br>• a read through MCP produces `graph_changed` on a viewer's WebSocket opened through the public listener;<br>• `serve` does not exit when idle; after `unlisten` the daemon falls back to the normal idle exit;<br>• a non-loopback `--http` without a token is refused (existing check). |
+| D4 | CLI tests:<br>• a one-shot command on a cold store runs in process and leaves no daemon process;<br>• with a daemon running, a one-shot command without `--daemon` still runs in process (and gets `Locked` with the hints if the daemon holds the graph): routing depends only on flags;<br>• `--daemon connect` on a cold store fails with `DaemonUnavailable`, exit status non-zero, the hints on stderr, and no process started;<br>• `--daemon start` on a cold store starts one daemon, and a second command with `--daemon connect` finishes without a local load (on `test`, well under the 2.2 s load time);<br>• a daemon that cannot start (for example a store directory without write permission) gives `DaemonUnavailable` with the log tail and hints, and nothing runs in process;<br>• a protocol mismatch with a busy daemon gives `DaemonIncompatible` with hints; with an idle daemon in mode `start` it is replaced;<br>• `--local` behaves like `--daemon off`;<br>• a queued `--daemon connect` read prints the wait line with an estimate;<br>• the guard test: no front end constructs `Session` or `RemoteBackend` outside `connect`. |
+| D5 | MCP tests (`context-mcp/tests/tools.rs`, raw JSON-RPC client):<br>• starting an MCP server starts no daemon;<br>• the first graph tool call starts it and sends progress;<br>• `context_daemon {status}` on a cold store reports `running: false` without starting one;<br>• killing the daemon between calls: the next call starts a new one and registers again;<br>• two MCP servers making their first call at the same moment start one daemon;<br>• the spawned daemon writes nothing to the MCP stdout (the JSON-RPC stream stays valid) and survives the MCP process's exit;<br>• two MCP servers share one daemon, and a read through A is visible to B without a reload;<br>• A's read progress reaches only A; B's read queued behind it reports progress with a wait estimate;<br>• `files` inputs outside the MCP server's `--allow-fs` are refused by the MCP server, even if the daemon was started with a wider one;<br>• with a daemon that cannot start, the tool call returns `isError` with the hints, the MCP server keeps serving, and no graph is loaded in the MCP process;<br>• `--daemon connect` without a daemon returns `isError` and starts nothing;<br>• ending A's stdio releases its leases;<br>• `--daemon off` runs the existing lease-mode tests. |
+| D6 | The existing `leased_sessions_share_graphs` test, plus eviction tests, and `--wait` on a file locked by another process (it reports the pid and succeeds after the lock is released). |
 | U | Unit and snapshot tests per fix; `context-cli --format json stats test` without `--detail` ≤ 2 KB; `vertex g #3` in the shell resolves `#3`; `@3` equals `#3`; `text` of an input equals the file (and its lines, for line ranges). |
-| Manual run on `test` | Three VS Code chat sessions use `test`: one daemon at about 300 MB plus MCP clients of a few MB each (`ps -o rss`). A read in one chat does not block searches in another, and none of them reloads. `context-cli daemon status` shows the tenants and leases. Closing the graph from the shell unloads it, and the next search loads it again. |
+| Manual run on `test` | Three VS Code chat sessions use `test`: one daemon at about 300 MB plus MCP clients of a few MB each (`ps -o rss`). A read in one chat does not block searches in another, and none of them reloads. `context-cli daemon status` shows the tenants and leases. A read started in one chat while another chat's read runs shows "queued behind read … (~N s)" in its progress, and the estimate is within the read progress tolerance. Closing the graph from the shell unloads it, and the next search loads it again. |
 | all | `cargo test -p context-api -p context-cli -p context-mcp -p context-http`; `cargo build --workspace --all-targets --exclude context-editor-kernel --exclude sandbox-app`. |
 
 ## 9. Results
