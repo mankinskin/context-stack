@@ -28,15 +28,15 @@ GLOBAL
 GRAPH COMMANDS                                    <GRAPH> = name or path/to/file.ctx
   new     <GRAPH> [--force]                       create an empty graph
   create  <GRAPH> [INPUT...] [--force]            new + read + save
-  read    <GRAPH> [INPUT...] [--create] [--dry-run] [--steps]
-  search  <GRAPH> <QUERY> [--view summary|path|contexts|occurrences|parents]
-                  [--limit N] [--width N] [--max-depth N] [--label-width N]
-                  [--fail-if-missing]
+  read    <GRAPH> [INPUT...] [--create] [--steps]
+  search  <GRAPH> <QUERY> [--view summary|path|parents]
+                  [--limit N] [--label-width N|full] [--fail-if-missing]
   show    <GRAPH> [--root <VERTEX>] [--depth N] [--format ascii|ascii-dag|dot|mermaid|json]
-                  [--max-vertices N] [--force] [-o FILE]
-  vertex  <GRAPH> <VERTEX> [--limit N]            VERTEX = #index or text
-  inputs  <GRAPH> [--limit N]
-  info    <GRAPH>        stats <GRAPH>       validate <GRAPH>
+                  [--label-width N|full] [--max-vertices N] [--force] [-o FILE]
+  vertex  <GRAPH> <VERTEX> [--limit N] [--label-width N|full] [--span A..B]
+                                                  VERTEX = #index or text
+  inputs  <GRAPH> [--limit N] [--label-width N|full]
+  info    <GRAPH>        validate <GRAPH>
   export  <GRAPH> --format v3|native [-o FILE] [--force]
   import  <GRAPH> <FILE> [--force]
   list                   delete <GRAPH>
@@ -75,6 +75,29 @@ as a v3 interchange JSON document.
 stdout carries only the result; errors (`error: …`), hints (`hint: …`) and
 progress go to stderr.
 
+### Vertices and labels
+
+`VERTEX` is `#index` or the exact text of a vertex. In bash, `#` starts a
+comment after a space, so quote indices: `vertex notes '#36'`. When bash
+dropped the index, the usage error ends with
+`hint: in bash, quote vertex references: '#36'`.
+
+Labels are cut at 80 chars (`…`). `--label-width N|full` sets the width
+on `vertex`, `search`, `show` and `inputs` (`inputs` prints each input's
+text only with this option). `vertex --span A..B` prints chars `A..B` of
+the vertex (end exclusive) to read a long text in pieces; a span beyond
+the vertex width fails and names the width.
+
+`vertex` prints a composition header: `composition: N children (disjoint
+cover)` when the children follow each other, `(overlapping cover)` when
+they overlap (the reader keeps every overlapping decomposition). Parents
+are all listed unless `--limit N` is given: `parents (3 of 133):`.
+`search --view parents` lists at most 50 parents by default
+(`2 parents (of 133)` when cut).
+
+Removed options (`search --view contexts|occurrences`, `--width`,
+`--max-depth`, `stats`, `read --dry-run`) are usage errors (exit 2).
+
 ### Progress
 
 A `read` or `create` whose text inputs are together at least 1 kB (1 000
@@ -100,8 +123,8 @@ and an estimate of the remaining time:
 from the rate of the last 10 s; it is rounded to 5 s below an hour, written
 without seconds when they round to 0 (`~4m`) and in hours and minutes above
 an hour (`~1h 05m`). `saving graph…` is shown while the graph is saved,
-`finishing…` when all characters are read and no save follows (dry run,
-manual save). The width comes from `COLUMNS` (default 80): on narrow
+`finishing…` when all characters are read and no save follows (manual
+save). The width comes from `COLUMNS` (default 80): on narrow
 terminals the bar shrinks and is dropped first, then the label is
 shortened in the middle (`ch…02.txt`), then counts and elapsed time go.
 
@@ -120,15 +143,16 @@ the command still runs and stderr shows `warning: no read progress:
 
 ## Examples
 
-Index a folder of notes and search it:
+Index a folder of notes and explore it:
 
 ```bash
 # one input per file, in directory order
 context-cli create notes -f ~/notes --recursive --glob '*.md'
 context-cli info notes
 
-# where does a phrase occur? (concordance)
-context-cli search notes "context engine" --view occurrences --width 30
+# is a phrase in the graph, and in which larger vertices?
+context-cli search notes "context engine"                  # found: vertex #… or inside a host
+context-cli search notes "context engine" --view parents --limit 10
 
 # add today's note later; saved atomically, nothing written on error
 context-cli read notes -f ~/notes/2026-11-26.md
@@ -137,15 +161,44 @@ context-cli read notes -f ~/notes/2026-11-26.md
 context-cli search notes "TODO(linus)" --fail-if-missing -q && echo "open todos"
 ```
 
-Explore the contexts of a word:
+Explore vertices (on the graph of `create demo "abcabca" "bcab"`):
 
-```bash
-context-cli create poems -f poems.txt --split paragraphs
-context-cli search poems "the sea" --view contexts --limit 10
-context-cli search poems "the sea" --view parents         # direct parents only
-context-cli vertex poems "the sea"                         # composition and parents
-context-cli vertex poems '#4711'                           # by index
+```text
+$ context-cli vertex demo '#3'                         # by index; quote '#' in bash
+#3 "abcabca"  width 7
+composition: 3 children (overlapping cover)
+  @0     #4 "abca"
+  @1     #7 "bcab"
+  @3     #4 "abca"
+parents: none
+input: [0]
+$ context-cli vertex demo bca --limit 1                 # by text
+#6 "bca"  width 3
+composition: 3 children (disjoint cover)
+  @0     #1 "b"
+  @1     #2 "c"
+  @2     #0 "a"
+parents (1 of 2):
+  #4 "abca"  width 4  @1
+$ context-cli vertex demo '#3' --span 2..6 | head -1
+#3 chars 2..6 "cabc"  width 7
+$ context-cli vertex demo '#3' --span 0..9
+error: invalid input: span 0..9 is outside vertex #3 of width 7
+$ context-cli inputs demo --label-width full
+2 inputs
+  [0] <text>  7 chars → #3  2026-12-02T17:48:19.290Z
+      "abcabca"
+  [1] <text>  4 chars → #7  2026-12-02T17:48:19.290Z
+      "bcab"
+$ context-cli show demo --root '#3' --depth 1
+Grammar layout (aligned)
+Leaves (not expanded): abca, bcab
+
+(abcabca) -> [abca@0, bcab@1, abca@3]
 ```
+
+Read a long input back in full: `context-cli vertex notes '#36'
+--label-width full`.
 
 Small graphs: draw and export:
 
@@ -164,8 +217,8 @@ Pipelines and stdin:
 ```bash
 git log --format=%s | context-cli create commits --split lines
 journalctl -u myservice --since today -o cat | context-cli read logs --create --split lines
-context-cli search commits "fix(" --view occurrences --format json \
-  | jq -r '.ok.search.occurrences.items[].snippet.matched'
+context-cli search commits "fix(" --view parents --format json \
+  | jq -r '.ok.search.parents[].parent.label'
 ```
 
 ## Server and client mode
@@ -200,7 +253,7 @@ auto-discovered.
 ```bash
 # keep a large graph in memory
 context-cli serve wiki &                 # opens wiki at start, prints {"listening":"http://127.0.0.1:7878",...}
-context-cli search wiki "black hole" --view occurrences   # note: using server …
+context-cli search wiki "black hole" --view parents   # note: using server …
 context-cli read wiki -f new_article.txt          # no reload, no lock conflict
 
 # shared team index on a host
@@ -216,7 +269,8 @@ supported by the client.
 
 ```text
 $ context-cli shell corpus            # local, or remote when discovered / --server
-corpus> search "brown fox" --view occurrences
+corpus> search "brown fox" --view parents
+corpus> vertex #36 --label-width full
 corpus> read -f notes/today.md
 corpus> use other                     # switch the default graph
 other> show --root "abc" --format mermaid
@@ -226,9 +280,13 @@ other> :events on                     # print graph_changed / saved events of ot
 other> exit
 ```
 
+(The `# …` notes above explain the lines; they are not shell input.)
+
 - A line is a graph command without the program name, parsed by the same
-  clap definitions as the CLI (`help`, `help search`). Quoting follows the
-  shell (`shell-words`).
+  clap definitions as the CLI (`help`, `help search`). Quoting follows
+  POSIX (single and double quotes, backslash escapes), but `#` starts a
+  comment only at the start of a line: `vertex #36` works unquoted, and
+  `vertex #36 # note` passes `#` and `note` as arguments.
 - Default graph: `shell GRAPH` or `use GRAPH`. A command that misses a
   required argument is retried with the default graph inserted as its first
   argument: `search bca` = `search GRAPH bca`, `info` = `info GRAPH`. A
@@ -249,7 +307,7 @@ other> exit
   `--flags`, history in `$XDG_STATE_HOME/context-cli/history`
   (`~/.local/state/context-cli/history`).
 - When stdin is not a terminal, commands are read line by line without
-  prompt or history (`#` comments and empty lines are skipped); the exit code
+  prompt or history (empty lines and lines starting with `#` are skipped); the exit code
   is that of the last failed command (0 if all succeeded):
 
 ```bash
