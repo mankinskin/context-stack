@@ -30,9 +30,10 @@ use super::{
 };
 use crate::{
     ascii_graph::{
+        AsciiLeaves,
         AsciiOwnedRule,
         AsciiRenderMode,
-        render_layered_ascii_owned_with_mode,
+        render_layered_ascii_owned_with_leaves,
     },
     error::ApiError,
     types::{
@@ -359,10 +360,20 @@ fn ascii(
         .map(|(_, label)| label.as_str())
         .collect();
 
+    // A depth limit leaves composites without their rule.
+    let leaves = if connected
+        .iter()
+        .any(|&index| !by_parent.contains_key(&index) && !is_atom(graph, index))
+    {
+        AsciiLeaves::NotExpanded
+    } else {
+        AsciiLeaves::Atoms
+    };
+
     let mut out = if rules.is_empty() {
         String::new()
     } else {
-        render_layered_ascii_owned_with_mode(&rules, mode)
+        render_layered_ascii_owned_with_leaves(&rules, mode, leaves)
             .map_err(|e| ApiError::Internal(format!("ascii render: {e}")))?
     };
     if !isolated.is_empty() {
@@ -445,6 +456,28 @@ pub(crate) mod tests {
         assert_eq!(one.vertices.len(), direct.len() + 1);
         assert!(one.edges.iter().all(|e| one.vertices.contains(&e.child)));
         assert!(one.vertices.len() < all.vertices.len());
+    }
+
+    #[test]
+    fn ascii_names_leaves_cut_by_depth() {
+        let (graph, roots) = graph(&["abcd", "abcdx"]);
+        let meta = GraphMeta::new("g");
+        let view = View { name: "g", graph: &graph, meta: &meta };
+        let limits = Limits::default();
+        let root = VertexRef::Index(roots[1].0);
+        let run = |depth| {
+            render(&view, RenderFormat::Ascii, Some(&root), depth, &Gate::default(), &limits, None)
+                .unwrap()
+                .text
+                .unwrap()
+        };
+        assert_eq!(
+            run(Some(1)),
+            "Grammar layout (aligned)\nLeaves (not expanded): abcd, x\n\n(abcdx) -> [abcd, x]\n",
+        );
+        let full = run(None);
+        assert!(full.contains("Atoms: a, b, c, d, x\n"), "{full}");
+        assert!(!full.contains("Leaves (not expanded)"), "{full}");
     }
 
     #[test]

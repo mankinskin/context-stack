@@ -28,6 +28,14 @@ pub enum AsciiRenderMode {
     Dag,
 }
 
+/// What the vertices without a rule are: all atoms, or (some of them)
+/// composites where a depth limit stopped the expansion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AsciiLeaves {
+    Atoms,
+    NotExpanded,
+}
+
 /// The vertex a child label refers to: `ab@2` (a child annotated with its
 /// offset) is the vertex `ab`.
 fn vertex_label(label: &str) -> &str {
@@ -44,6 +52,7 @@ fn vertex_label(label: &str) -> &str {
 fn grammar_layout(
     rules: &[AsciiOwnedRule],
     id_by_label: &BTreeMap<String, usize>,
+    leaves: AsciiLeaves,
 ) -> String {
     let mut patterns_by_parent = BTreeMap::<String, Vec<Vec<String>>>::new();
     for rule in rules {
@@ -71,7 +80,11 @@ fn grammar_layout(
     let mut out = String::new();
     out.push_str("Grammar layout (aligned)\n");
     if !leaf_labels.is_empty() {
-        out.push_str(&format!("Atoms: {}\n", leaf_labels.join(", ")));
+        let heading = match leaves {
+            AsciiLeaves::Atoms => "Atoms",
+            AsciiLeaves::NotExpanded => "Leaves (not expanded)",
+        };
+        out.push_str(&format!("{heading}: {}\n", leaf_labels.join(", ")));
     }
     out.push('\n');
 
@@ -150,6 +163,14 @@ pub fn render_layered_ascii_owned_with_mode(
     rules: &[AsciiOwnedRule],
     mode: AsciiRenderMode,
 ) -> Result<String, AsciiRenderError> {
+    render_layered_ascii_owned_with_leaves(rules, mode, AsciiLeaves::Atoms)
+}
+
+pub fn render_layered_ascii_owned_with_leaves(
+    rules: &[AsciiOwnedRule],
+    mode: AsciiRenderMode,
+    leaves: AsciiLeaves,
+) -> Result<String, AsciiRenderError> {
     let mut all_labels = BTreeSet::<String>::new();
     let mut edges_by_label = BTreeSet::<(String, String)>::new();
 
@@ -189,7 +210,9 @@ pub fn render_layered_ascii_owned_with_mode(
     }
 
     match mode {
-        AsciiRenderMode::Grammar => Ok(grammar_layout(rules, &id_by_label)),
+        AsciiRenderMode::Grammar => {
+            Ok(grammar_layout(rules, &id_by_label, leaves))
+        },
         AsciiRenderMode::Dag => Ok(graph.render()),
     }
 }
@@ -288,6 +311,24 @@ mod tests {
         assert!(simple.contains("[a, b]"));
         assert!(simple.contains("(aba)"));
         assert!(simple.contains("[ab, a]"));
+    }
+
+    #[test]
+    fn names_unexpanded_leaves() {
+        let rules = [AsciiOwnedRule {
+            parent: "abcd".into(),
+            patterns: vec![vec!["ab".into(), "cd".into()]],
+        }];
+        let cut = render_layered_ascii_owned_with_leaves(
+            &rules,
+            AsciiRenderMode::Grammar,
+            AsciiLeaves::NotExpanded,
+        )
+        .unwrap();
+        assert!(cut.contains("Leaves (not expanded): ab, cd\n"), "{cut}");
+        assert!(!cut.contains("Atoms:"), "{cut}");
+        let full = render_layered_ascii_owned(&rules).unwrap();
+        assert!(full.contains("Atoms: ab, cd\n"), "{full}");
     }
 
     #[test]

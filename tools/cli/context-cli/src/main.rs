@@ -80,7 +80,9 @@ use crate::{
 const NATIVE_MAGIC: &[u8; 4] = b"CTXG";
 
 fn main() -> ExitCode {
-    let matches = Cli::command().get_matches();
+    let matches = Cli::command()
+        .try_get_matches()
+        .unwrap_or_else(|err| shell::exit_on_parse_error(err));
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     let sub = matches.subcommand().map(|(_, m)| m);
     let code = match &cli.command {

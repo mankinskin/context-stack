@@ -8,6 +8,10 @@
 //! `:`. On a terminal the shell uses rustyline (history, completion, events
 //! printed above the prompt); otherwise it reads commands line by line
 //! without prompt or history (scripts).
+//!
+//! Words are split with POSIX quoting and escapes ([`split`]), but `#`
+//! starts a comment only at the start of a line, so vertex references like
+//! `#36` need no quotes.
 
 use std::{
     collections::{
@@ -394,11 +398,8 @@ impl Shell {
         &mut self,
         line: &str,
     ) -> Flow {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            return Flow::Continue;
-        }
-        let words = match shell_words::split(line) {
+        let words = match line_words(line) {
+            Ok(words) if words.is_empty() => return Flow::Continue,
             Ok(words) => words,
             Err(err) => {
                 self.fail(CliError::usage(format!(
@@ -673,6 +674,115 @@ impl Shell {
     }
 }
 
+/// The words of a shell line; none for a blank line or a comment (`#` at
+/// the start of the line).
+fn line_words(line: &str) -> Result<Vec<String>, String> {
+    let line = line.trim();
+    if line.is_empty() || line.starts_with('#') {
+        return Ok(Vec::new());
+    }
+    split(line)
+}
+
+/// Split a line into words: POSIX single quotes, double quotes (in which
+/// `\` escapes `$`, `` ` ``, `"` and `\`) and backslash escapes outside
+/// quotes. Unlike a POSIX shell, `#` inside a line is an ordinary character.
+pub(crate) fn split(line: &str) -> Result<Vec<String>, String> {
+    enum State {
+        Between,
+        Word,
+        Single,
+        Double,
+    }
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut state = State::Between;
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        state = match state {
+            State::Between | State::Word => match c {
+                c if c.is_whitespace() => {
+                    if let State::Word = state {
+                        words.push(std::mem::take(&mut word));
+                    }
+                    State::Between
+                },
+                '\\' => {
+                    match chars.next() {
+                        Some('\n') => {},
+                        Some(escaped) => word.push(escaped),
+                        None => return Err("unfinished escape at the end".into()),
+                    }
+                    State::Word
+                },
+                '\'' => State::Single,
+                '"' => State::Double,
+                c => {
+                    word.push(c);
+                    State::Word
+                },
+            },
+            State::Single => match c {
+                '\'' => State::Word,
+                c => {
+                    word.push(c);
+                    State::Single
+                },
+            },
+            State::Double => match c {
+                '"' => State::Word,
+                '\\' => {
+                    match chars.next() {
+                        Some('\n') => {},
+                        Some(escaped @ ('$' | '`' | '"' | '\\')) =>
+                            word.push(escaped),
+                        Some(other) => {
+                            word.push('\\');
+                            word.push(other);
+                        },
+                        None => return Err("unclosed double quote".into()),
+                    }
+                    State::Double
+                },
+                c => {
+                    word.push(c);
+                    State::Double
+                },
+            },
+        };
+    }
+    match state {
+        State::Between => {},
+        State::Word => words.push(word),
+        State::Single => return Err("unclosed single quote".into()),
+        State::Double => return Err("unclosed double quote".into()),
+    }
+    Ok(words)
+}
+
+/// Exit on a command line parse error; a missing `<VERTEX>` hints that
+/// bash took an unquoted `#36` for a comment.
+pub(crate) fn exit_on_parse_error(err: clap::Error) -> ! {
+    use clap::error::{
+        ContextKind,
+        ContextValue,
+    };
+    let missing_vertex = err.kind() == ClapErrorKind::MissingRequiredArgument
+        && matches!(
+            err.get(ContextKind::InvalidArg),
+            Some(ContextValue::Strings(args))
+                if args.iter().any(|arg| arg == "<VERTEX>")
+        );
+    let _ = err.print();
+    if missing_vertex {
+        eprintln!("{VERTEX_HINT}");
+    }
+    std::process::exit(err.exit_code())
+}
+
+pub(crate) const VERTEX_HINT: &str =
+    "hint: in bash, quote vertex references: '#36'";
+
 /// Completion of command names, shell commands and `--flags`.
 struct ShellHelper {
     commands: Vec<String>,
@@ -744,3 +854,47 @@ impl Highlighter for ShellHelper {}
 impl Validator for ShellHelper {}
 
 impl rustyline::Helper for ShellHelper {}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        line_words,
+        split,
+    };
+
+    fn words(line: &str) -> Vec<String> {
+        split(line).unwrap()
+    }
+
+    #[test]
+    fn split_keeps_hash_inside_a_line() {
+        assert_eq!(words("vertex g #3"), ["vertex", "g", "#3"]);
+        assert_eq!(words("a#b #"), ["a#b", "#"]);
+    }
+
+    #[test]
+    fn split_posix_quotes_and_escapes() {
+        assert_eq!(words("vertex g '#3'"), ["vertex", "g", "#3"]);
+        assert_eq!(words("read g \"a b\""), ["read", "g", "a b"]);
+        assert_eq!(words("read g a\\ b"), ["read", "g", "a b"]);
+        assert_eq!(words("'it'\\''s'"), ["it's"]);
+        assert_eq!(words(r#""\"\\\$\n""#), [r#""\$\n"#]);
+        assert_eq!(words("'' x"), ["", "x"]);
+        assert_eq!(words("  a \t b  "), ["a", "b"]);
+    }
+
+    #[test]
+    fn comment_lines_have_no_words() {
+        assert!(line_words("# comment").unwrap().is_empty());
+        assert!(line_words("  # comment").unwrap().is_empty());
+        assert!(line_words("   ").unwrap().is_empty());
+        assert_eq!(line_words("  vertex g #3 ").unwrap(), ["vertex", "g", "#3"]);
+    }
+
+    #[test]
+    fn split_rejects_unclosed_quotes() {
+        assert!(split("read g 'abc").is_err());
+        assert!(split("read g \"abc").is_err());
+        assert!(split("read g abc\\").is_err());
+    }
+}
