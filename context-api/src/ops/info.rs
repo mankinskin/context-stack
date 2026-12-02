@@ -59,12 +59,15 @@ pub(crate) fn inputs(
     }
 }
 
-/// Parents of a vertex with all offsets, ordered by parent width, index.
+/// The first `limit` parents of a vertex with all offsets, ordered by
+/// parent width, index, and the number of distinct parents. Only the kept
+/// parents are labelled.
 pub(crate) fn parents(
     view: &View<'_>,
     index: VertexIndex,
     label_width: usize,
-) -> Vec<ParentInfo> {
+    limit: usize,
+) -> (Vec<ParentInfo>, usize) {
     let vertex = view.graph.vertex(index).expect("vertex of this graph");
     let mut by_parent: BTreeMap<(usize, usize), BTreeSet<usize>> = BTreeMap::new();
     for (parent, offset) in vertex.parents() {
@@ -73,13 +76,16 @@ pub(crate) fn parents(
             .or_default()
             .insert(offset.into());
     }
-    by_parent
+    let total = by_parent.len();
+    let kept = by_parent
         .into_iter()
+        .take(limit)
         .map(|((_, parent), offsets)| ParentInfo {
             parent: text::token_info(view.graph, VertexIndex(parent), label_width),
             offsets: offsets.into_iter().collect(),
         })
-        .collect()
+        .collect();
+    (kept, total)
 }
 
 pub(crate) fn vertex(
@@ -92,6 +98,7 @@ pub(crate) fn vertex(
     let data = view.graph.vertex(index).expect("resolved vertex");
     let composition = match data.node() {
         NodeRef::Atom(_) => Vec::new(),
+        // Bounded by the vertex itself: no limit.
         NodeRef::Composite(composition) => (0..composition.len())
             .filter_map(|k| composition.get(k))
             .map(|occurrence| OccurrenceInfo {
@@ -100,6 +107,8 @@ pub(crate) fn vertex(
             })
             .collect(),
     };
+    let (parents, parents_total) =
+        parents(view, index, label_width, limits.limit.unwrap_or(usize::MAX));
     Ok(VertexInfo {
         token: match limits.span {
             Some(span) => text::span_info(view.graph, index, span)?,
@@ -108,7 +117,8 @@ pub(crate) fn vertex(
         span: limits.span,
         is_atom: composition.is_empty(),
         composition,
-        parents: parents(view, index, label_width),
+        parents,
+        parents_total,
         inputs: view
             .meta
             .inputs
@@ -238,6 +248,30 @@ mod tests {
         };
         let vertex = inputs(&view, &short).items[0].vertex.clone().unwrap();
         assert_eq!((vertex.label.as_str(), vertex.label_truncated), ("hel", true));
+    }
+
+    #[test]
+    fn parent_limits_keep_the_total() {
+        let (graph, roots) = graph(&["xab", "yab", "zab", "abw", "abv"]);
+        let meta = meta(&graph, &roots);
+        let view = View {
+            name: "g",
+            graph: &graph,
+            meta: &meta,
+        };
+        let ab = VertexRef::Text("ab".into());
+        let all = vertex(&view, &ab, &Limits::default()).unwrap();
+        assert_eq!((all.parents.len(), all.parents_total), (5, 5));
+        let limits = Limits {
+            limit: Some(1),
+            ..Limits::default()
+        };
+        let one = vertex(&view, &ab, &limits).unwrap();
+        assert_eq!((one.parents.len(), one.parents_total), (1, 5));
+        assert_eq!(one.parents[0], all.parents[0]);
+        let index = text::resolve_vertex(&graph, &ab).unwrap();
+        let (kept, total) = parents(&view, index, 80, 0);
+        assert_eq!((kept.len(), total), (0, 5));
     }
 
     #[test]

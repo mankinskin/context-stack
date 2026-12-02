@@ -630,6 +630,19 @@ async fn full_labels_within_the_output_budget() {
         value["truncated_items"]["/ok/vertex/token/label"]["total_bytes"],
         long.len()
     );
+    // Every label of the search path is shortened as needed.
+    let (text, err) = call_text(
+        &client,
+        "context_search",
+        json!({"graph": "long", "query": "w120 w121 w122", "view": "path", "label_width": "full"}),
+    )
+    .await;
+    assert!(!err, "{text}");
+    assert!(text.len() <= 2048, "{} bytes", text.len());
+    let value: Value = serde_json::from_str(&text).expect("valid JSON");
+    assert!(value["ok"]["search"]["path"].is_object(), "{text}");
+    assert_eq!(value["truncated_output"], true);
+    assert_eq!(value["ok"]["search"]["path"]["root"]["label_truncated"], true);
     client.cancel().await.unwrap();
 }
 

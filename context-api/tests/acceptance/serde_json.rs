@@ -164,6 +164,7 @@ fn ok_response_shape() {
             outcome: SearchOutcome::Vertex { token },
             path: None,
             parents: None,
+            parents_total: None,
         })),
     };
     let value = ::serde_json::to_value(&response).unwrap();

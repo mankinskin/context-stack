@@ -28,8 +28,8 @@ const LISTS: &[&str] = &[
 /// JSON pointers of strings that may be shortened at line boundaries.
 const TEXTS: &[&str] = &["/ok/render/text"];
 
-/// JSON pointers of vertex labels (`label_width: "full"` can make them
-/// large); `*` matches every list index. A shortened label gets
+/// JSON pointers of every vertex label a request's `label_width` applies
+/// to (`"full"` can make them large); `*` matches every list index. A shortened label gets
 /// `label_truncated: true`.
 const LABELS: &[&str] = &[
     "/ok/vertex/token/label",
@@ -39,6 +39,11 @@ const LABELS: &[&str] = &[
     "/ok/search/outcome/token/label",
     "/ok/search/outcome/host/label",
     "/ok/search/parents/*/parent/label",
+    "/ok/search/path/root/label",
+    "/ok/search/path/start_path/*/parent/label",
+    "/ok/search/path/start_path/*/child/label",
+    "/ok/search/path/end_path/*/parent/label",
+    "/ok/search/path/end_path/*/child/label",
     "/ok/render/graph/vertices/*/label",
 ];
 

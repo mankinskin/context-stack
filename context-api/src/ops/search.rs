@@ -57,6 +57,7 @@ pub(crate) fn search(
         outcome,
         path: None,
         parents: None,
+        parents_total: None,
     };
     let limit = limits.limit.unwrap_or(DEFAULT_LIMIT);
     match search_view {
@@ -67,18 +68,21 @@ pub(crate) fn search(
                 .map(|response| path_info(graph, response, label_width));
         },
         SearchView::Parents => {
-            result.parents = Some(match &found {
-                Found::Vertex { token, .. } =>
-                    info::parents(view, *token, label_width).into_iter().take(limit).collect(),
+            let (parents, total) = match &found {
+                Found::Vertex { token, .. } => info::parents(view, *token, label_width, limit),
                 Found::InHost { response } if limit > 0 => {
                     let span = response.span();
-                    vec![ParentInfo {
+                    let parent = ParentInfo {
                         parent: text::token_info(graph, response.root_token().index, label_width),
                         offsets: vec![span.start.into()],
-                    }]
+                    };
+                    (vec![parent], 1)
                 },
-                _ => Vec::new(),
-            });
+                Found::InHost { .. } => (Vec::new(), 1),
+                _ => (Vec::new(), 0),
+            };
+            result.parents = Some(parents);
+            result.parents_total = Some(total);
         },
     }
     Ok(result)

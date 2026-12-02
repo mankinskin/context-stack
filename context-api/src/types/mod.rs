@@ -188,6 +188,9 @@ ts_export! {
         pub path: Option<PathInfo>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub parents: Option<Vec<ParentInfo>>,
+        /// Number of distinct parents (`parents` keeps the first `limit`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub parents_total: Option<usize>,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -274,7 +277,10 @@ ts_export! {
         pub is_atom: bool,
         /// Maximal child occurrences by offset (empty for atoms).
         pub composition: Vec<OccurrenceInfo>,
+        /// The first `limit` parents by width, index.
         pub parents: Vec<ParentInfo>,
+        /// Number of distinct parents.
+        pub parents_total: usize,
         /// Ids of the inputs this vertex is the whole of.
         pub inputs: Vec<u32>,
     }

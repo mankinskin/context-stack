@@ -3,4 +3,8 @@ import type { ParentInfo } from "./ParentInfo";
 import type { PathInfo } from "./PathInfo";
 import type { SearchOutcome } from "./SearchOutcome";
 
-export type SearchResult = { graph: string, query: string, outcome: SearchOutcome, path: PathInfo | null, parents: Array<ParentInfo> | null, };
+export type SearchResult = { graph: string, query: string, outcome: SearchOutcome, path: PathInfo | null, parents: Array<ParentInfo> | null, 
+/**
+ * Number of distinct parents (`parents` keeps the first `limit`).
+ */
+parents_total: number | null, };

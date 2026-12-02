@@ -16,7 +16,15 @@ span: Span | null, is_atom: boolean,
 /**
  * Maximal child occurrences by offset (empty for atoms).
  */
-composition: Array<OccurrenceInfo>, parents: Array<ParentInfo>, 
+composition: Array<OccurrenceInfo>, 
+/**
+ * The first `limit` parents by width, index.
+ */
+parents: Array<ParentInfo>, 
+/**
+ * Number of distinct parents.
+ */
+parents_total: number, 
 /**
  * Ids of the inputs this vertex is the whole of.
  */

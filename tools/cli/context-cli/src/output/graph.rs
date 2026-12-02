@@ -162,10 +162,19 @@ pub(super) fn vertex(info: &VertexInfo) -> String {
             let _ = write!(out, "\n  @{:<5} {}", occ.offset, token(&occ.child));
         }
     }
-    if info.parents.is_empty() {
+    if info.parents_total == 0 {
         out.push_str("\nparents: none");
     } else {
-        let _ = write!(out, "\nparents ({}):", info.parents.len());
+        if info.parents.len() < info.parents_total {
+            let _ = write!(
+                out,
+                "\nparents ({} of {}):",
+                info.parents.len(),
+                info.parents_total
+            );
+        } else {
+            let _ = write!(out, "\nparents ({}):", info.parents.len());
+        }
         for parent in &info.parents {
             let _ = write!(
                 out,

@@ -37,6 +37,9 @@ pub(super) fn search(result: &SearchResult) -> String {
             parents.len(),
             if parents.len() == 1 { "" } else { "s" }
         );
+        if let Some(total) = result.parents_total.filter(|&t| t > parents.len()) {
+            let _ = write!(out, " (of {total})");
+        }
         for parent in parents {
             let _ = write!(
                 out,
