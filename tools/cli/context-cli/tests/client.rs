@@ -74,10 +74,7 @@ fn scenario(
     let lines = [
         format!("create {graph} abcabca bcab -f {file}"),
         format!("read {graph} -t xyzxyz -t the_brown_fox"),
-        format!("read {graph} --dry-run -t qqq"),
         format!("search {graph} bca"),
-        format!("search {graph} bca --view occurrences --width 3"),
-        format!("search {graph} bca --view contexts"),
         format!("search {graph} bca --view parents"),
         format!("search {graph} bca --view path"),
         format!("search {graph} zzz --fail-if-missing"),
@@ -86,7 +83,6 @@ fn scenario(
         format!("vertex {graph} cabc"),
         format!("inputs {graph}"),
         format!("info {graph}"),
-        format!("stats {graph}"),
         format!("validate {graph}"),
         format!("show {graph} --root abcabca --format mermaid"),
         format!("show {graph} --root bcab --format json"),
@@ -166,10 +162,10 @@ fn auto_discovery() {
     );
     store
         .cmd()
-        .args(["search", "g", "bca", "--view", "occurrences"])
+        .args(["search", "g", "bca", "--view", "parents"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("3 occurrences"))
+        .stdout(predicate::str::contains("parent"))
         .stderr(predicate::str::contains(note.clone()));
     // A mutation goes to the server too (no `Locked`); -q hides the note.
     store
@@ -235,7 +231,6 @@ fn client_files_are_local() {
         create: true,
         save: SavePolicy::Auto,
         steps: false,
-        dry_run: false,
     }));
     match response.outcome {
         Outcome::Error(error) => assert_eq!(error.kind, ErrorKind::Forbidden),
@@ -266,7 +261,7 @@ const SCRIPT: &str = "\
 
 create s abcabca bcab
 use s
-search bca --view occurrences
+search bca --view parents
 read -t xyzxyz
 :format json
 info
@@ -296,7 +291,7 @@ fn shell_script() {
     assert_eq!(local_run.code, 2, "{local_run:?}");
     let stdout = &local_run.stdout;
     assert!(stdout.starts_with("created s from 2 inputs"), "{stdout}");
-    assert!(stdout.contains("3 occurrences in 2 inputs"), "{stdout}");
+    assert!(stdout.contains("2 parents"), "{stdout}");
     assert!(stdout.contains("read 1 input into s"), "{stdout}");
     assert!(stdout.contains(r#"{"ok":{"graph":{"name":"s""#), "{stdout}");
     assert!(stdout.contains("[2] <text>"), "{stdout}");

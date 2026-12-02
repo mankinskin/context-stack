@@ -1,4 +1,4 @@
-//! `search` views, `--fail-if-missing` and occurrence completeness.
+//! `search` views, `--fail-if-missing` and outcome completeness.
 
 mod common;
 
@@ -45,7 +45,7 @@ fn search(
 #[test]
 fn search_views() {
     let store = corpus_store();
-    for view in ["summary", "path", "contexts", "occurrences", "parents"] {
+    for view in ["summary", "path", "parents"] {
         store
             .cmd()
             .args(["search", "corpus", "brown fox", "--view", view])
@@ -57,31 +57,10 @@ fn search_views() {
         assert!(!matches!(result.outcome, SearchOutcome::NotFound { .. }));
         match view {
             "path" => assert!(result.path.is_some()),
-            "contexts" => assert!(result.contexts.is_some()),
-            "occurrences" =>
-                assert_eq!(result.occurrences.unwrap().total, Some(3)),
             "parents" => assert!(result.parents.is_some()),
             _ => {},
         }
     }
-    store
-        .cmd()
-        .args([
-            "search",
-            "corpus",
-            "brown fox",
-            "--view",
-            "occurrences",
-            "--width",
-            "5",
-        ])
-        .assert()
-        .success()
-        .stdout(
-            predicate::str::contains("3 occurrences in 3 inputs")
-                .and(predicate::str::contains("[brown fox]")),
-        );
-
     // Missing and partial queries: exit 0 by default, 1 with --fail-if-missing.
     for query in ["xyz", "fox jumps over the lazy cat"] {
         store
@@ -110,6 +89,26 @@ fn search_views() {
         .args(["search", "corpus", "xyz"])
         .assert()
         .stdout(predicate::str::starts_with("partial"));
+}
+
+/// The removed views and options are usage errors.
+#[test]
+fn removed_views_and_options_are_rejected() {
+    let store = corpus_store();
+    for args in [
+        &["--view", "occurrences"][..],
+        &["--view", "contexts"],
+        &["--width", "5"],
+        &["--max-depth", "1"],
+    ] {
+        store
+            .cmd()
+            .args(["search", "corpus", "fox"])
+            .args(args)
+            .assert()
+            .code(2)
+            .stderr(predicate::str::contains(args[0]));
+    }
 }
 
 /// Overlapping occurrences of `query` in `text`.
@@ -151,12 +150,7 @@ fn search_matches_grep() {
     for query in queries {
         let expected: usize =
             CORPUS.iter().map(|text| brute_force(text, &query)).sum();
-        let result = search(
-            &store,
-            &[&query, "--view", "occurrences", "--limit", "100000"],
-        );
-        let found = result.occurrences.map(|o| o.total).unwrap_or(Some(0));
-        assert_eq!(found, Some(expected), "query {query:?}");
+        let result = search(&store, &[&query]);
         assert_eq!(
             matches!(
                 result.outcome,

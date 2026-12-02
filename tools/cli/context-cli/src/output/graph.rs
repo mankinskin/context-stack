@@ -3,7 +3,6 @@
 use std::fmt::Write;
 
 use context_api::types::{
-    GraphStats,
     GraphSummary,
     InputList,
     ReadReport,
@@ -86,12 +85,7 @@ pub(super) fn read(
         "{} → {} vertices",
         report.vertex_count_before, report.vertex_count_after
     );
-    let mut out = if report.dry_run {
-        format!(
-            "dry run: reading {n} {inputs} into {} would change {delta}; not saved",
-            report.graph
-        )
-    } else if command == "create" {
+    let mut out = if command == "create" {
         format!("created {} from {n} {inputs}: {delta}", report.graph)
     } else {
         format!("read {n} {inputs} into {}: {delta}", report.graph)
@@ -104,8 +98,7 @@ pub(super) fn read(
                 saved.path, saved.bytes, saved.generation
             );
         },
-        None if !report.dry_run => out.push_str("; not saved yet"),
-        None => {},
+        None => out.push_str("; not saved yet"),
     }
     for input in &report.inputs {
         let _ = write!(
@@ -200,27 +193,6 @@ pub(super) fn inputs(list: &InputList) -> String {
             item.token,
             item.read_at
         );
-    }
-    out
-}
-
-pub(super) fn stats(stats: &GraphStats) -> String {
-    let mut out = headline(&stats.summary);
-    let _ = write!(
-        out,
-        "\n  atoms {}, composites {}, max width {}, avg composition size {:.2}",
-        stats.summary.atom_count,
-        stats.summary.composite_count,
-        stats.max_width,
-        stats.avg_composition_size
-    );
-    out.push_str("\nwidth histogram (width: vertices):");
-    for (width, count) in &stats.width_histogram {
-        let _ = write!(out, "\n  {width:>6}: {count}");
-    }
-    out.push_str("\nparent histogram (parent occurrences: vertices):");
-    for (parents, count) in &stats.parent_count_histogram {
-        let _ = write!(out, "\n  {parents:>6}: {count}");
     }
     out
 }

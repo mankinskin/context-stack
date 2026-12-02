@@ -97,14 +97,14 @@ async fn mcp_proxy() {
 
     let create =
         json!({"graph": "g", "texts": ["the brown fox", "the brown dog"]});
-    let search = json!({"graph": "g", "query": "brown", "view": "occurrences"});
+    let search = json!({"graph": "g", "query": "brown", "view": "parents"});
     for client in [&local, &proxy] {
         call(client, "context_create_graph", create.clone()).await;
     }
     let local_search = call(&local, "context_search", search.clone()).await;
     let proxy_search = call(&proxy, "context_search", search.clone()).await;
     assert_eq!(local_search, proxy_search);
-    assert!(local_search.contains(r#""occurrences""#), "{local_search}");
+    assert!(local_search.contains(r#""parents""#), "{local_search}");
 
     // A read through the proxy is a graph change for other clients.
     let mut events = tokio::task::spawn_blocking(move || {

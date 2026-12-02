@@ -38,7 +38,6 @@ fn read_command(
         create: false,
         save: SavePolicy::Auto,
         steps: false,
-        dry_run: false,
     }
 }
 
@@ -169,46 +168,6 @@ fn empty_inputs_are_skipped() {
 }
 
 #[test]
-fn dry_run_leaves_the_graph_unchanged() {
-    let env = Env::new();
-    let s = &env.session;
-    read(s, "g", vec![labeled("abab", "one")], true);
-    let before = info(s, "g");
-    let log = inputs(s, "g");
-    let exported = export(s, "g");
-
-    let report = match exec(
-        s,
-        Command::Read {
-            graph: "g".into(),
-            inputs: vec![labeled("abcabc", "two")],
-            split: Split::None,
-            create: false,
-            save: SavePolicy::Auto,
-            steps: false,
-            dry_run: true,
-        },
-    ) {
-        CommandResult::Read(report) => report,
-        other => panic!("read: {other:?}"),
-    };
-    assert!(report.dry_run);
-    assert_eq!(report.saved, None);
-    assert_eq!(report.inputs.len(), 1);
-    assert!(report.vertex_count_after > report.vertex_count_before);
-
-    let after = info(s, "g");
-    assert_eq!(
-        (after.vertex_count, after.input_count, after.total_input_chars, after.generation),
-        (before.vertex_count, before.input_count, before.total_input_chars, before.generation)
-    );
-    assert_eq!(inputs(s, "g"), log);
-    assert_eq!(export(s, "g"), exported);
-    let reopened = env.session(|_| {});
-    assert_eq!(export(&reopened, "g"), exported, "nothing was saved");
-}
-
-#[test]
 fn file_inputs_need_allow_fs() {
     let env = Env::new();
     let file = env.dir.path().join("in.txt");
@@ -268,7 +227,6 @@ fn split_texts(
             create: true,
             save: SavePolicy::Auto,
             steps: false,
-            dry_run: false,
         },
     );
     inputs(s, "g").into_iter().map(|r| label(s, "g", r.token)).collect()

@@ -44,7 +44,6 @@ fn request_with_id_round_trips() {
             create: true,
             save: SavePolicy::Defer,
             steps: true,
-            dry_run: false,
         },
     );
     let text = ::serde_json::to_string(&request).unwrap();
@@ -76,15 +75,46 @@ fn minimal_search_request_takes_defaults() {
         )
     );
     let request: Request = ::serde_json::from_str(
-        r#"{"command":"search","graph":"g","query":"ab","view":"occurrences","limits":{"limit":3}}"#,
+        r#"{"command":"search","graph":"g","query":"ab","view":"parents","limits":{"limit":3}}"#,
     )
     .unwrap();
     let Command::Search { view, limits, .. } = request.command else {
         panic!("{request:?}");
     };
-    assert_eq!(view, SearchView::Occurrences);
+    assert_eq!(view, SearchView::Parents);
     assert_eq!(limits.limit, Some(3));
-    assert_eq!(limits.max_visited, None);
+}
+
+/// Old clients may still send the removed limits; they are ignored.
+#[test]
+fn removed_limits_are_ignored() {
+    let request: Request = ::serde_json::from_str(
+        r#"{"command":"search","graph":"g","query":"ab","limits":{"limit":3,"max_visited":10,"context_width":2,"max_depth":1}}"#,
+    )
+    .unwrap();
+    let Command::Search { limits, .. } = request.command else {
+        panic!("{request:?}");
+    };
+    assert_eq!(
+        limits,
+        Limits {
+            limit: Some(3),
+            ..Limits::default()
+        }
+    );
+}
+
+/// The removed views and commands are unknown variants.
+#[test]
+fn removed_views_and_commands_are_rejected() {
+    for request in [
+        r#"{"command":"search","graph":"g","query":"ab","view":"occurrences"}"#,
+        r#"{"command":"search","graph":"g","query":"ab","view":"contexts"}"#,
+        r#"{"command":"stats","graph":"g"}"#,
+    ] {
+        let error = ::serde_json::from_str::<Request>(request).unwrap_err();
+        assert!(error.to_string().contains("unknown variant"), "{request}: {error}");
+    }
 }
 
 #[test]
@@ -102,8 +132,6 @@ fn ok_response_shape() {
             query: "ab".into(),
             outcome: SearchOutcome::Vertex { token },
             path: None,
-            contexts: None,
-            occurrences: None,
             parents: None,
         })),
     };

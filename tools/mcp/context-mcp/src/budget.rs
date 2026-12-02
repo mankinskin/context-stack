@@ -10,8 +10,6 @@ use serde_json::{
 /// JSON pointers of the lists that may be shortened.
 const LISTS: &[&str] = &[
     "/ok/graphs/graphs",
-    "/ok/search/contexts/items",
-    "/ok/search/occurrences/items",
     "/ok/search/parents",
     "/ok/inputs/items",
     "/ok/vertex/parents",
@@ -30,7 +28,7 @@ const LISTS: &[&str] = &[
 const TEXTS: &[&str] = &["/ok/render/text"];
 
 const HINT: &str = "output exceeded the MCP output budget and lists were shortened; \
-                    ask for fewer items (limit), a smaller width/label_width, or render a \
+                    ask for fewer items (limit), a smaller label_width, or render a \
                     subgraph with root and depth";
 
 /// The serialized result and whether it had to be replaced by an error.
@@ -111,13 +109,6 @@ fn shrink(
                 pointer.into(),
                 json!({ "kept": items.len(), "total": total }),
             );
-            // Lists with a `truncated` flag next to `items` report it too.
-            if let Some(parent) = pointer.strip_suffix("/items")
-                && let Some(Value::Object(list)) = value.pointer_mut(parent)
-                && list.contains_key("truncated")
-            {
-                list.insert("truncated".into(), Value::Bool(true));
-            }
         },
         Some(Value::String(text)) => {
             let total = entry
@@ -181,20 +172,19 @@ mod tests {
     #[test]
     fn shortens_lists_and_keeps_valid_json() {
         let items: Vec<_> = (0..100)
-            .map(|i| json!({ "offset": i, "snippet": "x".repeat(50) }))
+            .map(|i| json!({ "id": i, "label": "x".repeat(50) }))
             .collect();
-        let value = json!({ "ok": { "search": { "occurrences": { "total": 100, "truncated": false, "items": items } } } });
+        let value = json!({ "ok": { "inputs": { "total": 100, "items": items } } });
         let fitted = fit(value, 1500);
         assert!(!fitted.overflow);
         assert!(fitted.text.len() <= 1500);
         let parsed: Value = serde_json::from_str(&fitted.text).unwrap();
         assert_eq!(parsed["truncated_output"], true);
-        assert_eq!(parsed["ok"]["search"]["occurrences"]["truncated"], true);
-        let entry = &parsed["truncated_items"]["/ok/search/occurrences/items"];
+        let entry = &parsed["truncated_items"]["/ok/inputs/items"];
         assert_eq!(entry["total"], 100);
         assert_eq!(
             entry["kept"].as_u64().unwrap() as usize,
-            parsed["ok"]["search"]["occurrences"]["items"]
+            parsed["ok"]["inputs"]["items"]
                 .as_array()
                 .unwrap()
                 .len()

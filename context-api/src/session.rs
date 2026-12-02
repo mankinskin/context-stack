@@ -95,8 +95,6 @@ pub struct SessionConfig {
     pub allow_fs: Option<PathBuf>,
     /// Hard vertex cap of render/export that `Gate::force` cannot lift.
     pub render_cap: Option<usize>,
-    /// Upper bound for `Limits::max_visited`.
-    pub max_visited_cap: Option<usize>,
     /// Accept graph references that are paths (`*.ctx`) anywhere. When false,
     /// paths are accepted only below `allow_fs`; names always work.
     pub allow_graph_paths: bool,
@@ -111,7 +109,6 @@ impl SessionConfig {
             lease: false,
             allow_fs: None,
             render_cap: None,
-            max_visited_cap: None,
             allow_graph_paths: false,
         }
     }
@@ -710,11 +707,10 @@ impl Session {
                 create,
                 save,
                 steps,
-                dry_run,
             } => {
                 let items =
                     ops::read::resolve_inputs(inputs, split, self.config.allow_fs.as_deref())?;
-                self.read(id, &graph, items, create, save, steps, dry_run, observed)
+                self.read(id, &graph, items, create, save, steps, observed)
                     .map(CommandResult::Read)
             },
             Command::Create {
@@ -736,7 +732,6 @@ impl Session {
                     false,
                     SavePolicy::Now,
                     false,
-                    false,
                     observed,
                 )
                     .map(CommandResult::Read)
@@ -747,7 +742,7 @@ impl Session {
                 view: search_view,
                 limits,
             } => self.with_view(&graph, |view, _| {
-                ops::search::search(view, &query, search_view, &limits, self.config.max_visited_cap)
+                ops::search::search(view, &query, search_view, &limits)
                     .map(CommandResult::Search)
             }),
             Command::Vertex {
@@ -759,10 +754,6 @@ impl Session {
             }),
             Command::Inputs { graph, limits } => self.with_view(&graph, |view, _| {
                 Ok(CommandResult::Inputs(ops::info::inputs(view, &limits)))
-            }),
-            Command::Stats { graph } => self.with_view(&graph, |view, slot| {
-                let summary = Self::live_summary(view, slot);
-                Ok(CommandResult::Stats(ops::info::stats(view, summary)))
             }),
             Command::Validate { graph } => self.with_view(&graph, |view, _| {
                 Ok(CommandResult::Validation(ops::info::validate(view)))
@@ -825,10 +816,9 @@ impl Session {
         create: bool,
         save: SavePolicy,
         steps: bool,
-        dry_run: bool,
         observed: Option<&EventSink>,
     ) -> Result<ReadReport, ApiError> {
-        self.read_into(id, graph, None, items, create, save, steps, dry_run, observed)
+        self.read_into(id, graph, None, items, create, save, steps, observed)
     }
 
     /// [`Self::read`] into `slot` if given (a slot this command created),
@@ -844,7 +834,6 @@ impl Session {
         create: bool,
         save: SavePolicy,
         steps: bool,
-        dry_run: bool,
         observed: Option<&EventSink>,
     ) -> Result<ReadReport, ApiError> {
         let progress = |event: Event| {
@@ -855,52 +844,15 @@ impl Session {
         };
         let emit: Option<&dyn Fn(Event)> = (self.events.is_some() || observed.is_some())
             .then_some(&progress as &dyn Fn(Event));
-        let mode = if dry_run {
-            OpenMode::Shared
-        } else {
-            OpenMode::Exclusive
-        };
         let found = match slot {
             Some(slot) => Ok(slot),
-            None => self.slot(graph, mode),
+            None => self.slot(graph, OpenMode::Exclusive),
         };
         let slot = match found {
-            Err(ApiError::GraphNotFound { .. }) if create && !dry_run =>
-                self.create_slot(graph, false)?,
-            Err(ApiError::GraphNotFound { graph: name }) if create => {
-                // Dry run on a missing graph: read into an empty graph.
-                let mut meta = GraphMeta::new(&name);
-                let graph = PositionedGraphRef::default();
-                let outcome = ops::read::read_items(&graph, &mut meta, items, steps, &name, id, emit);
-                return Ok(ReadReport {
-                    graph: name,
-                    inputs: outcome.inputs,
-                    skipped: outcome.skipped,
-                    vertex_count_before: 0,
-                    vertex_count_after: graph.read().vertex_count(),
-                    saved: None,
-                    dry_run: true,
-                });
-            },
+            Err(ApiError::GraphNotFound { .. }) if create => self.create_slot(graph, false)?,
             result => result?,
         };
         let name = slot.location.name.clone();
-
-        if dry_run {
-            let graph = ops::read::copy(&slot.graph);
-            let mut meta = GraphMeta::clone(&slot.meta());
-            let before = graph.read().vertex_count();
-            let outcome = ops::read::read_items(&graph, &mut meta, items, steps, &name, id, emit);
-            return Ok(ReadReport {
-                graph: name,
-                inputs: outcome.inputs,
-                skipped: outcome.skipped,
-                vertex_count_before: before,
-                vertex_count_after: graph.read().vertex_count(),
-                saved: None,
-                dry_run: true,
-            });
-        }
 
         let mut open = self.writer(&slot)?;
         let before = slot.graph.read().vertex_count();
@@ -943,7 +895,6 @@ impl Session {
             vertex_count_before: before,
             vertex_count_after: after,
             saved,
-            dry_run: false,
         })
     }
 
@@ -1108,7 +1059,6 @@ mod tests {
             create: false,
             save: SavePolicy::Auto,
             steps: false,
-            dry_run: false,
         }
     }
 
@@ -1140,13 +1090,12 @@ mod tests {
         assert!(!summary.open);
     }
 
-    /// Responses decode from their JSON (clients of a server), including
-    /// the integer-keyed histograms of `stats`.
+    /// Responses decode from their JSON (clients of a server).
     #[test]
     fn responses_round_trip_through_json() {
         let (_dir, session) = session(false);
         run(&session, Command::Create { graph: "g".into(), inputs: vec![text("abcabca")], split: Split::None, overwrite: false }).unwrap();
-        let response = session.execute(Request::new(Command::Stats { graph: "g".into() }));
+        let response = session.execute(Request::new(Command::Info { graph: "g".into() }));
         assert!(response.is_ok());
         let json = serde_json::to_string(&response).unwrap();
         assert_eq!(serde_json::from_str::<Response>(&json).unwrap(), response);
@@ -1165,26 +1114,6 @@ mod tests {
         assert_eq!(err.kind, ErrorKind::AlreadyExists);
         let err = run(&session, read("missing", vec![Input::File { path: "/etc/hostname".into() }])).unwrap_err();
         assert_eq!(err.kind, ErrorKind::Forbidden);
-    }
-
-    #[test]
-    fn dry_run_changes_nothing() {
-        let (_dir, session) = session(false);
-        run(&session, Command::Create { graph: "g".into(), inputs: vec![text("abab")], split: Split::None, overwrite: false }).unwrap();
-        let before = info(&session, "g");
-        let mut dry = read("g", vec![text("abcabc")]);
-        if let Command::Read { dry_run, .. } = &mut dry {
-            *dry_run = true;
-        }
-        match run(&session, dry).unwrap() {
-            CommandResult::Read(report) => {
-                assert!(report.dry_run && report.saved.is_none());
-                assert!(report.vertex_count_after > report.vertex_count_before);
-            },
-            other => panic!("{other:?}"),
-        }
-        let after = info(&session, "g");
-        assert_eq!((before.vertex_count, before.input_count), (after.vertex_count, after.input_count));
     }
 
     #[test]
@@ -1302,30 +1231,6 @@ mod tests {
         let global = global.lock().unwrap();
         assert!(global.iter().any(|e| matches!(e, Event::ReadProgress { request: Some(2), .. })));
         assert!(observed.iter().all(|e| global.contains(e)));
-    }
-
-    #[test]
-    fn dry_runs_report_progress() {
-        let (_dir, session) = session(false);
-        run(&session, Command::Create { graph: "g".into(), inputs: vec![text("abab")], split: Split::None, overwrite: false }).unwrap();
-        for (graph, create) in [("g", false), ("missing", true)] {
-            let (events, sink) = recorder();
-            let command = Command::Read {
-                graph: graph.into(),
-                inputs: vec![text("abcabc")],
-                split: Split::None,
-                create,
-                save: SavePolicy::Auto,
-                steps: false,
-                dry_run: true,
-            };
-            session.execute_observed(Request::new(command), sink).into_result().unwrap();
-            let events = events.lock().unwrap();
-            assert!(events.iter().any(|e| matches!(e, Event::ReadProgress { chars: 0, total: 6, .. })), "{graph}: {events:?}");
-            assert!(events.iter().any(|e| matches!(e, Event::ReadProgress { chars: 6, total: 6, request_chars: Some(6), .. })), "{graph}: {events:?}");
-            assert!(!events.iter().any(is_saving), "{graph}: {events:?}");
-        }
-        assert!(run(&session, Command::Info { graph: "missing".into() }).is_err());
     }
 
     #[test]

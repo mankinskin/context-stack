@@ -10,10 +10,7 @@ use context_api::{
     CommandResult,
     ErrorResponse,
     Response,
-    types::{
-        Snippet,
-        TokenInfo,
-    },
+    types::TokenInfo,
 };
 
 /// Print the response JSON on stdout (pretty on a terminal).
@@ -47,7 +44,6 @@ pub fn text(
         CommandResult::Search(result) => search::search(result),
         CommandResult::Vertex(info) => graph::vertex(info),
         CommandResult::Inputs(list) => graph::inputs(list),
-        CommandResult::Stats(stats) => graph::stats(stats),
         CommandResult::Validation(report) => graph::validation(report),
         CommandResult::Render(render) => match (&render.text, &render.graph) {
             (Some(text), _) => text.trim_end().to_string(),
@@ -75,18 +71,6 @@ pub(crate) fn label(token: &TokenInfo) -> String {
     )
 }
 
-/// `…left [match] right…` on one line.
-pub(crate) fn snippet(snippet: &Snippet) -> String {
-    format!(
-        "{}{}[{}]{}{}",
-        if snippet.left_truncated { "…" } else { "" },
-        one_line(&snippet.left),
-        one_line(&snippet.matched),
-        one_line(&snippet.right),
-        if snippet.right_truncated { "…" } else { "" },
-    )
-}
-
 /// Control characters escaped so the text stays on one line.
 pub(crate) fn one_line(text: &str) -> String {
     text.chars()
@@ -98,21 +82,4 @@ pub(crate) fn one_line(text: &str) -> String {
             }
         })
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn snippet_marks_match_and_truncation() {
-        let s = Snippet {
-            left: "the quick ".into(),
-            matched: "brown fox".into(),
-            right: " jumps\nover".into(),
-            left_truncated: true,
-            right_truncated: true,
-        };
-        assert_eq!(snippet(&s), "…the quick [brown fox] jumps\\nover…");
-    }
 }

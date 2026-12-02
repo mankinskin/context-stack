@@ -15,10 +15,6 @@ pub enum ViewArg {
     Summary,
     /// The search path: coverage, span, start and end paths.
     Path,
-    /// Distinct ancestors containing the match, narrowest first.
-    Contexts,
-    /// Positions of the query in the read inputs.
-    Occurrences,
     /// Direct parents of the matched vertex.
     Parents,
 }
@@ -28,8 +24,6 @@ impl From<ViewArg> for SearchView {
         match view {
             ViewArg::Summary => SearchView::Summary,
             ViewArg::Path => SearchView::Path,
-            ViewArg::Contexts => SearchView::Contexts,
-            ViewArg::Occurrences => SearchView::Occurrences,
             ViewArg::Parents => SearchView::Parents,
         }
     }
@@ -45,15 +39,9 @@ pub struct SearchArgs {
     /// What to report.
     #[arg(long, value_enum, default_value = "summary")]
     pub view: ViewArg,
-    /// Maximum number of items (contexts, occurrences, parents).
+    /// Maximum number of parents.
     #[arg(long, value_name = "N")]
     pub limit: Option<usize>,
-    /// Chars of context on each side of a snippet.
-    #[arg(long, value_name = "N")]
-    pub width: Option<usize>,
-    /// Maximum number of parent steps from the match (contexts).
-    #[arg(long, value_name = "N")]
-    pub max_depth: Option<usize>,
     /// Maximum label length in chars.
     #[arg(long, value_name = "N")]
     pub label_width: Option<usize>,

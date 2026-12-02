@@ -62,9 +62,6 @@ ts_export! {
             /// Include reader steps in the report.
             #[serde(default)]
             steps: bool,
-            /// Read into a copy; report without changing the graph.
-            #[serde(default)]
-            dry_run: bool,
         },
         /// `new` + `read` + save.
         Create {
@@ -96,7 +93,6 @@ ts_export! {
             #[serde(default)]
             limits: Limits,
         },
-        Stats { graph: GraphRef },
         Validate { graph: GraphRef },
         Render {
             graph: GraphRef,
@@ -200,7 +196,6 @@ impl Command {
             | Command::Search { graph, .. }
             | Command::Vertex { graph, .. }
             | Command::Inputs { graph, .. }
-            | Command::Stats { graph }
             | Command::Validate { graph }
             | Command::Render { graph, .. }
             | Command::Export { graph, .. }
@@ -225,8 +220,8 @@ impl Command {
             | Command::Save { .. }
             | Command::Close { .. }
             | Command::Create { .. }
+            | Command::Read { .. }
             | Command::Import { .. } => true,
-            Command::Read { dry_run, .. } => !dry_run,
             _ => false,
         }
     }
@@ -245,7 +240,6 @@ impl Command {
             Command::Search { .. } => "search",
             Command::Vertex { .. } => "vertex",
             Command::Inputs { .. } => "inputs",
-            Command::Stats { .. } => "stats",
             Command::Validate { .. } => "validate",
             Command::Render { .. } => "render",
             Command::Export { .. } => "export",
@@ -295,7 +289,6 @@ ts_export! {
         Search(SearchResult),
         Vertex(VertexInfo),
         Inputs(InputList),
-        Stats(GraphStats),
         Validation(ValidationReport),
         Render(RenderOutput),
         Export(ExportOutput),

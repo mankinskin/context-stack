@@ -16,10 +16,7 @@ use context_read::{
     Step,
     StepKind as ReadStepKind,
 };
-use context_trace::positioned::{
-    PositionedGraph,
-    PositionedGraphRef,
-};
+use context_trace::positioned::PositionedGraphRef;
 
 use super::text;
 use crate::{
@@ -341,11 +338,6 @@ pub(crate) fn read_items(
         });
     }
     ReadOutcome { inputs, skipped }
-}
-
-/// A detached copy for dry runs.
-pub(crate) fn copy(graph: &PositionedGraphRef) -> PositionedGraphRef {
-    PositionedGraphRef::new(PositionedGraph::clone(&graph.read()))
 }
 
 #[cfg(test)]

@@ -440,7 +440,6 @@ async fn search(
         let view: Option<SearchView> = enum_param(&params, "view")?;
         let limits = Limits {
             limit: usize_param(&params, "limit")?,
-            context_width: usize_param(&params, "width")?,
             ..Limits::default()
         };
         Ok(Command::Search {
@@ -541,7 +540,6 @@ async fn read(
             create: bool_param(&params, "create")?,
             save: SavePolicy::Auto,
             steps: false,
-            dry_run: false,
         };
         Ok(Request { id, command })
     })();

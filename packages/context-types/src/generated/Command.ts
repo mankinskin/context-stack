@@ -22,11 +22,7 @@ create: boolean, save: SavePolicy,
 /**
  * Include reader steps in the report.
  */
-steps: boolean, 
-/**
- * Read into a copy; report without changing the graph.
- */
-dry_run: boolean, } | { "command": "create", graph: string, inputs: Array<Input>, split: Split, overwrite: boolean, } | { "command": "search", graph: string, query: string, view: SearchView, limits: Limits, } | { "command": "vertex", graph: string, vertex: VertexRef, limits: Limits, } | { "command": "inputs", graph: string, limits: Limits, } | { "command": "stats", graph: string, } | { "command": "validate", graph: string, } | { "command": "render", graph: string, format: RenderFormat, 
+steps: boolean, } | { "command": "create", graph: string, inputs: Array<Input>, split: Split, overwrite: boolean, } | { "command": "search", graph: string, query: string, view: SearchView, limits: Limits, } | { "command": "vertex", graph: string, vertex: VertexRef, limits: Limits, } | { "command": "inputs", graph: string, limits: Limits, } | { "command": "validate", graph: string, } | { "command": "render", graph: string, format: RenderFormat, 
 /**
  * Render only the descendants of this vertex.
  */

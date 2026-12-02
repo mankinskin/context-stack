@@ -67,7 +67,6 @@ use crate::{
 };
 
 const SEARCH_LIMIT: usize = 20;
-const SEARCH_WIDTH: usize = 40;
 
 const HELP: &str = "\
 context tools index text into a graph of shared substrings and answer \
@@ -78,8 +77,6 @@ Workflow:
    context_read {graph, texts|files}       add more inputs later (the only mutation)
 2. context_search {graph, query, view}     find a string:
    - summary (default): is it in the graph, and where (vertex / inside a host)
-   - occurrences: every position in the inputs, with line, column and snippet
-   - contexts: distinct larger vertices containing it, narrowest first
    - parents: direct parent vertices; path: raw search path
 3. context_vertex {graph, vertex}           inspect one vertex (\"#index\" or exact text)
    context_render {graph, root?, depth?}    draw a small (sub)graph as mermaid/dot/ascii
@@ -87,11 +84,11 @@ Also: context_list_graphs, context_graph_info, context_execute (raw Request).
 
 Results are context-api Response JSON: {\"ok\": {...}} or {\"error\": {kind, message, hint}}.
 Large results are shortened item-wise and marked \"truncated_output\": true; \
-narrow them with limit, width or root/depth.";
+narrow them with limit, label_width or root/depth.";
 
 const INSTRUCTIONS: &str = "Index text into named graphs and search it. Start with \
-context_create_graph (texts) or context_read, then context_search (view summary, occurrences, \
-contexts or parents), context_vertex and context_render. Call context_help for a short guide.";
+context_create_graph (texts) or context_read, then context_search (view summary or \
+parents), context_vertex and context_render. Call context_help for a short guide.";
 
 /// The backend of every tool call.
 ///
@@ -547,14 +544,14 @@ impl ContextServer {
     }
 
     #[tool(
-        description = "Size and shape of one graph: summary (vertex, atom and input counts, chars, generation) plus width and parent-count histograms. Returns ok.stats.",
+        description = "Summary of one graph: vertex, atom and composite counts, input count and chars, generation. Returns ok.graph.",
         annotations(read_only_hint = true)
     )]
     async fn context_graph_info(
         &self,
         Parameters(p): Parameters<GraphParams>,
     ) -> Result<CallToolResult, McpError> {
-        Ok(self.typed(Command::Stats { graph: p.graph }).await)
+        Ok(self.typed(Command::Info { graph: p.graph }).await)
     }
 
     #[tool(
@@ -611,14 +608,13 @@ impl ContextServer {
             create: p.create,
             save: SavePolicy::Auto,
             steps: false,
-            dry_run: false,
         };
         let progress = ProgressTarget::new(&meta, peer);
         Ok(self.typed_with(command, progress).await)
     }
 
     #[tool(
-        description = "Search a graph for an exact string. view: summary (default; found as a vertex, inside a host vertex, partially, or not), occurrences (every position in the read inputs with line, column and snippet: use for concordance/grep), contexts (distinct larger vertices containing it, narrowest first, with snippet: use to explore surroundings), parents (direct parent vertices), path (raw search path). Lists honour limit (default 20); width = snippet chars per side (default 40). Returns ok.search.",
+        description = "Search a graph for an exact string. view: summary (default; found as a vertex, inside a host vertex, partially, or not), parents (direct parent vertices), path (raw search path). Lists honour limit (default 20). Returns ok.search.",
         annotations(read_only_hint = true)
     )]
     async fn context_search(
@@ -631,7 +627,6 @@ impl ContextServer {
             view: p.view.unwrap_or(SearchView::Summary),
             limits: Limits {
                 limit: Some(p.limit.unwrap_or(SEARCH_LIMIT)),
-                context_width: Some(p.width.unwrap_or(SEARCH_WIDTH)),
                 label_width: p.label_width,
                 ..Limits::default()
             },
@@ -747,7 +742,6 @@ mod tests {
             create: true,
             save: SavePolicy::Auto,
             steps: false,
-            dry_run: false,
         })
     }
 

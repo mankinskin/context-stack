@@ -127,7 +127,7 @@ async fn rest_routes() {
 async fn search_and_render_routes() {
     let server = server_with_graph().await;
 
-    let (status, search) = server.get("/v1/graphs/g/search?q=bca&view=contexts&limit=5&width=3").await;
+    let (status, search) = server.get("/v1/graphs/g/search?q=bca&view=parents&limit=5").await;
     assert_eq!(status, StatusCode::OK, "{search}");
     assert_eq!(ok(&search, "search")["query"], "bca");
     let (status, search) = server.get("/v1/graphs/g/search?q=bca").await;
@@ -167,6 +167,23 @@ async fn search_and_render_routes() {
     let (status, _) = server.get("/v1/graphs/big/render?format=dot&force=true").await;
     assert_eq!(status, StatusCode::OK);
 
+    server.stop().await;
+}
+
+/// The removed search views and the `stats` command are unknown variants.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn removed_views_and_commands_are_bad_requests() {
+    let server = server_with_graph().await;
+    for view in ["contexts", "occurrences"] {
+        let (status, reply) = server.get(&format!("/v1/graphs/g/search?q=bca&view={view}")).await;
+        assert_eq!((status, error_kind(&reply)), (StatusCode::BAD_REQUEST, "invalid_input"), "{view}");
+        let (status, reply) = server
+            .execute(json!({ "command": "search", "graph": "g", "query": "bca", "view": view }))
+            .await;
+        assert_eq!((status, error_kind(&reply)), (StatusCode::BAD_REQUEST, "invalid_input"), "{view}");
+    }
+    let (status, reply) = server.execute(json!({ "command": "stats", "graph": "g" })).await;
+    assert_eq!((status, error_kind(&reply)), (StatusCode::BAD_REQUEST, "invalid_input"));
     server.stop().await;
 }
 

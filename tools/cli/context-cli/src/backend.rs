@@ -207,7 +207,6 @@ fn execute_remote_with(
         create,
         save,
         steps: false,
-        dry_run: false,
     } = &request.command
     else {
         return execute_single(remote, request, display, warnings);
@@ -251,7 +250,6 @@ fn execute_remote_with(
                     create: *create,
                     save: *save,
                     steps: false,
-                    dry_run: false,
                 },
             }),
         };
@@ -347,7 +345,6 @@ mod tests {
                 create: true,
                 save: SavePolicy::Auto,
                 steps: false,
-                dry_run: false,
             },
         )
     }
@@ -424,7 +421,6 @@ mod tests {
                 create: false,
                 save: SavePolicy::Auto,
                 steps: false,
-                dry_run: false,
             }),
             5,
             None,
@@ -531,7 +527,6 @@ mod tests {
                         create,
                         save: SavePolicy::Auto,
                         steps: false,
-                        dry_run: false,
                     },
                 },
                 Arc::new(move |event: &Event| {

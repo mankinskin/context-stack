@@ -15,7 +15,6 @@ use context_api::SaveMode;
 use crate::{
     ServerConfig,
     DEFAULT_ADDR,
-    DEFAULT_MAX_VISITED_CAP,
 };
 
 /// When the server saves graphs (`--save`).
@@ -100,7 +99,6 @@ impl ServeArgs {
             allow_fs: self.allow_fs,
             max_body: self.max_body,
             render_cap: Some(self.render_cap),
-            max_visited_cap: Some(DEFAULT_MAX_VISITED_CAP),
             cors_origins: self.cors_origins,
             static_dir: self.static_dir,
         }

@@ -263,7 +263,7 @@ async fn list_tools_schemas() {
         ),
         (
             "context_search",
-            json!({"graph": "repo", "query": "fn parse_", "view": "occurrences", "limit": 10}),
+            json!({"graph": "repo", "query": "fn parse_", "view": "parents", "limit": 10}),
         ),
         (
             "context_render",
@@ -312,6 +312,44 @@ async fn list_tools_schemas() {
     client.cancel().await.unwrap();
 }
 
+/// The removed search views, the `width` parameter and the `stats`
+/// command are not in the schemas, and calls using them fail.
+#[tokio::test]
+async fn removed_views_and_commands_are_rejected() {
+    let (_dir, config) = store();
+    let client = connect(config).await;
+    let tools = client.list_all_tools().await.unwrap();
+    let search = tools.iter().find(|t| t.name == "context_search").unwrap();
+    let schema = serde_json::to_string(&search.input_schema).unwrap();
+    assert!(search.input_schema["properties"].get("width").is_none(), "{schema}");
+    for removed in ["occurrences", "contexts"] {
+        assert!(!schema.contains(removed), "{removed}: {schema}");
+    }
+    let execute = tools.iter().find(|t| t.name == "context_execute").unwrap();
+    let schema = serde_json::to_string(&execute.input_schema).unwrap();
+    for removed in ["\"stats\"", "dry_run", "\"occurrences\"", "\"contexts\""] {
+        assert!(!schema.contains(removed), "{removed}: {schema}");
+    }
+
+    let (_, err) = call(
+        &client,
+        "context_create_graph",
+        json!({"graph": "g", "texts": ["abcabca"]}),
+    )
+    .await;
+    assert!(!err);
+    for (tool, arguments) in [
+        ("context_search", json!({"graph": "g", "query": "bca", "view": "occurrences"})),
+        ("context_search", json!({"graph": "g", "query": "bca", "view": "contexts"})),
+        ("context_execute", json!({"command": "stats", "graph": "g"})),
+        ("context_execute", json!({"command": "search", "graph": "g", "query": "bca", "view": "contexts"})),
+    ] {
+        let (text, is_error) = call_text(&client, tool, arguments).await;
+        assert!(is_error && text.contains("unknown variant"), "{tool}: {text}");
+    }
+    client.cancel().await.unwrap();
+}
+
 #[tokio::test]
 async fn create_read_search() {
     let (_dir, config) = store();
@@ -344,34 +382,17 @@ async fn create_read_search() {
         let (found, err) = call(
             &client,
             "context_search",
-            json!({"graph": "demo", "query": query, "view": "occurrences", "limit": 1000}),
+            json!({"graph": "demo", "query": query}),
         )
         .await;
         assert!(!err, "{found}");
-        let mut expected = Vec::new();
-        for (id, text) in ids.iter().zip(&texts) {
-            expected.extend(
-                brute_force(text, query)
-                    .into_iter()
-                    .map(|offset| (*id, offset as u64)),
-            );
-        }
-        let actual: Vec<(u64, u64)> =
-            found["ok"]["search"]["occurrences"]["items"]
-                .as_array()
-                .map(|items| {
-                    items
-                        .iter()
-                        .map(|item| {
-                            (
-                                item["input_id"].as_u64().unwrap(),
-                                item["offset"].as_u64().unwrap(),
-                            )
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-        assert_eq!(actual, expected, "query {query:?}: {found}");
+        let occurs = texts.iter().any(|text| !brute_force(text, query).is_empty());
+        let kind = found["ok"]["search"]["outcome"]["kind"].as_str().unwrap();
+        assert_eq!(
+            occurs,
+            kind == "vertex" || kind == "in_host",
+            "query {query:?}: {found}"
+        );
     }
 
     let (summary, err) = call(
@@ -437,7 +458,7 @@ async fn render_cap() {
     assert!(!err);
     let (info, _) =
         call(&client, "context_graph_info", json!({"graph": "big"})).await;
-    let vertices = info["ok"]["stats"]["summary"]["vertex_count"]
+    let vertices = info["ok"]["graph"]["vertex_count"]
         .as_u64()
         .unwrap();
     assert!(vertices > 200, "graph too small for the test: {vertices}");
@@ -512,18 +533,18 @@ async fn output_budget() {
         ..config
     })
     .await;
-    let text = "ab".repeat(400);
+    let texts: Vec<String> = (0..400).map(|i| format!("input {i}")).collect();
     let (_, err) = call(
         &client,
         "context_create_graph",
-        json!({"graph": "rep", "texts": [text]}),
+        json!({"graph": "rep", "texts": texts}),
     )
     .await;
     assert!(!err);
     let (text, err) = call_text(
         &client,
-        "context_search",
-        json!({"graph": "rep", "query": "ab", "view": "occurrences", "limit": 500}),
+        "context_execute",
+        json!({"command": "inputs", "graph": "rep"}),
     )
     .await;
     assert!(!err, "{text}");
@@ -531,9 +552,8 @@ async fn output_budget() {
     let value: Value = serde_json::from_str(&text).expect("valid JSON");
     assert_eq!(value["truncated_output"], true);
     assert!(value["truncated_hint"].is_string());
-    let occurrences = &value["ok"]["search"]["occurrences"];
-    assert_eq!(occurrences["truncated"], true);
-    let kept = occurrences["items"].as_array().unwrap().len();
+    assert_eq!(value["truncated_items"]["/ok/inputs/items"]["total"], 400);
+    let kept = value["ok"]["inputs"]["items"].as_array().unwrap().len();
     assert!(kept > 0 && kept < 400, "kept {kept}");
     client.cancel().await.unwrap();
 }
@@ -548,8 +568,8 @@ async fn execute_escape_hatch() {
     let script = [
         json!({"id": 1, "command": "create", "graph": "g", "inputs": [
             {"kind": "text", "text": "abcabca"}, {"kind": "text", "text": "bcab"}]}),
-        json!({"id": 2, "command": "search", "graph": "g", "query": "bca", "view": "occurrences"}),
-        json!({"id": 3, "command": "search", "graph": "g", "query": "ca", "view": "contexts"}),
+        json!({"id": 2, "command": "search", "graph": "g", "query": "bca", "view": "parents"}),
+        json!({"id": 3, "command": "search", "graph": "g", "query": "ca", "view": "path"}),
         json!({"id": 4, "command": "vertex", "graph": "g", "vertex": {"text": "bc"}}),
         json!({"id": 5, "command": "render", "graph": "g", "format": "dot"}),
         json!({"id": 6, "command": "info", "graph": "missing"}),

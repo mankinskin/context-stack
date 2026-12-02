@@ -151,8 +151,6 @@ pub enum CliCommand {
     Inputs(InputsArgs),
     /// Summary of a graph.
     Info(GraphArgs),
-    /// Statistics of a graph.
-    Stats(GraphArgs),
     /// Validate a graph's structure.
     Validate(GraphArgs),
     /// Export a graph (v3 interchange JSON or native .ctx bytes).
@@ -188,7 +186,6 @@ impl CliCommand {
             CliCommand::Vertex(a) => a.out.format,
             CliCommand::Inputs(a) => a.out.format,
             CliCommand::Info(a)
-            | CliCommand::Stats(a)
             | CliCommand::Validate(a)
             | CliCommand::Delete(a) => a.out.format,
             CliCommand::Import(a) => a.out.format,
@@ -208,7 +205,6 @@ impl CliCommand {
             CliCommand::Vertex(_) => "vertex",
             CliCommand::Inputs(_) => "inputs",
             CliCommand::Info(_) => "info",
-            CliCommand::Stats(_) => "stats",
             CliCommand::Validate(_) => "validate",
             CliCommand::Export(_) => "export",
             CliCommand::Import(_) => "import",
