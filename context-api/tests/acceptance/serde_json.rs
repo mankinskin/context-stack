@@ -230,3 +230,22 @@ fn read_progress_events_are_backward_compatible() {
         assert!(ts.contains(field), "Event.ts lacks `{field}`");
     }
 }
+
+/// Unknown command fields are errors: the removed `dry_run` must not run a
+/// real read.
+#[test]
+fn unknown_command_fields_are_rejected() {
+    let env = Env::new();
+    create(&env.session, "g", &strings(&["abab"]));
+    let before = info(&env.session, "g");
+    for request in [
+        r#"{"id":1,"command":"read","graph":"g","inputs":[{"kind":"text","text":"xyz"}],"dry_run":true}"#,
+        r#"{"command":"info","graph":"g","bogus":1}"#,
+    ] {
+        let error = ::serde_json::from_str::<Request>(request).unwrap_err();
+        assert!(error.to_string().contains("unknown field"), "{request}: {error}");
+    }
+    let request: Request = ::serde_json::from_str(r#"{"id":1,"command":"info","graph":"g"}"#).unwrap();
+    assert_eq!(request, Request::with_id(1, Command::Info { graph: "g".into() }));
+    assert_eq!(info(&env.session, "g"), before);
+}

@@ -93,7 +93,7 @@ const SHELL_COMMANDS: &[&str] = &[
 const HELP: &str = "\
 Commands are the context-cli graph commands without the program name
 (`help` lists them, `help search` shows one). With a default graph, the
-graph argument may be omitted:  search \"fox\" --view occurrences
+graph argument may be omitted:  search \"fox\" --view parents
 
   use <GRAPH>               set the default graph
   :format text|json         output format

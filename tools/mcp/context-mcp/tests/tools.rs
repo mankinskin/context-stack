@@ -312,8 +312,8 @@ async fn list_tools_schemas() {
     client.cancel().await.unwrap();
 }
 
-/// The removed search views, the `width` parameter and the `stats`
-/// command are not in the schemas, and calls using them fail.
+/// The removed search views, the `width` parameter, the `stats` command
+/// and `dry_run` are not in the schemas, and calls using them fail.
 #[tokio::test]
 async fn removed_views_and_commands_are_rejected() {
     let (_dir, config) = store();
@@ -343,10 +343,19 @@ async fn removed_views_and_commands_are_rejected() {
         ("context_search", json!({"graph": "g", "query": "bca", "view": "contexts"})),
         ("context_execute", json!({"command": "stats", "graph": "g"})),
         ("context_execute", json!({"command": "search", "graph": "g", "query": "bca", "view": "contexts"})),
+        (
+            "context_execute",
+            json!({"command": "read", "graph": "g", "inputs": [{"kind": "text", "text": "xyz"}], "dry_run": true}),
+        ),
     ] {
         let (text, is_error) = call_text(&client, tool, arguments).await;
-        assert!(is_error && text.contains("unknown variant"), "{tool}: {text}");
+        assert!(
+            is_error && (text.contains("unknown variant") || text.contains("unknown field `dry_run`")),
+            "{tool}: {text}"
+        );
     }
+    let (info, _) = call(&client, "context_graph_info", json!({"graph": "g"})).await;
+    assert_eq!(info["ok"]["graph"]["input_count"], 1, "{info}");
     client.cancel().await.unwrap();
 }
 

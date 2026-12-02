@@ -25,8 +25,11 @@ use crate::{
 ts_export! {
     /// A command of the context API. `read` (and `create`, `import`) are the
     /// only commands that add vertices; there is no insert command.
+    /// Unknown fields are rejected, so a removed option never runs as a
+    /// different command.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
     #[serde(tag = "command", rename_all = "snake_case")]
+    #[serde(deny_unknown_fields)]
     pub enum Command {
         // ── lifecycle ────────────────────────────────────────────
         /// Create an empty graph.

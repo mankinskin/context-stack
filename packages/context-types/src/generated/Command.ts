@@ -13,6 +13,8 @@ import type { VertexRef } from "./VertexRef";
 /**
  * A command of the context API. `read` (and `create`, `import`) are the
  * only commands that add vertices; there is no insert command.
+ * Unknown fields are rejected, so a removed option never runs as a
+ * different command.
  */
 export type Command = { "command": "new", graph: string, overwrite: boolean, } | { "command": "list" } | { "command": "info", graph: string, } | { "command": "delete", graph: string, } | { "command": "save", graph: string, } | { "command": "close", graph: string, save: boolean, } | { "command": "read", graph: string, inputs: Array<Input>, split: Split, 
 /**

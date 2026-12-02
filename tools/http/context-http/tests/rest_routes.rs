@@ -170,7 +170,8 @@ async fn search_and_render_routes() {
     server.stop().await;
 }
 
-/// The removed search views and the `stats` command are unknown variants.
+/// The removed search views and the `stats` command are unknown variants;
+/// unknown command fields are rejected.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn removed_views_and_commands_are_bad_requests() {
     let server = server_with_graph().await;
@@ -184,6 +185,21 @@ async fn removed_views_and_commands_are_bad_requests() {
     }
     let (status, reply) = server.execute(json!({ "command": "stats", "graph": "g" })).await;
     assert_eq!((status, error_kind(&reply)), (StatusCode::BAD_REQUEST, "invalid_input"));
+
+    // An unknown field (the removed `dry_run`) is rejected, not ignored.
+    let (_, before) = server.get("/v1/graphs/g").await;
+    let (status, reply) = server
+        .execute(json!({
+            "command": "read",
+            "graph": "g",
+            "dry_run": true,
+            "inputs": [{ "kind": "text", "text": "xyzxyz" }],
+        }))
+        .await;
+    assert_eq!((status, error_kind(&reply)), (StatusCode::BAD_REQUEST, "invalid_input"));
+    assert!(reply["error"]["message"].as_str().unwrap().contains("dry_run"), "{reply}");
+    let (_, after) = server.get("/v1/graphs/g").await;
+    assert_eq!(after, before);
     server.stop().await;
 }
 
