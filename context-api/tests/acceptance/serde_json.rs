@@ -1,6 +1,7 @@
 //! JSON shapes of the wire protocol (plan D6, 1.4).
 
 use context_api::{
+    command::DRY_RUN_REMOVED,
     types::*,
     ApiError,
     Command,
@@ -44,7 +45,6 @@ fn request_with_id_round_trips() {
             create: true,
             save: SavePolicy::Defer,
             steps: true,
-            dry_run: false,
         },
     );
     let text = ::serde_json::to_string(&request).unwrap();
@@ -76,15 +76,46 @@ fn minimal_search_request_takes_defaults() {
         )
     );
     let request: Request = ::serde_json::from_str(
-        r#"{"command":"search","graph":"g","query":"ab","view":"occurrences","limits":{"limit":3}}"#,
+        r#"{"command":"search","graph":"g","query":"ab","view":"parents","limits":{"limit":3}}"#,
     )
     .unwrap();
     let Command::Search { view, limits, .. } = request.command else {
         panic!("{request:?}");
     };
-    assert_eq!(view, SearchView::Occurrences);
+    assert_eq!(view, SearchView::Parents);
     assert_eq!(limits.limit, Some(3));
-    assert_eq!(limits.max_visited, None);
+}
+
+/// Old clients may still send the removed limits; they are ignored.
+#[test]
+fn removed_limits_are_ignored() {
+    let request: Request = ::serde_json::from_str(
+        r#"{"command":"search","graph":"g","query":"ab","limits":{"limit":3,"max_visited":10,"context_width":2,"max_depth":1}}"#,
+    )
+    .unwrap();
+    let Command::Search { limits, .. } = request.command else {
+        panic!("{request:?}");
+    };
+    assert_eq!(
+        limits,
+        Limits {
+            limit: Some(3),
+            ..Limits::default()
+        }
+    );
+}
+
+/// The removed views and commands are unknown variants.
+#[test]
+fn removed_views_and_commands_are_rejected() {
+    for request in [
+        r#"{"command":"search","graph":"g","query":"ab","view":"occurrences"}"#,
+        r#"{"command":"search","graph":"g","query":"ab","view":"contexts"}"#,
+        r#"{"command":"stats","graph":"g"}"#,
+    ] {
+        let error = ::serde_json::from_str::<Request>(request).unwrap_err();
+        assert!(error.to_string().contains("unknown variant"), "{request}: {error}");
+    }
 }
 
 #[test]
@@ -102,8 +133,6 @@ fn ok_response_shape() {
             query: "ab".into(),
             outcome: SearchOutcome::Vertex { token },
             path: None,
-            contexts: None,
-            occurrences: None,
             parents: None,
         })),
     };
@@ -201,4 +230,42 @@ fn read_progress_events_are_backward_compatible() {
     for field in ["phase?: ReadPhase", "label?: string", "inputs?: number", "request_chars?: number", "request_total?: number"] {
         assert!(ts.contains(field), "Event.ts lacks `{field}`");
     }
+}
+
+/// Unknown command fields are errors. Older clients send the removed
+/// `"dry_run": false` with every read: it is ignored and the read commits;
+/// `true` is refused.
+#[test]
+fn unknown_command_fields_are_rejected() {
+    let env = Env::new();
+    create(&env.session, "g", &strings(&["abab"]));
+    let before = info(&env.session, "g");
+    let read = |dry_run: Value| {
+        json!({
+            "id": 1,
+            "command": "read",
+            "graph": "g",
+            "inputs": [{ "kind": "text", "text": "xyz" }],
+            "dry_run": dry_run,
+        })
+    };
+    for (request, message) in [
+        (read(json!(true)), DRY_RUN_REMOVED),
+        (read(json!("no")), DRY_RUN_REMOVED),
+        (json!({ "command": "info", "graph": "g", "bogus": 1 }), "unknown field `bogus`"),
+        (json!({ "command": "read", "graph": "g", "inputs": [], "bogus": 1 }), "unknown field `bogus`"),
+    ] {
+        let error = ::serde_json::from_value::<Request>(request.clone()).unwrap_err();
+        assert!(error.to_string().contains(message), "{request}: {error}");
+    }
+    assert_eq!(info(&env.session, "g"), before);
+
+    let request: Request = ::serde_json::from_value(read(json!(false))).unwrap();
+    assert_eq!(request.id, Some(1));
+    assert!(!::serde_json::to_string(&request).unwrap().contains("dry_run"));
+    let response = env.session.execute(request);
+    assert!(response.is_ok(), "{response:?}");
+    let after = info(&env.session, "g");
+    assert_eq!(after.input_count, before.input_count + 1);
+    assert!(after.vertex_count > before.vertex_count);
 }

@@ -41,6 +41,7 @@ use axum::{
     Router,
 };
 use context_api::{
+    command::DRY_RUN_REMOVED,
     types::{
         Gate,
         Input,
@@ -319,8 +320,12 @@ async fn health(State(state): State<AppState>) -> HttpResponse {
 
 async fn execute(
     State(state): State<AppState>,
+    Query(params): Params,
     raw: Result<Bytes, BytesRejection>,
 ) -> HttpResponse {
+    if let Err(rejected) = known_params(&params, &[]) {
+        return rejected.into_response();
+    }
     let raw = match body(raw) {
         Ok(raw) => raw,
         Err(rejected) => return rejected.into_response(),
@@ -339,25 +344,69 @@ async fn run(
     reply(state.execute(Request::new(command)).await)
 }
 
-async fn list(State(state): State<AppState>) -> HttpResponse {
-    run(&state, Command::List).await
+async fn list(
+    State(state): State<AppState>,
+    Query(params): Params,
+) -> HttpResponse {
+    run_without_params(&state, &params, Command::List).await
 }
 
 async fn info(
     State(state): State<AppState>,
     Path(graph): Path<String>,
+    Query(params): Params,
 ) -> HttpResponse {
-    run(&state, Command::Info { graph }).await
+    run_without_params(&state, &params, Command::Info { graph }).await
 }
 
 async fn save(
     State(state): State<AppState>,
     Path(graph): Path<String>,
+    Query(params): Params,
 ) -> HttpResponse {
-    run(&state, Command::Save { graph }).await
+    run_without_params(&state, &params, Command::Save { graph }).await
 }
 
 type Params = Query<HashMap<String, String>>;
+
+/// Refuse query parameters a route does not know, so a misspelled or
+/// removed option never runs as a different command.
+fn known_params(
+    params: &HashMap<String, String>,
+    known: &[&str],
+) -> Result<(), Rejected> {
+    let mut unknown: Vec<&str> = params
+        .keys()
+        .map(String::as_str)
+        .filter(|name| !known.contains(name))
+        .collect();
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    unknown.sort_unstable();
+    let expected = if known.is_empty() {
+        "this route takes none".to_string()
+    } else {
+        format!("expected {}", known.join(", "))
+    };
+    Err(bad_request(format!(
+        "unknown query parameter{} {}; {expected}",
+        if unknown.len() == 1 { "" } else { "s" },
+        unknown.join(", ")
+    )))
+}
+
+/// Run `command` unless the request has query parameters.
+async fn run_without_params(
+    state: &AppState,
+    params: &HashMap<String, String>,
+    command: Command,
+) -> HttpResponse {
+    match known_params(params, &[]) {
+        Ok(()) => run(state, command).await,
+        Err(rejected) => rejected.into_response(),
+    }
+}
 
 /// A `snake_case` enum value of a query parameter.
 fn enum_param<T: DeserializeOwned>(
@@ -433,6 +482,7 @@ async fn search(
     Query(params): Params,
 ) -> HttpResponse {
     let command: Result<Command, Rejected> = (|| {
+        known_params(&params, &["q", "view", "limit"])?;
         let query = params
             .get("q")
             .cloned()
@@ -440,7 +490,6 @@ async fn search(
         let view: Option<SearchView> = enum_param(&params, "view")?;
         let limits = Limits {
             limit: usize_param(&params, "limit")?,
-            context_width: usize_param(&params, "width")?,
             ..Limits::default()
         };
         Ok(Command::Search {
@@ -459,9 +508,11 @@ async fn search(
 async fn vertex(
     State(state): State<AppState>,
     Path((graph, vertex)): Path<(String, String)>,
+    Query(params): Params,
 ) -> HttpResponse {
-    run(
+    run_without_params(
         &state,
+        &params,
         Command::Vertex {
             graph,
             vertex: vertex_ref(vertex),
@@ -477,6 +528,7 @@ async fn render(
     Query(params): Params,
 ) -> HttpResponse {
     let command: Result<Command, Rejected> = (|| {
+        known_params(&params, &["format", "root", "depth", "force"])?;
         let format: Option<RenderFormat> = enum_param(&params, "format")?;
         Ok(Command::Render {
             graph,
@@ -525,6 +577,11 @@ async fn read(
     raw: Result<Bytes, BytesRejection>,
 ) -> HttpResponse {
     let request: Result<Request, Rejected> = (|| {
+        known_params(&params, &["split", "id", "label", "create", "dry_run"])?;
+        // Removed; `false` from older clients is accepted and ignored.
+        if bool_param(&params, "dry_run")? {
+            return Err(bad_request(DRY_RUN_REMOVED));
+        }
         let raw = body(raw)?;
         let text = String::from_utf8(Vec::from(raw)).map_err(|err| {
             bad_request(format!("request body is not valid UTF-8: {err}"))
@@ -541,7 +598,6 @@ async fn read(
             create: bool_param(&params, "create")?,
             save: SavePolicy::Auto,
             steps: false,
-            dry_run: false,
         };
         Ok(Request { id, command })
     })();

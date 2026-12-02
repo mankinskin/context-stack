@@ -278,7 +278,6 @@ fn prepare(
                     create: a.create,
                     save: SavePolicy::Auto,
                     steps: a.steps,
-                    dry_run: a.dry_run,
                 },
                 post: Post::None,
                 input_bytes,
@@ -291,10 +290,7 @@ fn prepare(
                 view: a.view.into(),
                 limits: Limits {
                     limit: a.limit,
-                    context_width: a.width,
                     label_width: a.label_width,
-                    max_depth: a.max_depth,
-                    max_visited: None,
                 },
             },
             post: Post::Search {
@@ -341,9 +337,6 @@ fn prepare(
             },
         }),
         CliCommand::Info(a) => simple(Command::Info {
-            graph: a.graph.clone(),
-        }),
-        CliCommand::Stats(a) => simple(Command::Stats {
             graph: a.graph.clone(),
         }),
         CliCommand::Validate(a) => Prepared {

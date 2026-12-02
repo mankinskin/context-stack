@@ -51,8 +51,6 @@ pub const DEFAULT_ADDR: &str = "127.0.0.1:7878";
 pub const DEFAULT_MAX_BODY: usize = 64 * 1024 * 1024;
 /// Default hard vertex cap of render/export.
 pub const DEFAULT_RENDER_CAP: usize = 2000;
-/// Default upper bound of a search's `max_visited` work budget.
-pub const DEFAULT_MAX_VISITED_CAP: usize = 1_000_000;
 /// Capacity of the event broadcast channel.
 pub const EVENT_CAPACITY: usize = 1024;
 
@@ -78,8 +76,6 @@ pub struct ServerConfig {
     pub max_body: usize,
     /// Hard vertex cap of render/export that `force` cannot lift.
     pub render_cap: Option<usize>,
-    /// Upper bound of `Limits::max_visited`.
-    pub max_visited_cap: Option<usize>,
     /// Allowed CORS origins (none: no CORS headers).
     pub cors_origins: Vec<String>,
     /// Frontend served for paths outside `/v1` (SPA fallback to
@@ -99,7 +95,6 @@ impl ServerConfig {
             allow_fs: None,
             max_body: DEFAULT_MAX_BODY,
             render_cap: Some(DEFAULT_RENDER_CAP),
-            max_visited_cap: Some(DEFAULT_MAX_VISITED_CAP),
             cors_origins: Vec::new(),
             static_dir: None,
         }
@@ -139,7 +134,6 @@ impl ServerConfig {
         config.save = self.save;
         config.allow_fs = self.allow_fs.clone();
         config.render_cap = self.render_cap;
-        config.max_visited_cap = self.max_visited_cap;
         config
     }
 }

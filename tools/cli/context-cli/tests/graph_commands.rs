@@ -212,13 +212,13 @@ fn read_appends_and_saves_atomically() {
         "graph file changed"
     );
 
-    // --dry-run reports without saving.
+    // --dry-run was removed: a usage error that reads nothing.
     store
         .cmd()
         .args(["read", "g", "xyzxyz", "--dry-run"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("dry run"));
+        .code(2)
+        .stderr(predicate::str::contains("--dry-run"));
     assert_eq!(fs::read(store.graph_path("g")).unwrap(), before);
 
     // --steps includes the reader steps.
@@ -330,7 +330,7 @@ fn vertex_by_index_and_text() {
 }
 
 #[test]
-fn list_delete_stats_validate() {
+fn list_delete_validate() {
     let store = Store::new();
     store.cmd().args(["create", "a", "abab"]).assert().success();
     store.cmd().args(["create", "b", "cdcd"]).assert().success();
@@ -338,12 +338,13 @@ fn list_delete_stats_validate() {
         panic!()
     };
     assert_eq!(graphs.len(), 2);
+    // `stats` was removed.
     store
         .cmd()
         .args(["stats", "a"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("width histogram"));
+        .code(2)
+        .stderr(predicate::str::contains("stats"));
     store
         .cmd()
         .args(["validate", "a"])
@@ -397,7 +398,6 @@ fn locked_graph() {
             create: false,
             save: SavePolicy::Defer,
             steps: false,
-            dry_run: false,
         },
     );
     assert!(response.is_ok(), "{response:?}");

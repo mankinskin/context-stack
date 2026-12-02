@@ -20,16 +20,13 @@ use crate::{
     error::ApiError,
     types::{
         Limits,
-        Snippet,
         TokenInfo,
         VertexRef,
     },
 };
 
 pub(crate) const DEFAULT_LABEL_WIDTH: usize = 80;
-pub(crate) const DEFAULT_CONTEXT_WIDTH: usize = 40;
 pub(crate) const DEFAULT_LIMIT: usize = 50;
-pub(crate) const DEFAULT_MAX_VISITED: usize = 100_000;
 
 pub(crate) fn label_width(limits: &Limits) -> usize {
     limits.label_width.unwrap_or(DEFAULT_LABEL_WIDTH)
@@ -113,26 +110,6 @@ pub(crate) fn token_info(
     }
 }
 
-/// `context_width` chars around `[offset, offset + len)` inside `index`.
-pub(crate) fn snippet(
-    graph: &PositionedGraph,
-    index: VertexIndex,
-    offset: usize,
-    len: usize,
-    context_width: usize,
-) -> Snippet {
-    let width = width(graph, index);
-    let left_start = offset.saturating_sub(context_width);
-    let right_end = width.min(offset + len + context_width);
-    Snippet {
-        left: text_range(graph, index, left_start..offset),
-        matched: text_range(graph, index, offset..offset + len),
-        right: text_range(graph, index, offset + len..right_end),
-        left_truncated: left_start > 0,
-        right_truncated: right_end < width,
-    }
-}
-
 /// Resolve a vertex reference; text must be a vertex itself.
 pub(crate) fn resolve_vertex(
     graph: &PositionedGraph,
@@ -211,16 +188,10 @@ mod tests {
     }
 
     #[test]
-    fn labels_and_snippets() {
+    fn labels() {
         let (graph, roots) = graph(&["hello world"]);
         let info = token_info(&graph, roots[0], 5);
         assert_eq!((info.label.as_str(), info.label_truncated, info.width), ("hello", true, 11));
-        let snippet = snippet(&graph, roots[0], 6, 3, 2);
-        assert_eq!(
-            (snippet.left.as_str(), snippet.matched.as_str(), snippet.right.as_str()),
-            ("o ", "wor", "ld")
-        );
-        assert!(snippet.left_truncated && !snippet.right_truncated);
     }
 
     #[test]

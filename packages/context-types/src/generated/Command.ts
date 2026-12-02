@@ -13,6 +13,8 @@ import type { VertexRef } from "./VertexRef";
 /**
  * A command of the context API. `read` (and `create`, `import`) are the
  * only commands that add vertices; there is no insert command.
+ * Unknown fields are rejected, so a removed option never runs as a
+ * different command.
  */
 export type Command = { "command": "new", graph: string, overwrite: boolean, } | { "command": "list" } | { "command": "info", graph: string, } | { "command": "delete", graph: string, } | { "command": "save", graph: string, } | { "command": "close", graph: string, save: boolean, } | { "command": "read", graph: string, inputs: Array<Input>, split: Split, 
 /**
@@ -22,11 +24,7 @@ create: boolean, save: SavePolicy,
 /**
  * Include reader steps in the report.
  */
-steps: boolean, 
-/**
- * Read into a copy; report without changing the graph.
- */
-dry_run: boolean, } | { "command": "create", graph: string, inputs: Array<Input>, split: Split, overwrite: boolean, } | { "command": "search", graph: string, query: string, view: SearchView, limits: Limits, } | { "command": "vertex", graph: string, vertex: VertexRef, limits: Limits, } | { "command": "inputs", graph: string, limits: Limits, } | { "command": "stats", graph: string, } | { "command": "validate", graph: string, } | { "command": "render", graph: string, format: RenderFormat, 
+steps: boolean, } | { "command": "create", graph: string, inputs: Array<Input>, split: Split, overwrite: boolean, } | { "command": "search", graph: string, query: string, view: SearchView, limits: Limits, } | { "command": "vertex", graph: string, vertex: VertexRef, limits: Limits, } | { "command": "inputs", graph: string, limits: Limits, } | { "command": "validate", graph: string, } | { "command": "render", graph: string, format: RenderFormat, 
 /**
  * Render only the descendants of this vertex.
  */

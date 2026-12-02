@@ -110,8 +110,8 @@ pub fn plan_read(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProgressPhase {
     Reading,
-    /// All chars are read and no save was announced (dry run, manual save,
-    /// a finished batch group).
+    /// All chars are read and no save was announced (manual save, a
+    /// finished batch group).
     Finishing,
     /// The graph is being saved.
     Saving,
@@ -758,7 +758,6 @@ mod tests {
                     create: true,
                     save: SavePolicy::Auto,
                     steps: false,
-                    dry_run: false,
                 }),
                 Arc::new(move |event: &Event| sink.lock().unwrap().push(event.clone())),
             );

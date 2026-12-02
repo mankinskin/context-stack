@@ -61,18 +61,13 @@ pub struct SearchParams {
     pub graph: String,
     /// The exact string to find (case-sensitive).
     pub query: String,
-    /// `summary` (default): where the query is. `occurrences`: every
-    /// position in the read inputs with line, column and snippet.
-    /// `contexts`: distinct larger vertices containing it, narrowest first.
-    /// `parents`: direct parent vertices. `path`: the raw search path.
+    /// `summary` (default): where the query is. `parents`: direct parent
+    /// vertices. `path`: the raw search path.
     #[serde(default)]
     pub view: Option<SearchView>,
     /// Maximum number of listed items (default 20).
     #[serde(default)]
     pub limit: Option<usize>,
-    /// Snippet chars on each side of a match (default 40).
-    #[serde(default)]
-    pub width: Option<usize>,
     /// Maximum label length of vertices in chars.
     #[serde(default)]
     pub label_width: Option<usize>,

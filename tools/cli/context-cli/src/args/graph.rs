@@ -53,9 +53,6 @@ pub struct ReadArgs {
     /// Create the graph if it does not exist.
     #[arg(long)]
     pub create: bool,
-    /// Report what would change without saving.
-    #[arg(long)]
-    pub dry_run: bool,
     /// Include the reader steps in the report.
     #[arg(long)]
     pub steps: bool,

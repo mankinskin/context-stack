@@ -71,10 +71,7 @@ pub fn exec_err(
 pub fn unlimited() -> Limits {
     Limits {
         limit: Some(1_000_000),
-        context_width: None,
         label_width: Some(1_000_000),
-        max_depth: None,
-        max_visited: Some(usize::MAX / 2),
     }
 }
 
@@ -123,7 +120,6 @@ pub fn read(
             create,
             save: SavePolicy::Auto,
             steps: false,
-            dry_run: false,
         },
     ) {
         CommandResult::Read(report) => report,
@@ -302,25 +298,6 @@ pub fn brute_offsets(
     (0..=text.len() - query.len())
         .filter(|&i| text[i..i + query.len()] == query[..])
         .collect()
-}
-
-/// The snippet of the match `text[offset..offset + len]` with `context`
-/// chars per side.
-pub fn snippet(
-    text: &[char],
-    offset: usize,
-    len: usize,
-    context: usize,
-) -> Snippet {
-    let left_start = offset.saturating_sub(context);
-    let right_end = (offset + len + context).min(text.len());
-    Snippet {
-        left: char_slice(text, left_start, offset - left_start),
-        matched: char_slice(text, offset, len),
-        right: char_slice(text, offset + len, right_end - offset - len),
-        left_truncated: left_start > 0,
-        right_truncated: right_end < text.len(),
-    }
 }
 
 /// Every distinct nonempty substring of the texts.

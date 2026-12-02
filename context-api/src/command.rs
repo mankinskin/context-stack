@@ -10,8 +10,11 @@
 
 use serde::{
     Deserialize,
+    Deserializer,
     Serialize,
+    de::Error as _,
 };
+use serde_json::Value;
 
 use crate::{
     error::{
@@ -25,8 +28,11 @@ use crate::{
 ts_export! {
     /// A command of the context API. `read` (and `create`, `import`) are the
     /// only commands that add vertices; there is no insert command.
+    /// Unknown fields are rejected, so a removed option never runs as a
+    /// different command.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
     #[serde(tag = "command", rename_all = "snake_case")]
+    #[serde(deny_unknown_fields)]
     pub enum Command {
         // ── lifecycle ────────────────────────────────────────────
         /// Create an empty graph.
@@ -62,9 +68,6 @@ ts_export! {
             /// Include reader steps in the report.
             #[serde(default)]
             steps: bool,
-            /// Read into a copy; report without changing the graph.
-            #[serde(default)]
-            dry_run: bool,
         },
         /// `new` + `read` + save.
         Create {
@@ -96,7 +99,6 @@ ts_export! {
             #[serde(default)]
             limits: Limits,
         },
-        Stats { graph: GraphRef },
         Validate { graph: GraphRef },
         Render {
             graph: GraphRef,
@@ -200,7 +202,6 @@ impl Command {
             | Command::Search { graph, .. }
             | Command::Vertex { graph, .. }
             | Command::Inputs { graph, .. }
-            | Command::Stats { graph }
             | Command::Validate { graph }
             | Command::Render { graph, .. }
             | Command::Export { graph, .. }
@@ -225,8 +226,8 @@ impl Command {
             | Command::Save { .. }
             | Command::Close { .. }
             | Command::Create { .. }
+            | Command::Read { .. }
             | Command::Import { .. } => true,
-            Command::Read { dry_run, .. } => !dry_run,
             _ => false,
         }
     }
@@ -245,7 +246,6 @@ impl Command {
             Command::Search { .. } => "search",
             Command::Vertex { .. } => "vertex",
             Command::Inputs { .. } => "inputs",
-            Command::Stats { .. } => "stats",
             Command::Validate { .. } => "validate",
             Command::Render { .. } => "render",
             Command::Export { .. } => "export",
@@ -268,6 +268,29 @@ impl Command {
     }
 }
 
+/// Error message of a `read` request with `"dry_run": true`.
+pub const DRY_RUN_REMOVED: &str = "`dry_run` was removed: reads always commit";
+
+/// [`Command`] of a request. Clients built before `read`'s `dry_run` was
+/// removed send `"dry_run": false` with every read: it is accepted and
+/// ignored; `true` is refused. Every other unknown field is refused by
+/// [`Command`].
+fn command_compat<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Command, D::Error> {
+    let mut fields = serde_json::Map::deserialize(deserializer)?;
+    if fields.get("command").and_then(Value::as_str) == Some("read") {
+        match fields.remove("dry_run") {
+            None | Some(Value::Bool(false)) => {},
+            Some(Value::Bool(true)) => return Err(D::Error::custom(DRY_RUN_REMOVED)),
+            Some(other) => {
+                return Err(D::Error::custom(format!(
+                    "invalid dry_run {other}: {DRY_RUN_REMOVED}"
+                )));
+            },
+        }
+    }
+    Command::deserialize(Value::Object(fields)).map_err(D::Error::custom)
+}
+
 ts_export! {
     /// A command with an optional client-chosen id, echoed in the response.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -276,6 +299,7 @@ ts_export! {
         #[cfg_attr(feature = "ts-gen", ts(type = "number | null"))]
         pub id: Option<u64>,
         #[serde(flatten)]
+        #[serde(deserialize_with = "command_compat")]
         pub command: Command,
     }
 
@@ -295,7 +319,6 @@ ts_export! {
         Search(SearchResult),
         Vertex(VertexInfo),
         Inputs(InputList),
-        Stats(GraphStats),
         Validation(ValidationReport),
         Render(RenderOutput),
         Export(ExportOutput),

@@ -79,11 +79,11 @@ async fn concurrent_search_during_read() {
     let replies = queries_during_read(|_| {
         vec![
             (
-                "/v1/graphs/g/search?q=quick%20brown&view=contexts".into(),
+                "/v1/graphs/g/search?q=quick%20brown&view=parents".into(),
                 Value::Null,
             ),
             (
-                "/v1/graphs/g/search?q=fox&view=occurrences".into(),
+                "/v1/graphs/g/search?q=fox&view=path".into(),
                 Value::Null,
             ),
         ]

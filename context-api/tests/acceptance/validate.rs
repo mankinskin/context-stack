@@ -1,6 +1,4 @@
-//! `validate` and `stats` on graphs built by `create`.
-
-use std::collections::BTreeMap;
+//! `validate` on graphs built by `create`.
 
 use context_api::{
     Command,
@@ -39,41 +37,4 @@ fn created_graphs_validate() {
         }
     }
     failures.assert_none("validate");
-}
-
-#[test]
-fn stats_histograms_match_the_graph() {
-    let env = Env::new();
-    let mut failures = Failures::default();
-    for (i, corpus) in corpora().iter().enumerate() {
-        let graph = format!("c{i}");
-        create(&env.session, &graph, corpus);
-        let stats = match exec(&env.session, Command::Stats { graph: graph.clone() }) {
-            CommandResult::Stats(stats) => stats,
-            other => panic!("stats: {other:?}"),
-        };
-        let vertices = export(&env.session, &graph).graph.vertices;
-        let mut widths = BTreeMap::new();
-        for key in vertices.keys() {
-            *widths.entry(key.chars().count()).or_insert(0) += 1;
-        }
-        let summary = &stats.summary;
-        failures.check(
-            stats.width_histogram.values().sum::<usize>() == summary.vertex_count
-                && stats.parent_count_histogram.values().sum::<usize>() == summary.vertex_count,
-            || format!("{corpus:?}: histograms do not sum to {}: {stats:?}", summary.vertex_count),
-        );
-        failures.check(stats.width_histogram == widths, || {
-            format!("{corpus:?}: width histogram {:?}, expected {widths:?}", stats.width_histogram)
-        });
-        failures.check(
-            stats.width_histogram.get(&1).copied().unwrap_or(0) == summary.atom_count,
-            || format!("{corpus:?}: atoms {stats:?}"),
-        );
-        let longest = corpus.iter().map(|t| t.chars().count()).max().unwrap();
-        failures.check(stats.max_width == longest, || {
-            format!("{corpus:?}: max width {}", stats.max_width)
-        });
-    }
-    failures.assert_none("stats");
 }

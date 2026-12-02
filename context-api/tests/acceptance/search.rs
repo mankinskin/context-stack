@@ -1,6 +1,6 @@
-//! Plan 1.8 test 3, search completeness: the `occurrences` view equals a
-//! brute-force scan of the input texts, and the outcome is consistent with
-//! it (not found / partial exactly when no input contains the query).
+//! Plan 1.8 test 3, search completeness: the outcome is consistent with a
+//! brute-force scan of the input texts (not found / partial exactly when no
+//! input contains the query); and the `parents` view (plan 1.8 test 4).
 
 use std::collections::{
     BTreeMap,
@@ -14,14 +14,14 @@ use context_api::{
 
 use crate::{
     common::*,
-    corpora::search_corpora,
+    corpora::{
+        random_corpora,
+        search_corpora,
+    },
 };
 
-/// Chars of context per snippet side requested by these tests.
-const CONTEXT: usize = 2;
-
 #[test]
-fn occurrences_equal_brute_force_for_every_substring_and_non_substring() {
+fn outcomes_agree_with_brute_force_for_every_substring_and_non_substring() {
     let env = Env::with(|config| config.keep_open = true);
     let mut failures = Failures::default();
     let mut checked = 0;
@@ -41,21 +41,6 @@ fn occurrences_equal_brute_force_for_every_substring_and_non_substring() {
 }
 
 #[test]
-fn occurrences_report_lines_and_columns_in_chars() {
-    let env = Env::new();
-    let corpus = strings(&["ab\ncab\n\nba", "x\ny ab\nä ab", "ab"]);
-    create(&env.session, "lines", &corpus);
-    let case = Case::new(&env.session, "lines", &corpus);
-    let mut failures = Failures::default();
-    for query in ["ab", "b\n", "\n", "\n\n", "a", "b", "y ab", " ab", "ä", "\nä a", "abz"] {
-        for error in case.check(query) {
-            failures.check(false, || format!("{query:?}: {error}"));
-        }
-    }
-    failures.assert_none("line/column");
-}
-
-#[test]
 fn empty_query_is_not_found_without_unknown_chars() {
     let env = Env::new();
     create(&env.session, "g", &strings(&["abc"]));
@@ -66,6 +51,50 @@ fn empty_query_is_not_found_without_unknown_chars() {
             unknown_chars: vec![]
         }
     );
+}
+
+#[test]
+fn parents_are_the_compositions_containing_the_vertex() {
+    let mut corpora = vec![
+        strings(&["abab", "babab", "aabba"]),
+        strings(&["abcabc", "bcab", "cabca"]),
+        strings(&["aaaa", "aaa"]),
+    ];
+    corpora.extend(random_corpora(0x5eed_0002, 40));
+    let env = Env::with(|config| config.keep_open = true);
+    let mut failures = Failures::default();
+    for (i, corpus) in corpora.iter().enumerate() {
+        let graph = format!("c{i}");
+        create(&env.session, &graph, corpus);
+        let vertices = export(&env.session, &graph).graph.vertices;
+        for query in vertices.keys() {
+            let mut expected: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+            for (owner, cover) in &vertices {
+                for (offset, child) in cover {
+                    if child == query {
+                        expected.entry(owner.clone()).or_default().push(*offset);
+                    }
+                }
+            }
+            let result = search(&env.session, &graph, query, SearchView::Parents, unlimited());
+            let at = |what: String| format!("{corpus:?} / {query:?}: {what}");
+            let Some(parents) = result.parents else {
+                failures.check(false, || at("no parent list".into()));
+                continue;
+            };
+            let mut reported = BTreeMap::new();
+            for parent in &parents {
+                failures.check(!parent.parent.label_truncated, || at("truncated label".into()));
+                if reported.insert(parent.parent.label.clone(), parent.offsets.clone()).is_some() {
+                    failures.check(false, || at(format!("duplicate parent {:?}", parent.parent)));
+                }
+            }
+            failures.check(reported == expected, || {
+                at(format!("parents {reported:?}, expected {expected:?}"))
+            });
+        }
+    }
+    failures.assert_none("parents");
 }
 
 /// Every distinct substring, every right extension of one by a char of
@@ -89,14 +118,11 @@ fn queries(corpus: &[String]) -> BTreeSet<String> {
     queries
 }
 
-/// A graph read from `corpus`, with its input log and vertex set.
+/// A graph read from `corpus`, with its vertex set.
 struct Case<'a> {
     session: &'a Session,
     graph: &'a str,
     texts: Vec<Vec<char>>,
-    /// Input id → position in the corpus.
-    positions: BTreeMap<u32, usize>,
-    records: Vec<InputRecord>,
     vertices: BTreeSet<String>,
 }
 
@@ -106,15 +132,11 @@ impl<'a> Case<'a> {
         graph: &'a str,
         corpus: &[String],
     ) -> Self {
-        let records = inputs(session, graph);
-        assert_eq!(records.len(), corpus.len(), "{graph}: one input per text");
-        let positions = records.iter().enumerate().map(|(pos, r)| (r.id, pos)).collect();
+        assert_eq!(inputs(session, graph).len(), corpus.len(), "{graph}: one input per text");
         Self {
             session,
             graph,
             texts: corpus.iter().map(|t| t.chars().collect()).collect(),
-            positions,
-            records,
             vertices: export(session, graph).graph.vertices.into_keys().collect(),
         }
     }
@@ -134,11 +156,7 @@ impl<'a> Case<'a> {
         query: &str,
     ) -> Vec<String> {
         let mut errors = Vec::new();
-        let limits = Limits {
-            context_width: Some(CONTEXT),
-            ..unlimited()
-        };
-        let result = search(self.session, self.graph, query, SearchView::Occurrences, limits);
+        let result = search(self.session, self.graph, query, SearchView::Summary, unlimited());
         let q: Vec<char> = query.chars().collect();
         if result.query != query {
             errors.push(format!("result.query = {:?}", result.query));
@@ -210,68 +228,6 @@ impl<'a> Case<'a> {
             },
         }
 
-        let items = match &result.occurrences {
-            Some(list) => {
-                let count = list.items.len();
-                if list.total != Some(count) || list.truncated {
-                    errors.push(format!(
-                        "total {:?}, truncated {}, {count} items",
-                        list.total, list.truncated
-                    ));
-                }
-                list.items.as_slice()
-            },
-            None if expected.is_empty() => &[],
-            None => {
-                errors.push("no occurrence list".into());
-                &[]
-            },
-        };
-        let mut found = BTreeSet::new();
-        for item in items {
-            let Some(&pos) = self.positions.get(&item.input_id) else {
-                errors.push(format!("unknown input id {}", item.input_id));
-                continue;
-            };
-            if !found.insert((pos, item.offset)) {
-                errors.push(format!("duplicate occurrence {}@{}", item.input_id, item.offset));
-            }
-            let text = &self.texts[pos];
-            if item.offset + q.len() > text.len() {
-                continue;
-            }
-            let expected_item = OccurrenceItem {
-                input_id: item.input_id,
-                label: self.records[pos].label.clone(),
-                offset: item.offset,
-                line: 1 + text[..item.offset].iter().filter(|&&c| c == '\n').count(),
-                column: 1 + item.offset
-                    - text[..item.offset]
-                        .iter()
-                        .rposition(|&c| c == '\n')
-                        .map_or(0, |newline| newline + 1),
-                snippet: snippet(text, item.offset, q.len(), CONTEXT),
-            };
-            if *item != expected_item {
-                errors.push(format!("occurrence {item:?}, expected {expected_item:?}"));
-            }
-        }
-        if found != expected {
-            errors.push(format!("occurrences {found:?} (input position, offset), expected {expected:?}"));
-        }
-        let ordered: Vec<(u32, usize)> = items.iter().map(|i| (i.input_id, i.offset)).collect();
-        if !ordered.is_sorted() {
-            errors.push("occurrences not ordered by input id, offset".into());
-        }
-        if let Some(list) = &result.occurrences {
-            let with_matches = expected.iter().map(|(pos, _)| pos).collect::<BTreeSet<_>>().len();
-            if list.inputs_with_matches != with_matches {
-                errors.push(format!(
-                    "inputs_with_matches {}, expected {with_matches}",
-                    list.inputs_with_matches
-                ));
-            }
-        }
         errors
     }
 }

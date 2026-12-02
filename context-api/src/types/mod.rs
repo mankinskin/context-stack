@@ -6,40 +6,12 @@
 
 pub mod logs;
 
-use std::collections::BTreeMap;
-
 use serde::{
     Deserialize,
     Serialize,
 };
 
 use crate::ts_export;
-
-/// Integer-keyed maps: JSON object keys are strings, and inside the
-/// flattened [`crate::Response`] serde cannot parse them as integers, so
-/// the keys are read as strings and parsed here.
-mod histogram {
-    use std::collections::BTreeMap;
-
-    use serde::{
-        Deserialize,
-        Deserializer,
-        de::Error,
-    };
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D
-    ) -> Result<BTreeMap<usize, usize>, D::Error> {
-        BTreeMap::<String, usize>::deserialize(deserializer)?
-            .into_iter()
-            .map(|(key, count)| {
-                key.parse().map(|key| (key, count)).map_err(|_| {
-                    D::Error::custom(format!("invalid histogram key '{key}'"))
-                })
-            })
-            .collect()
-    }
-}
 
 /// A graph: a name in the store (`<store>/<name>.ctx`) or a path ending in
 /// `.ctx`.
@@ -143,28 +115,19 @@ ts_export! {
         Summary,
         /// The search response: coverage, span and start/end paths.
         Path,
-        /// Distinct ancestors containing the match, narrowest first.
-        Contexts,
-        /// Positions of the query in the read inputs.
-        Occurrences,
         /// Direct parents of the matched vertex.
         Parents,
     }
 
-    /// Result size and work limits; `None` takes the session default.
+    /// Result size limits; `None` takes the session default. Unknown
+    /// fields (limits of older clients) are ignored.
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
     #[serde(default)]
     pub struct Limits {
-        /// Maximum number of items (contexts, occurrences, parents, inputs).
+        /// Maximum number of items (parents, inputs).
         pub limit: Option<usize>,
-        /// Chars of context on each side of a snippet.
-        pub context_width: Option<usize>,
         /// Maximum label length in chars.
         pub label_width: Option<usize>,
-        /// Maximum number of parent steps from the match.
-        pub max_depth: Option<usize>,
-        /// Work budget: visited `(ancestor, offset)` pairs.
-        pub max_visited: Option<usize>,
     }
 
     /// Outcome of a search, included in every view.
@@ -195,10 +158,6 @@ ts_export! {
         pub outcome: SearchOutcome,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub path: Option<PathInfo>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub contexts: Option<ContextList>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub occurrences: Option<OccurrenceList>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub parents: Option<Vec<ParentInfo>>,
     }
@@ -239,58 +198,6 @@ ts_export! {
         pub generation: u64,
     }
 
-    /// Text around a match.
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-    pub struct Snippet {
-        pub left: String,
-        pub matched: String,
-        pub right: String,
-        /// More text precedes `left`.
-        pub left_truncated: bool,
-        /// More text follows `right`.
-        pub right_truncated: bool,
-    }
-
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-    pub struct ContextItem {
-        pub ancestor: TokenInfo,
-        /// Offsets of the match inside the ancestor, ascending.
-        pub offsets: Vec<usize>,
-        /// Snippet at the first offset.
-        pub snippet: Snippet,
-    }
-
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-    pub struct ContextList {
-        /// Number of distinct ancestors; `None` if the work budget was hit.
-        pub total: Option<usize>,
-        pub truncated: bool,
-        pub items: Vec<ContextItem>,
-    }
-
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-    pub struct OccurrenceItem {
-        pub input_id: u32,
-        pub label: String,
-        /// Char offset in the input.
-        pub offset: usize,
-        /// 1-based line and column (chars) of the offset.
-        pub line: usize,
-        pub column: usize,
-        pub snippet: Snippet,
-    }
-
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-    pub struct OccurrenceList {
-        /// Number of occurrences in all inputs; `None` if the work budget
-        /// was hit.
-        pub total: Option<usize>,
-        pub truncated: bool,
-        pub inputs_with_matches: usize,
-        /// Ordered by input id, then offset.
-        pub items: Vec<OccurrenceItem>,
-    }
-
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
     pub struct ParentInfo {
         pub parent: TokenInfo,
@@ -321,20 +228,6 @@ ts_export! {
         pub open: bool,
         /// Unsaved changes in this session.
         pub dirty: bool,
-    }
-
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-    pub struct GraphStats {
-        pub summary: GraphSummary,
-        pub max_width: usize,
-        /// Width → number of vertices.
-        #[serde(deserialize_with = "histogram::deserialize")]
-        pub width_histogram: BTreeMap<usize, usize>,
-        /// Parent occurrence count → number of vertices.
-        #[serde(deserialize_with = "histogram::deserialize")]
-        pub parent_count_histogram: BTreeMap<usize, usize>,
-        /// Average number of occurrences per composition.
-        pub avg_composition_size: f64,
     }
 
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -420,9 +313,8 @@ ts_export! {
         pub skipped: Vec<String>,
         pub vertex_count_before: usize,
         pub vertex_count_after: usize,
-        /// `None` if the save was deferred or this was a dry run.
+        /// `None` if the save was deferred.
         pub saved: Option<SaveReport>,
-        pub dry_run: bool,
     }
 
     // ---------------------------------------------------------------

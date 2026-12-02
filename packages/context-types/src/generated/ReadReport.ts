@@ -8,6 +8,6 @@ export type ReadReport = { graph: string, inputs: Array<ReadInputReport>,
  */
 skipped: Array<string>, vertex_count_before: number, vertex_count_after: number, 
 /**
- * `None` if the save was deferred or this was a dry run.
+ * `None` if the save was deferred.
  */
-saved: SaveReport | null, dry_run: boolean, };
+saved: SaveReport | null, };

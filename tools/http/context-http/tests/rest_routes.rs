@@ -4,7 +4,10 @@
 mod common;
 
 use common::*;
-use context_api::ErrorKind;
+use context_api::{
+    command::DRY_RUN_REMOVED,
+    ErrorKind,
+};
 use context_http::status_for;
 use reqwest::StatusCode;
 use serde_json::json;
@@ -127,7 +130,7 @@ async fn rest_routes() {
 async fn search_and_render_routes() {
     let server = server_with_graph().await;
 
-    let (status, search) = server.get("/v1/graphs/g/search?q=bca&view=contexts&limit=5&width=3").await;
+    let (status, search) = server.get("/v1/graphs/g/search?q=bca&view=parents&limit=5").await;
     assert_eq!(status, StatusCode::OK, "{search}");
     assert_eq!(ok(&search, "search")["query"], "bca");
     let (status, search) = server.get("/v1/graphs/g/search?q=bca").await;
@@ -167,6 +170,71 @@ async fn search_and_render_routes() {
     let (status, _) = server.get("/v1/graphs/big/render?format=dot&force=true").await;
     assert_eq!(status, StatusCode::OK);
 
+    server.stop().await;
+}
+
+/// The removed search views and the `stats` command are unknown variants;
+/// unknown command fields and query parameters are rejected.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn removed_views_and_commands_are_bad_requests() {
+    let server = server_with_graph().await;
+    for view in ["contexts", "occurrences"] {
+        let (status, reply) = server.get(&format!("/v1/graphs/g/search?q=bca&view={view}")).await;
+        assert_eq!((status, error_kind(&reply)), (StatusCode::BAD_REQUEST, "invalid_input"), "{view}");
+        let (status, reply) = server
+            .execute(json!({ "command": "search", "graph": "g", "query": "bca", "view": view }))
+            .await;
+        assert_eq!((status, error_kind(&reply)), (StatusCode::BAD_REQUEST, "invalid_input"), "{view}");
+    }
+    let (status, reply) = server.execute(json!({ "command": "stats", "graph": "g" })).await;
+    assert_eq!((status, error_kind(&reply)), (StatusCode::BAD_REQUEST, "invalid_input"));
+
+    // The removed `dry_run: true` is rejected, not ignored.
+    let (_, before) = server.get("/v1/graphs/g").await;
+    let (status, reply) = server
+        .execute(json!({
+            "command": "read",
+            "graph": "g",
+            "dry_run": true,
+            "inputs": [{ "kind": "text", "text": "xyzxyz" }],
+        }))
+        .await;
+    assert_eq!((status, error_kind(&reply)), (StatusCode::BAD_REQUEST, "invalid_input"));
+    assert!(reply["error"]["message"].as_str().unwrap().contains(DRY_RUN_REMOVED), "{reply}");
+    let (_, after) = server.get("/v1/graphs/g").await;
+    assert_eq!(after, before);
+
+    // Typed routes refuse unknown query parameters too.
+    let (status, reply) = server.post_text("/v1/graphs/g/read?dry_run=true", "xyzxyz").await;
+    assert_eq!((status, error_kind(&reply)), (StatusCode::BAD_REQUEST, "invalid_input"));
+    assert!(reply["error"]["message"].as_str().unwrap().contains(DRY_RUN_REMOVED), "{reply}");
+    let (_, after) = server.get("/v1/graphs/g").await;
+    assert_eq!(after, before);
+    // `dry_run: false` of older clients is ignored: the reads commit.
+    let inputs = |info: &serde_json::Value| ok(info, "graph")["input_count"].as_u64().unwrap();
+    let (status, reply) = server.post_text("/v1/graphs/g/read?dry_run=false", "xyzxyz").await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let (status, reply) = server
+        .execute(json!({
+            "command": "read",
+            "graph": "g",
+            "dry_run": false,
+            "inputs": [{ "kind": "text", "text": "xyzxyz" }],
+        }))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let (_, after) = server.get("/v1/graphs/g").await;
+    assert_eq!(inputs(&after), inputs(&before) + 2);
+    for path in [
+        "/v1/graphs/g/search?q=bca&width=3",
+        "/v1/graphs/g/render?format=dot&max_depth=1",
+        "/v1/graphs/g?stats=true",
+        "/v1/graphs/g/vertex/bca?limit=1",
+        "/v1/graphs?all=1",
+    ] {
+        let (status, reply) = server.get(path).await;
+        assert_eq!((status, error_kind(&reply)), (StatusCode::BAD_REQUEST, "invalid_input"), "{path}");
+    }
     server.stop().await;
 }
 

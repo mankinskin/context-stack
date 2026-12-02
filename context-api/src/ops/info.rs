@@ -1,4 +1,4 @@
-//! Read-only graph queries: inputs, stats, vertex, validate.
+//! Read-only graph queries: inputs, vertex, validate.
 
 use std::collections::{
     BTreeMap,
@@ -7,7 +7,6 @@ use std::collections::{
 
 use context_trace::{
     HasVertexIndex,
-    Wide,
     VertexIndex,
     positioned::{
         CompositionRead,
@@ -27,8 +26,6 @@ use super::{
 use crate::{
     error::ApiError,
     types::{
-        GraphStats,
-        GraphSummary,
         InputList,
         Limits,
         OccurrenceInfo,
@@ -47,37 +44,6 @@ pub(crate) fn inputs(
     InputList {
         total: view.meta.inputs.len(),
         items: view.meta.inputs.iter().take(limit).cloned().collect(),
-    }
-}
-
-pub(crate) fn stats(
-    view: &View<'_>,
-    summary: GraphSummary,
-) -> GraphStats {
-    let mut width_histogram = BTreeMap::new();
-    let mut parent_count_histogram = BTreeMap::new();
-    let mut max_width = 0;
-    let (mut composites, mut occurrences) = (0usize, 0usize);
-    for vertex in view.graph.vertices() {
-        let width = vertex.width().0;
-        max_width = max_width.max(width);
-        *width_histogram.entry(width).or_insert(0) += 1;
-        *parent_count_histogram.entry(vertex.parent_count()).or_insert(0) += 1;
-        if let NodeRef::Composite(composition) = vertex.node() {
-            composites += 1;
-            occurrences += composition.len();
-        }
-    }
-    GraphStats {
-        summary,
-        max_width,
-        width_histogram,
-        parent_count_histogram,
-        avg_composition_size: if composites == 0 {
-            0.0
-        } else {
-            occurrences as f64 / composites as f64
-        },
     }
 }
 
