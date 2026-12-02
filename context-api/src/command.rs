@@ -10,8 +10,11 @@
 
 use serde::{
     Deserialize,
+    Deserializer,
     Serialize,
+    de::Error as _,
 };
+use serde_json::Value;
 
 use crate::{
     error::{
@@ -265,6 +268,29 @@ impl Command {
     }
 }
 
+/// Error message of a `read` request with `"dry_run": true`.
+pub const DRY_RUN_REMOVED: &str = "`dry_run` was removed: reads always commit";
+
+/// [`Command`] of a request. Clients built before `read`'s `dry_run` was
+/// removed send `"dry_run": false` with every read: it is accepted and
+/// ignored; `true` is refused. Every other unknown field is refused by
+/// [`Command`].
+fn command_compat<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Command, D::Error> {
+    let mut fields = serde_json::Map::deserialize(deserializer)?;
+    if fields.get("command").and_then(Value::as_str) == Some("read") {
+        match fields.remove("dry_run") {
+            None | Some(Value::Bool(false)) => {},
+            Some(Value::Bool(true)) => return Err(D::Error::custom(DRY_RUN_REMOVED)),
+            Some(other) => {
+                return Err(D::Error::custom(format!(
+                    "invalid dry_run {other}: {DRY_RUN_REMOVED}"
+                )));
+            },
+        }
+    }
+    Command::deserialize(Value::Object(fields)).map_err(D::Error::custom)
+}
+
 ts_export! {
     /// A command with an optional client-chosen id, echoed in the response.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -273,6 +299,7 @@ ts_export! {
         #[cfg_attr(feature = "ts-gen", ts(type = "number | null"))]
         pub id: Option<u64>,
         #[serde(flatten)]
+        #[serde(deserialize_with = "command_compat")]
         pub command: Command,
     }
 

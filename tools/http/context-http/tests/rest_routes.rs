@@ -4,7 +4,10 @@
 mod common;
 
 use common::*;
-use context_api::ErrorKind;
+use context_api::{
+    command::DRY_RUN_REMOVED,
+    ErrorKind,
+};
 use context_http::status_for;
 use reqwest::StatusCode;
 use serde_json::json;
@@ -186,7 +189,7 @@ async fn removed_views_and_commands_are_bad_requests() {
     let (status, reply) = server.execute(json!({ "command": "stats", "graph": "g" })).await;
     assert_eq!((status, error_kind(&reply)), (StatusCode::BAD_REQUEST, "invalid_input"));
 
-    // An unknown field (the removed `dry_run`) is rejected, not ignored.
+    // The removed `dry_run: true` is rejected, not ignored.
     let (_, before) = server.get("/v1/graphs/g").await;
     let (status, reply) = server
         .execute(json!({
@@ -197,16 +200,31 @@ async fn removed_views_and_commands_are_bad_requests() {
         }))
         .await;
     assert_eq!((status, error_kind(&reply)), (StatusCode::BAD_REQUEST, "invalid_input"));
-    assert!(reply["error"]["message"].as_str().unwrap().contains("dry_run"), "{reply}");
+    assert!(reply["error"]["message"].as_str().unwrap().contains(DRY_RUN_REMOVED), "{reply}");
     let (_, after) = server.get("/v1/graphs/g").await;
     assert_eq!(after, before);
 
     // Typed routes refuse unknown query parameters too.
     let (status, reply) = server.post_text("/v1/graphs/g/read?dry_run=true", "xyzxyz").await;
     assert_eq!((status, error_kind(&reply)), (StatusCode::BAD_REQUEST, "invalid_input"));
-    assert!(reply["error"]["message"].as_str().unwrap().contains("dry_run"), "{reply}");
+    assert!(reply["error"]["message"].as_str().unwrap().contains(DRY_RUN_REMOVED), "{reply}");
     let (_, after) = server.get("/v1/graphs/g").await;
     assert_eq!(after, before);
+    // `dry_run: false` of older clients is ignored: the reads commit.
+    let inputs = |info: &serde_json::Value| ok(info, "graph")["input_count"].as_u64().unwrap();
+    let (status, reply) = server.post_text("/v1/graphs/g/read?dry_run=false", "xyzxyz").await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let (status, reply) = server
+        .execute(json!({
+            "command": "read",
+            "graph": "g",
+            "dry_run": false,
+            "inputs": [{ "kind": "text", "text": "xyzxyz" }],
+        }))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let (_, after) = server.get("/v1/graphs/g").await;
+    assert_eq!(inputs(&after), inputs(&before) + 2);
     for path in [
         "/v1/graphs/g/search?q=bca&width=3",
         "/v1/graphs/g/render?format=dot&max_depth=1",

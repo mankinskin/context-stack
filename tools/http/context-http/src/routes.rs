@@ -41,6 +41,7 @@ use axum::{
     Router,
 };
 use context_api::{
+    command::DRY_RUN_REMOVED,
     types::{
         Gate,
         Input,
@@ -576,7 +577,11 @@ async fn read(
     raw: Result<Bytes, BytesRejection>,
 ) -> HttpResponse {
     let request: Result<Request, Rejected> = (|| {
-        known_params(&params, &["split", "id", "label", "create"])?;
+        known_params(&params, &["split", "id", "label", "create", "dry_run"])?;
+        // Removed; `false` from older clients is accepted and ignored.
+        if bool_param(&params, "dry_run")? {
+            return Err(bad_request(DRY_RUN_REMOVED));
+        }
         let raw = body(raw)?;
         let text = String::from_utf8(Vec::from(raw)).map_err(|err| {
             bad_request(format!("request body is not valid UTF-8: {err}"))

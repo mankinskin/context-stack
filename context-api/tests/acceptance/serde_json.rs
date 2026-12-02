@@ -1,6 +1,7 @@
 //! JSON shapes of the wire protocol (plan D6, 1.4).
 
 use context_api::{
+    command::DRY_RUN_REMOVED,
     types::*,
     ApiError,
     Command,
@@ -231,21 +232,40 @@ fn read_progress_events_are_backward_compatible() {
     }
 }
 
-/// Unknown command fields are errors: the removed `dry_run` must not run a
-/// real read.
+/// Unknown command fields are errors. Older clients send the removed
+/// `"dry_run": false` with every read: it is ignored and the read commits;
+/// `true` is refused.
 #[test]
 fn unknown_command_fields_are_rejected() {
     let env = Env::new();
     create(&env.session, "g", &strings(&["abab"]));
     let before = info(&env.session, "g");
-    for request in [
-        r#"{"id":1,"command":"read","graph":"g","inputs":[{"kind":"text","text":"xyz"}],"dry_run":true}"#,
-        r#"{"command":"info","graph":"g","bogus":1}"#,
+    let read = |dry_run: Value| {
+        json!({
+            "id": 1,
+            "command": "read",
+            "graph": "g",
+            "inputs": [{ "kind": "text", "text": "xyz" }],
+            "dry_run": dry_run,
+        })
+    };
+    for (request, message) in [
+        (read(json!(true)), DRY_RUN_REMOVED),
+        (read(json!("no")), DRY_RUN_REMOVED),
+        (json!({ "command": "info", "graph": "g", "bogus": 1 }), "unknown field `bogus`"),
+        (json!({ "command": "read", "graph": "g", "inputs": [], "bogus": 1 }), "unknown field `bogus`"),
     ] {
-        let error = ::serde_json::from_str::<Request>(request).unwrap_err();
-        assert!(error.to_string().contains("unknown field"), "{request}: {error}");
+        let error = ::serde_json::from_value::<Request>(request.clone()).unwrap_err();
+        assert!(error.to_string().contains(message), "{request}: {error}");
     }
-    let request: Request = ::serde_json::from_str(r#"{"id":1,"command":"info","graph":"g"}"#).unwrap();
-    assert_eq!(request, Request::with_id(1, Command::Info { graph: "g".into() }));
     assert_eq!(info(&env.session, "g"), before);
+
+    let request: Request = ::serde_json::from_value(read(json!(false))).unwrap();
+    assert_eq!(request.id, Some(1));
+    assert!(!::serde_json::to_string(&request).unwrap().contains("dry_run"));
+    let response = env.session.execute(request);
+    assert!(response.is_ok(), "{response:?}");
+    let after = info(&env.session, "g");
+    assert_eq!(after.input_count, before.input_count + 1);
+    assert!(after.vertex_count > before.vertex_count);
 }

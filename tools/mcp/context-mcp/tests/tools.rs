@@ -11,6 +11,7 @@ use std::{
 
 use context_api::{
     Request,
+    command::DRY_RUN_REMOVED,
     Session,
     SessionConfig,
 };
@@ -350,12 +351,22 @@ async fn removed_views_and_commands_are_rejected() {
     ] {
         let (text, is_error) = call_text(&client, tool, arguments).await;
         assert!(
-            is_error && (text.contains("unknown variant") || text.contains("unknown field `dry_run`")),
+            is_error && (text.contains("unknown variant") || text.contains(DRY_RUN_REMOVED)),
             "{tool}: {text}"
         );
     }
     let (info, _) = call(&client, "context_graph_info", json!({"graph": "g"})).await;
     assert_eq!(info["ok"]["graph"]["input_count"], 1, "{info}");
+    // Older clients send `dry_run: false` with every read: ignored.
+    let (read, err) = call(
+        &client,
+        "context_execute",
+        json!({"command": "read", "graph": "g", "inputs": [{"kind": "text", "text": "xyz"}], "dry_run": false}),
+    )
+    .await;
+    assert!(!err, "{read}");
+    let (info, _) = call(&client, "context_graph_info", json!({"graph": "g"})).await;
+    assert_eq!(info["ok"]["graph"]["input_count"], 2, "{info}");
     client.cancel().await.unwrap();
 }
 
