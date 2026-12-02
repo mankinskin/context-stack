@@ -171,7 +171,7 @@ async fn search_and_render_routes() {
 }
 
 /// The removed search views and the `stats` command are unknown variants;
-/// unknown command fields are rejected.
+/// unknown command fields and query parameters are rejected.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn removed_views_and_commands_are_bad_requests() {
     let server = server_with_graph().await;
@@ -200,6 +200,23 @@ async fn removed_views_and_commands_are_bad_requests() {
     assert!(reply["error"]["message"].as_str().unwrap().contains("dry_run"), "{reply}");
     let (_, after) = server.get("/v1/graphs/g").await;
     assert_eq!(after, before);
+
+    // Typed routes refuse unknown query parameters too.
+    let (status, reply) = server.post_text("/v1/graphs/g/read?dry_run=true", "xyzxyz").await;
+    assert_eq!((status, error_kind(&reply)), (StatusCode::BAD_REQUEST, "invalid_input"));
+    assert!(reply["error"]["message"].as_str().unwrap().contains("dry_run"), "{reply}");
+    let (_, after) = server.get("/v1/graphs/g").await;
+    assert_eq!(after, before);
+    for path in [
+        "/v1/graphs/g/search?q=bca&width=3",
+        "/v1/graphs/g/render?format=dot&max_depth=1",
+        "/v1/graphs/g?stats=true",
+        "/v1/graphs/g/vertex/bca?limit=1",
+        "/v1/graphs?all=1",
+    ] {
+        let (status, reply) = server.get(path).await;
+        assert_eq!((status, error_kind(&reply)), (StatusCode::BAD_REQUEST, "invalid_input"), "{path}");
+    }
     server.stop().await;
 }
 
