@@ -59,11 +59,22 @@ All routes are under `/v1`. Unless noted, the body is the `Response` JSON
 | `GET /v1/health` | `{"status":"ok","version":..,"graphs_open":[..]}` (no auth) |
 | `GET /v1/graphs` | `list` |
 | `GET /v1/graphs/{g}` | `info` |
-| `GET /v1/graphs/{g}/search?q=&view=&limit=&width=` | `search` (`view`: `summary`, `path`, `contexts`, `occurrences`, `parents`; `width` = context width) |
-| `GET /v1/graphs/{g}/vertex/{ref}` | `vertex`; digits select an index, anything else the vertex text |
-| `GET /v1/graphs/{g}/render?format=&root=&depth=&force=` | `render`; raw body: `dot` → `text/vnd.graphviz`, `ascii`/`ascii_dag`/`mermaid` → `text/plain; charset=utf-8`, `json` → the `Response` JSON |
+| `GET /v1/graphs/{g}/search?q=&view=&limit=&label_width=` | `search` (`view`: `summary`, `path`, `parents`) |
+| `GET /v1/graphs/{g}/vertex/{ref}?label_width=&span=` | `vertex`; digits select an index, anything else the vertex text; `span=A..B` labels the vertex with its chars `A..B` |
+| `GET /v1/graphs/{g}/render?format=&root=&depth=&force=&label_width=` | `render`; raw body: `dot` → `text/vnd.graphviz`, `ascii`/`ascii_dag`/`mermaid` → `text/plain; charset=utf-8`, `json` → the `Response` JSON |
 | `POST /v1/graphs/{g}/read?label=&split=&create=&id=` | `read` of the `text/plain` body (UTF-8) as one input source (`split`: `none`, `lines`, `paragraphs`); `id` (a `u64`, optional) tags the request: its `read_progress` events and the response carry it (an invalid id → 400 `invalid_input`) |
 | `POST /v1/graphs/{g}/save` | `save` |
+
+`label_width` is a number of chars (default 80) or `full`. `/v1/execute`
+and the `/v1/graphs…` routes reject query parameters they do not know
+with 400 `invalid_input`
+(`unknown query parameter width; expected q, view, limit, label_width`);
+routes without parameters (`/v1/graphs`, `/v1/graphs/{g}`, `save`,
+`execute`) take none. `read` still accepts `dry_run=false` from older
+clients; `dry_run=true` is refused (400, "`dry_run` was removed: reads
+always commit"). `POST /v1/execute` and the WebSocket follow the
+[context-api compatibility rules](../../../context-api/README.md#compatibility):
+unknown command fields are refused, unknown `limits` fields are ignored.
 
 Status codes by error kind: `invalid_input` 400, `forbidden` 403,
 `not_found` 404, `already_exists`/`locked` 409, `too_large` 413 (render gate
@@ -76,7 +87,9 @@ curl -s $URL/v1/health
 curl -s $URL/v1/execute -d '{"command":"new","graph":"corpus"}'
 curl -s --data-binary @book.txt "$URL/v1/graphs/corpus/read?label=book.txt&split=paragraphs"
 curl -s $URL/v1/graphs/corpus | jq .ok.graph
-curl -s "$URL/v1/graphs/corpus/search?q=brown%20fox&view=occurrences&limit=10" | jq
+curl -s "$URL/v1/graphs/corpus/search?q=brown%20fox&view=parents&limit=10" | jq
+curl -s "$URL/v1/graphs/corpus/vertex/36?label_width=full" | jq -r .ok.vertex.token.label
+curl -s "$URL/v1/graphs/corpus/vertex/36?span=0..200" | jq -r .ok.vertex.token.label
 curl -s "$URL/v1/graphs/corpus/render?format=dot&root=brown%20fox&depth=2" | dot -Tsvg > fox.svg
 curl -s -X POST $URL/v1/graphs/corpus/save
 # with a token
@@ -90,7 +103,7 @@ Text frames, one JSON message per frame. Authentication: the
 
 ```jsonc
 // client → server
-{"id": 1, "command": "search", "graph": "corpus", "query": "brown fox", "view": "contexts"}
+{"id": 1, "command": "search", "graph": "corpus", "query": "brown fox", "view": "parents"}
 {"id": 2, "subscribe": {"graph": "corpus", "topics": ["graph_changed", "read_progress"]}}
 {"id": 3, "unsubscribe": {"graph": "corpus"}}
 
@@ -109,7 +122,7 @@ Text frames, one JSON message per frame. Authentication: the
   out of order (a query finishes before an earlier long read).
 - `subscribe` without `topics` subscribes to all (`graph_changed`,
   `read_progress`, `saved`); `unsubscribe` without `graph` drops all.
-- `read_progress` reports a running `read`/`create` (also a dry run) of
+- `read_progress` reports a running `read`/`create` of
   the request with id `request` (absent for requests without id): `input`
   (index after splitting), `chars`/`total` of that input, and — omitted by
   older servers, so optional — `phase` (`reading`, or `saving` once before
