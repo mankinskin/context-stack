@@ -39,11 +39,11 @@ session.execute(Request::new(create)).into_result()?;
 let search = Command::Search {
     graph: "notes".into(),
     query: "brown".into(),
-    view: SearchView::Occurrences,
+    view: SearchView::Parents,
     limits: Default::default(),
 };
 if let CommandResult::Search(result) = session.execute(Request::new(search)).into_result()? {
-    println!("{:?}", result.occurrences);
+    println!("{:?} in {:?} parents", result.outcome, result.parents_total);
 }
 ```
 
@@ -51,9 +51,9 @@ JSON (all transports):
 
 ```jsonc
 // request
-{"id": 1, "command": "search", "graph": "notes", "query": "brown", "view": "contexts"}
+{"id": 1, "command": "search", "graph": "notes", "query": "brown", "view": "parents", "limits": {"limit": 5}}
 // success
-{"id": 1, "ok": {"search": {"graph": "notes", "query": "brown", "outcome": {...}, "contexts": {...}}}}
+{"id": 1, "ok": {"search": {"graph": "notes", "query": "brown", "outcome": {...}, "parents": [...], "parents_total": 1}}}
 // failure
 {"id": 1, "error": {"kind": "not_found", "message": "graph 'x' not found", "hint": "..."}}
 ```
@@ -62,9 +62,9 @@ JSON (all transports):
 
 | Command | Purpose |
 |---|---|
-| `new`, `create`, `read` | create an empty graph; create from inputs; read inputs (`text`, or `file` below `allow_fs`) with optional `split` (`lines`, `paragraphs`), `dry_run`, `steps`, `save` policy |
-| `search` | find a query; views `summary`, `path` (the search response), `contexts` (ancestors containing the match, narrowest first), `occurrences` (positions in the read inputs with line, column and snippet), `parents` |
-| `vertex`, `inputs`, `info`, `stats`, `validate` | inspect a vertex (by index or text), the input log, counts, histograms, structural and retention checks |
+| `new`, `create`, `read` | create an empty graph; create from inputs; read inputs (`text`, or `file` below `allow_fs`) with optional `split` (`lines`, `paragraphs`), `steps`, `save` policy |
+| `search` | find a query; views `summary` (the outcome), `path` (the search response), `parents` (direct parents of the matched vertex, with offsets) |
+| `vertex`, `inputs`, `info`, `validate` | inspect a vertex (by index or text): label, composition, parents and the inputs it is the whole of; the input log; the counts stored in the graph header; structural and retention checks |
 | `render` | `ascii`, `ascii_dag`, `dot`, `mermaid`, `json` of the graph or of the descendants of `root` (with `depth`), behind a size gate |
 | `export`, `import` | v3 interchange JSON (the oracle format, gated) or the native `.ctx` bytes |
 | `list`, `delete`, `save`, `close` | store and session lifecycle |
@@ -72,12 +72,42 @@ JSON (all transports):
 
 Search outcomes: `not_found` (unknown chars or empty query), `vertex` (the
 query is a vertex), `in_host` (the query occurs inside its narrowest host),
-`partial` (only a query prefix is in the graph). Result lists honour
-`Limits` (`limit`, `context_width`, `label_width`, `max_depth`,
-`max_visited`) and report `truncated` / `total`.
+`partial` (only a query prefix is in the graph).
+
+`Limits` (field `limits` of `search`, `vertex`, `inputs`, `render`):
+
+| Field | Applies to | Meaning |
+|---|---|---|
+| `limit` | `search` parents (default 50), `vertex` parents (default all), `inputs` | number of listed items; `parents_total` / `total` report the full count |
+| `label_width` | every vertex label (`TokenInfo`) | chars (default 80) or `"full"` for the whole text; a cut label has `label_truncated: true`. `inputs` labels each input's vertex (`vertex` field) only when it is given |
+| `span` | `vertex` | `{"start": A, "end": B}`: the label is chars `A..B` of the vertex (end exclusive); a span beyond the vertex width is an `invalid_input` error naming the width |
+
+```jsonc
+{"command": "vertex", "graph": "notes", "vertex": "#3", "limits": {"label_width": "full"}}
+{"command": "vertex", "graph": "notes", "vertex": "#3", "limits": {"span": {"start": 4, "end": 9}}}
+{"command": "inputs", "graph": "notes", "limits": {"limit": 1, "label_width": 200}}
+```
+
+`render` draws only stored edges: below `root` down to `depth` child steps;
+when the depth cut the graph, the ASCII drawings list the vertices they
+stopped at as "Leaves (not expanded):" instead of "Atoms:".
 
 The render gate defaults to 64 vertices and 4 096 label characters;
 `Gate::force` lifts it, except for the session's `render_cap`.
+
+### Compatibility
+
+- Commands reject unknown fields (`invalid_input`), so a removed option
+  never runs silently as a different command. Removed by
+  [20261202_PLAN_TRANSPORT_SCOPE](agents/plans/20261202_PLAN_TRANSPORT_SCOPE.md):
+  the search views `contexts` and `occurrences`, the `stats` command and
+  `read`'s `dry_run`.
+- `read` still accepts `"dry_run": false` from older clients and ignores
+  it; `"dry_run": true` fails with "`dry_run` was removed: reads always
+  commit".
+- `Limits` ignores unknown fields, so old clients sending
+  `limits.max_visited`, `context_width` or `max_depth` keep working.
+- `label_width` accepts a number (as before) or `"full"`.
 
 ## Storage
 
@@ -107,7 +137,7 @@ The render gate defaults to 64 vertices and 4 096 label characters;
 | `keep_open` | false: open, run, close per command | true: graphs stay open (exclusive lock) |
 | `save` | `OnWrite` | `OnWrite` or `Manual` (save on `save`, `close`, `shutdown`) |
 | `allow_fs` | `None` (the CLI reads files itself) | directory for `file` inputs and path graph refs |
-| `render_cap`, `max_visited_cap` | — | hard limits for remote clients |
+| `render_cap` | — | hard vertex cap of `render` and `export` for remote clients |
 
 `Session::execute` takes `&self`: mutations of a graph are serialized by a
 per-graph writer slot, queries run concurrently. Every command runs on a
