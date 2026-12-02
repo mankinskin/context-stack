@@ -1,6 +1,6 @@
 # Plan: transport scope cleanup and usability fixes
 
-**Date:** 2026-12-02 · **Status:** 📋 ready ·
+**Date:** 2026-12-02 · **Status:** ✅ done (2026-12-02, §7; VS Code chat check pending) ·
 **Precedes:** [20261201_PLAN_CONTEXT_DAEMON](20261201_PLAN_CONTEXT_DAEMON.md)
 (which builds on the smaller command set and the fixed shell) ·
 **Scope:** `context-api`, `tools/cli/context-cli`, `tools/http/context-http`,
@@ -94,7 +94,7 @@ merging.
 
 | Id | Task | Depends on | Files (exclusive) | Gate |
 |---|---|---|---|---|
-| T1 | **S-trace:** `retention_violations` in release builds; one range read (covering descent) used by `read_interval` and `string_repr`; tests and a comparison benchmark | — | `context-trace/src/positioned/{committed/graph.rs,store/navigate.rs}` and their tests, a bench in `context-trace/benches/` | `cargo test -p context-trace`; `cargo test -p context-trace --features legacy-tests` unchanged |
+| T1 | **S-trace:** `retention_violations` in release builds; one range read (covering descent) used by `read_interval` and `string_repr`; tests and a comparison benchmark | — | `context-trace/src/positioned/{committed/graph.rs,store/navigate.rs}` and their tests, a bench in `context-trace/benches/` | `cargo test -p context-trace`; `cargo test -p context-trace --all-features` (context-trace has no `legacy-tests` feature; the legacy suites live in the frozen `*-legacy` crates) |
 | T2 | **S-api:** S1, S2, S5 in `context-api` and all front ends; regenerate the bindings | — | `context-api/src/{command,session}.rs`, `context-api/src/ops/{search,info,read,text}.rs` (removals only), `context-api/src/types/`, `context-api/tests/acceptance/`, CLI `args/`, `output/`, `main.rs`, `backend.rs`, HTTP `routes.rs`, `args.rs`, `lib.rs`, MCP `server.rs`, `packages/context-types` | `cargo test -p context-api -p context-cli -p context-mcp -p context-http` |
 | T3 | **U2, U3:** shell splitter and hint, render leaves | — | `context-cli/src/shell.rs`, `context-api/src/ascii_graph.rs` | `cargo test -p context-cli -p context-api` |
 | T4 | **S3/S4 adoption, U1 and U4:** `context-api` uses `retention_violations` and the shared range read; `LabelWidth`, `span`, `inputs` labels across API, CLI, MCP and HTTP; the vertex header; regenerate the bindings | T1, T2 | `context-api/src/ops/{info,text}.rs`, `types/`, the CLI, MCP and HTTP argument files, `context-cli/src/output/`, `packages/context-types` | all four crates as in T2, plus `cargo test -p context-trace` |
@@ -126,4 +126,62 @@ merged. I merge, run the full gate (§6, "all"), and fill in §7.
 
 ## 7. Results
 
-(to be filled during implementation)
+**Commits** (merged into `main`):
+
+| Task | Commits |
+|---|---|
+| T1 | `91fc840` context-trace: release `retention_violations` and covering-descent `read_range` |
+| T2 | `39beed0` remove contexts/occurrences views, stats, read dry-run; `72d01f0` reject unknown command fields; `a6c65d3` context-http: reject unknown query parameters; `00f6ec8` accept the removed `dry_run: false` from older clients |
+| T3 | `aee07b4` shell: keep `#` inside lines, quoting hint; render: name unexpanded leaves |
+| T4 | `74d3ea1` shared trace helpers, full labels and spans, vertex header; `5d8148e` shrinkable path labels, parent limits before labels |
+| DOC | branch `transport-scope/doc`: READMEs of `context-api`, `context-cli`, `context-mcp`, `context-http`, `context-trace`; removal notes in `20261126_PLAN_CONTEXT_TOOLS`; this section |
+
+**Deviations from §5:**
+
+- T3 also touched `context-cli/src/main.rs` (the one-shot quoting hint)
+  and `context-api/src/ops/render.rs` (whether the depth limit cut the
+  graph, for "Leaves (not expanded):").
+- T2 made `Command` reject unknown fields (`deny_unknown_fields`, so a
+  removed option never runs as a different command), accepts
+  `"dry_run": false` in `Request` for older clients (`true` fails with
+  "`dry_run` was removed: reads always commit"), and the HTTP routes
+  reject unknown query parameters (`known_params`, 400 `invalid_input`).
+  `Limits` still ignores unknown fields (§3, Compatibility).
+- T4 also added a parents limit with totals (`VertexInfo::parents_total`,
+  `SearchResult::parents_total`; CLI `parents (3 of 133):`,
+  `2 parents (of 133)`), label shrinking in the MCP output budget (long
+  labels are halved and marked `label_truncated`), `VertexInfo::span` and
+  `InputRecord::vertex`.
+- The MCP tool descriptions in `context-mcp/src/server.rs` were updated
+  with T2/T4, not in DOC.
+
+**`read_range` bench** (T1, `context-trace/benches/read_range.rs`; median
+time new / old scan `read_into`): wide vertex, prefix 64 to full: 0.78–0.81;
+far range of 64: 0.31; far range of 4096: 0.79; nested vertex: 0.87–0.94,
+prefix 64 roughly a tie (0.84–1.14 on a loaded machine). `context-api`'s
+former own descent was 5–8× slower than both.
+
+**Gate:** `cargo test -p context-trace -p context-api -p context-cli
+-p context-mcp -p context-http`: 303 passed, 0 failed; `cargo build
+--workspace --all-targets --exclude context-editor-kernel --exclude
+sandbox-app`: ok.
+
+**Manual check on `test`** (2,428 inputs, 312,469 vertices; release CLI,
+load about 2 s):
+
+- `vertex #36 --label-width full` prints the whole 98-char input, header
+  `composition: 39 children (overlapping cover)`;
+- `vertex #36 --span 10..40` prints that slice; `--span 0..120` fails with
+  "span 0..120 is outside vertex #36 of width 98";
+- `inputs --label-width full --limit 1` prints the full text of input 0;
+- `show --root #36 --depth 1` lists "Leaves (not expanded):";
+- `vertex e --limit 3` prints `parents (3 of 133):`;
+  `search "fn read" --view parents` lists 2 parents;
+- `validate` reports "valid";
+- the one-shot `context-cli vertex test` prints
+  `hint: in bash, quote vertex references: '#36'`.
+
+**Pending:** the VS Code chat check (`context_vertex` with
+`label_width: "full"`). The installed `~/.cargo/bin/context-mcp` is an old
+build: reinstall it (`cargo install --path tools/mcp/context-mcp`) and
+restart the MCP server first.
