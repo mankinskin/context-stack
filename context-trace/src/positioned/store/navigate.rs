@@ -11,9 +11,10 @@
 //! compositions and parent links are used, so the bodies are written once
 //! for every store.
 
-use std::fmt::Display;
-#[cfg(any(debug_assertions, test, feature = "test-api"))]
-use std::ops::Range;
+use std::{
+    fmt::Display,
+    ops::Range,
+};
 
 use super::{
     CompositionRead,
@@ -133,9 +134,8 @@ pub trait Navigate<'a>: VertexRead<'a> {
     }
 
     /// Atoms of `range` (relative to `self`), in order, each position read
-    /// exactly once. Descends through the composition and may cut through
-    /// a child; no token is created for the cut. `None` if the range
-    /// exceeds `self`.
+    /// exactly once ([`read_range`]). May cut through a child; no token is
+    /// created for the cut. `None` if the range exceeds `self`.
     #[cfg(any(debug_assertions, test, feature = "test-api"))]
     fn read_interval(
         self,
@@ -144,7 +144,7 @@ pub trait Navigate<'a>: VertexRead<'a> {
         (range.start <= range.end && range.end.0 <= self.width().0).then(|| {
             let range = range.start.0..range.end.0;
             let mut atoms = Vec::with_capacity(range.len());
-            read_into(self, range, &mut atoms);
+            read_range(self, range, &mut atoms);
             atoms
         })
     }
@@ -160,7 +160,7 @@ where
     AtomOf<V::Kind>: Display,
 {
     let mut atoms = Vec::with_capacity(vertex.width().0);
-    read_into(vertex, 0..vertex.width().0, &mut atoms);
+    read_range(vertex, 0..vertex.width().0, &mut atoms);
     atoms.iter().map(ToString::to_string).collect()
 }
 
@@ -215,41 +215,153 @@ fn chain<'a, V: VertexRead<'a>>(
     })
 }
 
-/// Append the atoms of `range` (relative to `vertex`) to `atoms`.
-fn read_into<'a, V: VertexRead<'a>>(
+/// Append the atoms of `range` (atom offsets relative to `vertex`) to
+/// `atoms`, in order, each position read once. Works for every store and in
+/// release builds.
+///
+/// Covering descent: each position is read through the occurrence
+/// covering it (the last one starting at or before it), found by binary
+/// search where the range starts in a vertex and by stepping forward
+/// after that. The cost follows the range length and the nesting depth,
+/// not the vertex width. Uses an explicit stack, so deep nesting cannot
+/// overflow the call stack.
+///
+/// # Panics
+///
+/// If `range` is reversed or ends beyond the width of `vertex`.
+pub fn read_range<'a, V: VertexRead<'a>>(
     vertex: V,
-    range: std::ops::Range<usize>,
-    atoms: &mut Vec<AtomOf<V::Kind>>,
+    range: Range<usize>,
+    atoms: &mut impl Extend<AtomOf<V::Kind>>,
 ) {
-    if range.is_empty() {
+    assert!(
+        range.start <= range.end && range.end <= vertex.width().0,
+        "range {range:?} outside width {}",
+        vertex.width().0
+    );
+    let Some(composition) = vertex.node().composite() else {
+        if !range.is_empty() {
+            atoms.extend(std::iter::once(
+                *vertex.node().atom().expect("not composite"),
+            ));
+        }
         return;
-    }
-    // Dispatch through the projections, not a match on `NodeRef`: the
-    // match makes the composition address depend on the node tag, which
-    // serializes this hot recursion (about 40 % slower content reads).
-    match vertex.node().composite() {
-        None => atoms.push(*vertex.node().atom().expect("not composite")),
-        Some(composition) => {
-            // Occurrences are sorted by start without containment, so their
-            // ends increase too: reading each one from the first unread
-            // position emits every position once.
-            let mut next = range.start;
-            let mut occurrences = composition.occurrences();
-            while next < range.end {
-                let Some(occurrence) = occurrences.next() else {
+    };
+    // The composites read partially so far, outermost first; `frame` is
+    // the innermost.
+    let mut stack = Stack::default();
+    let mut frame = Frame::new(vertex, composition, range);
+    loop {
+        while frame.next < frame.end {
+            // The covering occurrence of `next`: the last one starting at
+            // or before it. Starts and ends increase strictly, so it is at
+            // or after the previous one.
+            while let Some(following) = frame.composition.get(frame.k + 1) {
+                if following.offset.0 > frame.next {
                     break;
-                };
-                let (start, end) = (occurrence.offset.0, occurrence.end().0);
-                if end <= next {
-                    continue;
                 }
-                let to = end.min(range.end);
-                let child = vertex
-                    .resolve(occurrence.child.index)
-                    .expect("child of a stored composition");
-                read_into(child, next - start..to - start, atoms);
-                next = to;
+                frame.k += 1;
             }
-        },
+            let occurrence = frame
+                .composition
+                .get(frame.k)
+                .expect("compositions cover every position");
+            let (start, stop) = (occurrence.offset.0, occurrence.end().0.min(frame.end));
+            let child = frame
+                .vertex
+                .resolve(occurrence.child.index)
+                .expect("child of a stored composition");
+            let range = frame.next - start..stop - start;
+            frame.next = stop;
+            // Dispatch through the projections, not a match on `NodeRef`:
+            // the match makes the composition address depend on the node
+            // tag, which serializes this hot loop (about 40 % slower
+            // content reads).
+            match child.node().composite() {
+                Some(composition) => stack.push(std::mem::replace(
+                    &mut frame,
+                    Frame::new(child, composition, range),
+                )),
+                None => atoms.extend(std::iter::once(
+                    *child.node().atom().expect("not composite"),
+                )),
+            }
+        }
+        match stack.pop() {
+            Some(parent) => frame = parent,
+            None => return,
+        }
+    }
+}
+
+/// A composite being read by [`read_range`]: `next..end` is still unread,
+/// occurrence `k` covers the last read position.
+#[derive(Clone, Copy)]
+struct Frame<V, C> {
+    vertex: V,
+    composition: C,
+    k: usize,
+    next: usize,
+    end: usize,
+}
+
+impl<'a, V: VertexRead<'a>> Frame<V, V::Composition> {
+    /// Start reading `range` of `vertex`, a composite.
+    fn new(
+        vertex: V,
+        composition: V::Composition,
+        range: Range<usize>,
+    ) -> Self {
+        let k = match range.start {
+            0 => 0,
+            p => composition.partition_point(|o| o.offset.0 <= p) - 1,
+        };
+        Self {
+            vertex,
+            composition,
+            k,
+            next: range.start,
+            end: range.end,
+        }
+    }
+}
+
+const INLINE_FRAMES: usize = 16;
+
+/// The frames of [`read_range`]: the first [`INLINE_FRAMES`] on the call
+/// stack, so shallow reads do not allocate.
+struct Stack<F> {
+    inline: [Option<F>; INLINE_FRAMES],
+    len: usize,
+    spill: Vec<F>,
+}
+
+impl<F: Copy> Default for Stack<F> {
+    fn default() -> Self {
+        Self {
+            inline: [None; INLINE_FRAMES],
+            len: 0,
+            spill: Vec::new(),
+        }
+    }
+}
+
+impl<F: Copy> Stack<F> {
+    fn push(
+        &mut self,
+        frame: F,
+    ) {
+        match self.inline.get_mut(self.len) {
+            Some(slot) => *slot = Some(frame),
+            None => self.spill.push(frame),
+        }
+        self.len += 1;
+    }
+    fn pop(&mut self) -> Option<F> {
+        self.len = self.len.checked_sub(1)?;
+        match self.inline.get_mut(self.len) {
+            Some(slot) => slot.take(),
+            None => self.spill.pop(),
+        }
     }
 }

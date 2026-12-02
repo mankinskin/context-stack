@@ -30,8 +30,9 @@
 //!   higher crates).
 //!
 //! Read-only navigation (reader plan Phase 2) is split into separate APIs:
-//! - content reading (debug and `test-api` builds):
-//!   [`Navigate::read_interval`];
+//! - content reading: [`read_range`] (the covering descent, all builds),
+//!   [`string_repr`], [`Navigate::read_interval`] (debug and `test-api`
+//!   builds);
 //! - local navigation for search, on vertex objects ([`Navigate`],
 //!   `store/navigate.rs`): `start_at`, `prefix_child`, `postfix_child`,
 //!   `prefixes`, `postfixes`, `parent_occurrences`; atoms through
@@ -103,6 +104,7 @@ pub use self::{
         NodeRef,
         VertexRead,
         VertexState,
+        read_range,
         string_repr,
     },
 };
