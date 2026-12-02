@@ -4,6 +4,10 @@ Part of [20261126_PLAN_CONTEXT_TOOLS](README.md). Depends on
 [stage 1](01_CORE_API.md). Consumed by [stage 4](04_CLIENT_SHELL.md),
 [stage 5](05_MCP.md) (proxy mode) and the future viewer.
 
+> **Update 2026-12-02:** the search views `contexts` and `occurrences`
+> (and the `width` parameter) were removed by [20261202_PLAN_TRANSPORT_SCOPE](../20261202_PLAN_TRANSPORT_SCOPE.md); the typed routes reject
+> unknown query parameters (400).
+
 ## 3.1 Purpose
 
 A long-running process keeps one or more graphs in memory, so that

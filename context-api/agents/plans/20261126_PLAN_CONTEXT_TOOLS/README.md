@@ -4,6 +4,13 @@
 **Scope:** `context-api`, `tools/cli/context-cli`, `tools/http/context-http`,
 `tools/mcp/context-mcp`, one serde feature in `context-trace`.
 
+> **Update 2026-12-02:** the search views `contexts` and `occurrences`,
+> the `stats` command, `read`'s `dry_run`, `Limits::{context_width,
+> max_depth, max_visited}` and `max_visited_cap` described below were
+> removed by [20261202_PLAN_TRANSPORT_SCOPE](../20261202_PLAN_TRANSPORT_SCOPE.md) (§3, S1, S2, S5): they computed graph algorithms in the
+> transport. `search` keeps `summary`, `path` and `parents`; `info` keeps
+> the header counts. This plan is kept as written.
+
 The positioned reader (`context_read::read`) is complete. This plan builds
 the user-facing tool surface on it and retires the legacy row-model backend
 from all tools (roadmap step 6, "Migrate `context-api` … HTTP/MCP

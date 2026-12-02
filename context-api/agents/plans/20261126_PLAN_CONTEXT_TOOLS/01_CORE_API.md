@@ -3,6 +3,11 @@
 Part of [20261126_PLAN_CONTEXT_TOOLS](README.md). Prerequisite for all
 other stages.
 
+> **Update 2026-12-02:** the `contexts` and `occurrences` views (with
+> `Snippet`, `context_width`, `max_depth`, `max_visited`), `stats` /
+> `GraphStats` and `read`'s `dry_run` specified here were removed by
+> [20261202_PLAN_TRANSPORT_SCOPE](../20261202_PLAN_TRANSPORT_SCOPE.md). Commands now reject unknown fields.
+
 ## 1.1 What changes
 
 `context-api` is rewritten in place on the positioned stack. Its structure

@@ -3,6 +3,11 @@
 Part of [20261126_PLAN_CONTEXT_TOOLS](README.md). Depends on
 [stage 1](01_CORE_API.md).
 
+> **Update 2026-12-02:** `search --view contexts|occurrences`, `--width`,
+> `--max-depth`, `stats` and `read --dry-run` were removed by [20261202_PLAN_TRANSPORT_SCOPE](../20261202_PLAN_TRANSPORT_SCOPE.md); `vertex`,
+> `inputs`, `search` and `show` gained `--label-width N|full`, `vertex`
+> gained `--span A..B`.
+
 ## 2.1 What changes in `tools/cli/context-cli`
 
 | Today | Fate |

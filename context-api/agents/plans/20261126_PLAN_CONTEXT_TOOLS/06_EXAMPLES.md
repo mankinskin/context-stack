@@ -5,6 +5,9 @@ illustrative (format per [02_CLI.md](02_CLI.md) §2.3); indices and counts
 are made up. These examples double as acceptance scenarios and as material
 for the stage-6 READMEs.
 
+> **Update 2026-12-02:** examples using `--view contexts|occurrences`,
+> `--width` or `stats` no longer run: these were removed by [20261202_PLAN_TRANSPORT_SCOPE](../20261202_PLAN_TRANSPORT_SCOPE.md).
+
 ## 1. Standalone CLI
 
 ### 1.1 Index a folder of notes and search it (text indexing, text search)

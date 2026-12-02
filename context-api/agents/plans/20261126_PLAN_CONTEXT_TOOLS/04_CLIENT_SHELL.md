@@ -3,6 +3,10 @@
 Part of [20261126_PLAN_CONTEXT_TOOLS](README.md). Depends on
 [stage 2](02_CLI.md) and [stage 3](03_SERVER.md).
 
+> **Update 2026-12-02:** the `occurrences` view used in the examples was
+> removed by [20261202_PLAN_TRANSPORT_SCOPE](../20261202_PLAN_TRANSPORT_SCOPE.md); the shell no longer uses `shell_words::split`: `#` starts
+> a comment only at the start of a line (`vertex #36` works unquoted).
+
 ## 4.1 Purpose
 
 - Run every CLI command against a running server (`--server URL`), so a

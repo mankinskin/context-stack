@@ -4,6 +4,10 @@ Part of [20261126_PLAN_CONTEXT_TOOLS](README.md). Depends on
 [stage 1](01_CORE_API.md); proxy mode on [stage 4](04_CLIENT_SHELL.md)
 `RemoteBackend`.
 
+> **Update 2026-12-02:** the `occurrences` and `contexts` views, the
+> `width` parameter and the `stats` result of `context_graph_info` were
+> removed by [20261202_PLAN_TRANSPORT_SCOPE](../20261202_PLAN_TRANSPORT_SCOPE.md); `context_vertex` gained `label_width: "full"` and `span`.
+
 ## 5.1 What changes in `tools/mcp/context-mcp`
 
 | Today | Fate |
