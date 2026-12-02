@@ -19,7 +19,7 @@ src/positioned/
 ├── check.rs - store-generic structural checks, `validate_store`
 ├── model/ - composition.rs, location.rs, vertex.rs, error.rs
 ├── store/ - read.rs (`GraphRead`, `VertexRead`), composition.rs,
-│            has_graph.rs, navigate.rs (`Navigate`, `read_interval`),
+│            has_graph.rs, navigate.rs (`Navigate`, `read_interval`, `read_range`),
 │            write.rs (`GraphWrite`, sealed `raw` primitives)
 ├── committed/ - graph.rs (`PositionedGraph`, validation, debug labels),
 │                access.rs, serde.rs, table.rs (table construction)

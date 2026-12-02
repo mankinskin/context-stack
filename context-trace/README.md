@@ -40,7 +40,10 @@ lower layers (test `crates_depend_only_on_lower_layers` in
   (`has_graph.rs`), `Navigate` (`navigate.rs`: `start_at`, `prefix_child`,
   `postfix_child`, `prefixes`, `postfixes`, `parent_occurrences`; debug and
   `test-api` builds: `read_interval`, content of an `IntervalView`, each
-  position once), `GraphWrite` over the sealed raw write primitives
+  position once), `read_range` (`navigate.rs`, all builds: the atoms of a
+  char range of a vertex by covering descent, cost following the range
+  length and nesting depth, not the vertex width; used by
+  `read_interval`, `string_repr` and `context-api`), `GraphWrite` over the sealed raw write primitives
   (`write.rs`, `context_trace::positioned::raw`, exported only with the
   hidden feature `edit`, enabled only by context-insert and context-read).
 - `committed/`: `PositionedGraph`, `PositionedGraphRef = Arc<RwLock<_>>`
@@ -85,8 +88,10 @@ Tests (`src/positioned/tests/`) round-trip and validate every v3 fixture of
   checks one vertex per content (`DuplicateContent`) and overlap agreement
   (`OverlapMismatch`) by traversal into a temporary set dropped afterwards.
   Retention (G6: every composite that is not an input has ≥ 2 parent
-  occurrences) is checked separately: `validate_retention(inputs)`
-  (`test-api`), and at runtime only by `OverlayHandle::commit`, which panics
+  occurrences) is checked separately: `retention_violations(inputs)` (all
+  builds; used by `context-api`'s `validate`) lists the violating
+  composites, `validate_retention(inputs)` (`test-api`) turns the first into
+  an error, and at runtime only by `OverlayHandle::commit`, which panics
   on a staged composite other than the root with < 2 parent occurrences
   (`context_read::stage::overlay::OverlayHandle`).
 - **Expectations come from the oracle.** Tests address vertices only through
