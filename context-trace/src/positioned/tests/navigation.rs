@@ -1,4 +1,4 @@
-//! `read_interval` and the navigation primitives (`start_at`,
+//! `read_interval`, `read_range` and the navigation primitives (`start_at`,
 //! `prefix_child`, `parent_occurrences`, `GraphRead::atom`) on every
 //! fixture; end paths are tested in context-search. Vertices are
 //! addressed through the name map; expectations come from brute-force string
@@ -20,6 +20,8 @@ use crate::{
         OccurrenceLocation,
         PositionedGraph,
         fixtures::fixture_graphs,
+        read_range,
+        string_repr,
     },
 };
 
@@ -82,6 +84,59 @@ fn longest_key_at<'a>(
         .filter(|(key, _)| key.as_str() != owner && rest.starts_with(&chars(key)))
         .max_by_key(|(key, _)| key.chars().count())
         .map(|(key, token)| (key.as_str(), *token))
+}
+
+/// Every range of vertices up to 32 chars, 100 pseudo-random ranges
+/// (fixed seed) of wider ones (no current fixture is wider).
+fn ranges(width: usize) -> Vec<(usize, usize)> {
+    if width <= 32 {
+        return (0..=width)
+            .flat_map(|start| (start..=width).map(move |end| (start, end)))
+            .collect();
+    }
+    let mut state = width as u64;
+    let mut next = move |bound: usize| {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (state >> 33) as usize % bound
+    };
+    (0..100)
+        .map(|_| {
+            let start = next(width + 1);
+            (start, start + next(width - start + 1))
+        })
+        .collect()
+}
+
+#[test]
+fn read_range_equals_string_repr_slices() {
+    for fixture in fixture_graphs() {
+        for (key, token) in &fixture.names {
+            let vertex = fixture.graph.vertex(token).unwrap();
+            let content = chars(&string_repr(vertex));
+            assert_eq!(content, chars(key), "{}", fixture.name);
+            for (start, end) in ranges(content.len()) {
+                let mut read = String::new();
+                read_range(vertex, start..end, &mut read);
+                assert_eq!(
+                    chars(&read),
+                    &content[start..end],
+                    "{}: {key:?}[{start}..{end}]",
+                    fixture.name
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[should_panic(expected = "outside width")]
+fn read_range_beyond_width_panics() {
+    let fixture = fixture_graphs().remove(0);
+    let token = fixture.names.values().next().unwrap();
+    let vertex = fixture.graph.vertex(token).unwrap();
+    read_range(vertex, 0..token.width.0 + 1, &mut String::new());
 }
 
 #[test]

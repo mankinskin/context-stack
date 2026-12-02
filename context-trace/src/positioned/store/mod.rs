@@ -36,6 +36,7 @@ pub use self::{
     navigate::{
         Located,
         Navigate,
+        read_range,
         string_repr,
     },
     read::{

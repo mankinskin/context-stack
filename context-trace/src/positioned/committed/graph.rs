@@ -2,7 +2,10 @@
 //! `crate::positioned::edit`.
 
 use std::{
-    collections::HashMap,
+    collections::{
+        HashMap,
+        HashSet,
+    },
     sync::{
         Arc,
         RwLock,
@@ -126,7 +129,8 @@ impl<G: GraphKind> PositionedGraph<G> {
     }
 
     /// Retention invariant G6 (dissolution plan §3.1): every composite not
-    /// in `inputs` has at least two parent occurrences, else `ParentCount`.
+    /// in `inputs` has at least two parent occurrences, else `ParentCount`
+    /// for the first violation ([`Self::retention_violations`]).
     /// Separate from [`Self::validate`]: insertion outside a read does not
     /// keep G6.
     #[cfg(any(test, feature = "test-api"))]
@@ -135,22 +139,31 @@ impl<G: GraphKind> PositionedGraph<G> {
         inputs: impl IntoIterator<Item = CommittedIndex>,
     ) -> Result<(), PositionedError> {
         use crate::positioned::store::VertexRead;
-        let inputs: std::collections::HashSet<CommittedIndex> =
-            inputs.into_iter().collect();
-        for vertex in self.vertices() {
-            let index = vertex.vertex_index();
-            if vertex.node().composite().is_none() || inputs.contains(&index) {
-                continue;
-            }
-            let count = vertex.parent_count();
-            if count < 2 {
-                return Err(PositionedError::ParentCount {
-                    vertex: index,
-                    count,
-                });
-            }
+        match self.retention_violations(inputs).first() {
+            None => Ok(()),
+            Some(&vertex) => Err(PositionedError::ParentCount {
+                vertex,
+                count: self.vertex(vertex).expect("vertex of this graph").parent_count(),
+            }),
         }
-        Ok(())
+    }
+
+    /// The composites violating the retention invariant G6 (dissolution
+    /// plan §3.1), by increasing index: those not in `inputs` with fewer
+    /// than two parent occurrences. Indices in `inputs` that are not
+    /// vertices of this graph are ignored. Reads only stored parent links.
+    pub fn retention_violations(
+        &self,
+        inputs: impl IntoIterator<Item = CommittedIndex>,
+    ) -> Vec<CommittedIndex> {
+        use crate::positioned::store::VertexRead;
+        let inputs: HashSet<CommittedIndex> = inputs.into_iter().collect();
+        self.vertices()
+            .filter(|vertex| vertex.node().composite().is_some())
+            .map(|vertex| (vertex.vertex_index(), vertex.parent_count()))
+            .filter(|(index, count)| *count < 2 && !inputs.contains(index))
+            .map(|(index, _)| index)
+            .collect()
     }
 
     /// One vertex per content, overlap agreement and overlap closure (G4),
