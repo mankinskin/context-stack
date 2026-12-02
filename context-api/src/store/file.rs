@@ -376,6 +376,7 @@ pub(crate) mod tests {
             token: 999,
             width: 1,
             read_at: now(),
+            vertex: None,
         });
         assert!(reason(&encode(&bad_input, &graph).unwrap()).contains("unknown vertex"));
     }

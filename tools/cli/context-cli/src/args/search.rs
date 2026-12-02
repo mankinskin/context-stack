@@ -4,7 +4,10 @@ use clap::{
     Args,
     ValueEnum,
 };
-use context_api::types::SearchView;
+use context_api::types::{
+    LabelWidth,
+    SearchView,
+};
 
 use super::OutArgs;
 
@@ -42,9 +45,10 @@ pub struct SearchArgs {
     /// Maximum number of parents.
     #[arg(long, value_name = "N")]
     pub limit: Option<usize>,
-    /// Maximum label length in chars.
-    #[arg(long, value_name = "N")]
-    pub label_width: Option<usize>,
+    /// Maximum label length: chars, or `full` for the whole text
+    /// (default 80).
+    #[arg(long, value_name = "N|full")]
+    pub label_width: Option<LabelWidth>,
     /// Exit 1 when the query is not (fully) found.
     #[arg(long)]
     pub fail_if_missing: bool,

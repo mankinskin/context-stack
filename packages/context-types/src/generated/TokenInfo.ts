@@ -9,6 +9,11 @@ export type TokenInfo = { index: number,
  */
 width: number, 
 /**
- * The vertex's text, truncated to the label width of the request.
+ * The vertex's text, truncated to the label width of the request
+ * (or the requested `span` of it).
  */
-label: string, label_truncated: boolean, };
+label: string, 
+/**
+ * `label` is not the whole text.
+ */
+label_truncated: boolean, };

@@ -291,6 +291,7 @@ fn prepare(
                 limits: Limits {
                     limit: a.limit,
                     label_width: a.label_width,
+                    ..Limits::default()
                 },
             },
             post: Post::Search {
@@ -311,7 +312,10 @@ fn prepare(
                         max_label_chars: None,
                         force: a.force,
                     },
-                    limits: Limits::default(),
+                    limits: Limits {
+                        label_width: a.label_width,
+                        ..Limits::default()
+                    },
                 },
                 post: Post::Show {
                     output: a.output.clone(),
@@ -326,6 +330,7 @@ fn prepare(
             limits: Limits {
                 limit: a.limit,
                 label_width: a.label_width,
+                span: a.span,
                 ..Limits::default()
             },
         }),
@@ -333,6 +338,7 @@ fn prepare(
             graph: a.graph.clone(),
             limits: Limits {
                 limit: a.limit,
+                label_width: a.label_width,
                 ..Limits::default()
             },
         }),

@@ -77,6 +77,31 @@ async fn rest_routes() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(ok(&by_index, "vertex")["token"]["label"], "abcabcab");
 
+    // labels: width, full text, span
+    let (status, short) = server.get(&format!("/v1/graphs/g/vertex/{index}?label_width=3")).await;
+    assert_eq!(status, StatusCode::OK, "{short}");
+    assert_eq!(ok(&short, "vertex")["token"]["label"], "abc");
+    assert_eq!(ok(&short, "vertex")["token"]["label_truncated"], true);
+    let (status, full) = server.get(&format!("/v1/graphs/g/vertex/{index}?label_width=full")).await;
+    assert_eq!(status, StatusCode::OK, "{full}");
+    assert_eq!(ok(&full, "vertex")["token"]["label"], "abcabcab");
+    let (status, span) = server.get(&format!("/v1/graphs/g/vertex/{index}?span=2..5")).await;
+    assert_eq!(status, StatusCode::OK, "{span}");
+    assert_eq!(ok(&span, "vertex")["token"]["label"], "cab");
+    let (status, search) = server.get("/v1/graphs/g/search?q=abcabcab&label_width=2").await;
+    assert_eq!(status, StatusCode::OK, "{search}");
+    assert_eq!(ok(&search, "search")["outcome"]["token"]["label"], "ab");
+    for path in [
+        format!("/v1/graphs/g/vertex/{index}?span=2..9"),
+        format!("/v1/graphs/g/vertex/{index}?span=2-5"),
+        format!("/v1/graphs/g/vertex/{index}?label_width=wide"),
+    ] {
+        let (status, bad) = server.get(&path).await;
+        assert_eq!((status, error_kind(&bad)), (StatusCode::BAD_REQUEST, "invalid_input"), "{path}");
+    }
+    let (_, beyond) = server.get(&format!("/v1/graphs/g/vertex/{index}?span=2..9")).await;
+    assert!(beyond.to_string().contains("width 8"), "{beyond}");
+
     let (status, saved) = decode(server.client.post(server.url("/v1/graphs/g/save")).send().await.unwrap()).await;
     assert_eq!(status, StatusCode::OK, "{saved}");
     assert!(ok(&saved, "saved")["bytes"].as_u64().unwrap() > 0);

@@ -9,7 +9,10 @@ use clap::{
     Args,
     ValueEnum,
 };
-use context_api::types::RenderFormat;
+use context_api::types::{
+    LabelWidth,
+    RenderFormat,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum ShowFormat {
@@ -50,6 +53,10 @@ pub struct ShowArgs {
     /// Drawing format (default: from the -o extension, else ascii).
     #[arg(long, value_enum)]
     pub format: Option<ShowFormat>,
+    /// Maximum label length: chars, or `full` for the whole text
+    /// (default 80).
+    #[arg(long, value_name = "N|full")]
+    pub label_width: Option<LabelWidth>,
     /// Vertex limit of the size gate.
     #[arg(long, value_name = "N")]
     pub max_vertices: Option<usize>,

@@ -5,6 +5,7 @@ use std::fmt::Write;
 use context_api::types::{
     GraphSummary,
     InputList,
+    OccurrenceInfo,
     ReadReport,
     StepKind,
     ValidationReport,
@@ -136,14 +137,27 @@ pub(super) fn read(
 }
 
 pub(super) fn vertex(info: &VertexInfo) -> String {
+    let head = match info.span {
+        Some(span) => format!(
+            "#{} chars {span} \"{}\"",
+            info.token.index,
+            info.token.label.escape_debug()
+        ),
+        None => token(&info.token),
+    };
     let mut out = format!(
-        "{}  width {}{}",
-        token(&info.token),
+        "{head}  width {}{}",
         info.token.width,
         if info.is_atom { "  (atom)" } else { "" }
     );
     if !info.composition.is_empty() {
-        out.push_str("\ncomposition:");
+        let n = info.composition.len();
+        let _ = write!(
+            out,
+            "\ncomposition: {n} {} ({} cover)",
+            if n == 1 { "child" } else { "children" },
+            if overlapping(&info.composition) { "overlapping" } else { "disjoint" }
+        );
         for occ in &info.composition {
             let _ = write!(out, "\n  @{:<5} {}", occ.offset, token(&occ.child));
         }
@@ -170,6 +184,13 @@ pub(super) fn vertex(info: &VertexInfo) -> String {
     out
 }
 
+/// Some child starts before the previous child ends.
+fn overlapping(composition: &[OccurrenceInfo]) -> bool {
+    composition
+        .windows(2)
+        .any(|pair| pair[1].offset < pair[0].offset + pair[0].child.width)
+}
+
 pub(super) fn offsets(offsets: &[usize]) -> String {
     offsets
         .iter()
@@ -193,6 +214,9 @@ pub(super) fn inputs(list: &InputList) -> String {
             item.token,
             item.read_at
         );
+        if let Some(vertex) = &item.vertex {
+            let _ = write!(out, "\n      {}", label(vertex));
+        }
     }
     out
 }

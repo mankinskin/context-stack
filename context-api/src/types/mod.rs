@@ -13,6 +13,8 @@ use serde::{
 
 use crate::ts_export;
 
+mod parse;
+
 /// A graph: a name in the store (`<store>/<name>.ctx`) or a path ending in
 /// `.ctx`.
 pub type GraphRef = String;
@@ -32,10 +34,28 @@ ts_export! {
         pub index: usize,
         /// Width in atoms.
         pub width: usize,
-        /// The vertex's text, truncated to the label width of the request.
+        /// The vertex's text, truncated to the label width of the request
+        /// (or the requested `span` of it).
         pub label: String,
+        /// `label` is not the whole text.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         pub label_truncated: bool,
+    }
+
+    /// Maximum label length: a number of chars, or `"full"` for the whole
+    /// text.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+    #[serde(untagged)]
+    pub enum LabelWidth {
+        Chars(usize),
+        Full(FullLabel),
+    }
+
+    /// The label width `"full"`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub enum FullLabel {
+        Full,
     }
 
     /// Half-open atom range `[start, end)`.
@@ -102,6 +122,10 @@ ts_export! {
         pub width: usize,
         /// RFC 3339.
         pub read_at: String,
+        /// The input's vertex, labelled with the requested label width;
+        /// only when the request gives `label_width`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub vertex: Option<TokenInfo>,
     }
 
     // ---------------------------------------------------------------
@@ -126,8 +150,12 @@ ts_export! {
     pub struct Limits {
         /// Maximum number of items (parents, inputs).
         pub limit: Option<usize>,
-        /// Maximum label length in chars.
-        pub label_width: Option<usize>,
+        /// Maximum label length: chars or `"full"` (default 80 chars).
+        /// `inputs` labels each input's vertex only when this is given.
+        pub label_width: Option<LabelWidth>,
+        /// `vertex`: label the vertex with its chars `start..end` instead
+        /// (must lie within the vertex width).
+        pub span: Option<Span>,
     }
 
     /// Outcome of a search, included in every view.
@@ -238,7 +266,11 @@ ts_export! {
 
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
     pub struct VertexInfo {
+        /// Labelled with the chars `span` if the request gave one.
         pub token: TokenInfo,
+        /// The requested span: `token.label` is these chars of the vertex.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub span: Option<Span>,
         pub is_atom: bool,
         /// Maximal child occurrences by offset (empty for atoms).
         pub composition: Vec<OccurrenceInfo>,

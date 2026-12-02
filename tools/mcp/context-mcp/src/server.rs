@@ -78,7 +78,8 @@ Workflow:
 2. context_search {graph, query, view}     find a string:
    - summary (default): is it in the graph, and where (vertex / inside a host)
    - parents: direct parent vertices; path: raw search path
-3. context_vertex {graph, vertex}           inspect one vertex (\"#index\" or exact text)
+3. context_vertex {graph, vertex}           inspect one vertex (\"#index\" or exact text);
+     label_width: \"full\" for its whole text, span {start, end} for a part
    context_render {graph, root?, depth?}    draw a small (sub)graph as mermaid/dot/ascii
 Also: context_list_graphs, context_graph_info, context_execute (raw Request).
 
@@ -635,7 +636,7 @@ impl ContextServer {
     }
 
     #[tool(
-        description = "Inspect one vertex: label, width, child composition and parents (with offsets), and the inputs it is the whole of. vertex: \"#123\" for an index, else its exact text (must be a vertex; use context_search first if unsure). Returns ok.vertex.",
+        description = "Inspect one vertex: label, width, child composition and parents (with offsets), and the inputs it is the whole of. vertex: \"#123\" for an index, else its exact text (must be a vertex; use context_search first if unsure). Labels are cut at 80 chars: label_width: \"full\" (or a number) for longer labels, span: {start, end} for chars start..end of the vertex. Returns ok.vertex.",
         annotations(read_only_hint = true)
     )]
     async fn context_vertex(
@@ -648,7 +649,7 @@ impl ContextServer {
             limits: Limits {
                 limit: p.limit,
                 label_width: p.label_width,
-                ..Limits::default()
+                span: p.span,
             },
         };
         Ok(self.typed(command).await)
@@ -672,7 +673,10 @@ impl ContextServer {
                 max_label_chars: None,
                 force: false,
             },
-            limits: Limits::default(),
+            limits: Limits {
+                label_width: p.label_width,
+                ..Limits::default()
+            },
         };
         Ok(self.typed(command).await)
     }

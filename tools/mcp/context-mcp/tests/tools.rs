@@ -579,6 +579,61 @@ async fn output_budget() {
 }
 
 #[tokio::test]
+async fn full_labels_within_the_output_budget() {
+    let (_dir, config) = store();
+    let client = connect(McpConfig {
+        max_output: 2048,
+        ..config
+    })
+    .await;
+    let long: String = (0..400).map(|i| format!("w{i} ")).collect();
+    let (read, err) = call(
+        &client,
+        "context_create_graph",
+        json!({"graph": "long", "texts": [long, "short text"]}),
+    )
+    .await;
+    assert!(!err, "{read}");
+    let index = read["ok"]["read"]["inputs"][1]["token"]["index"].clone();
+    let (value, err) = call(
+        &client,
+        "context_vertex",
+        json!({"graph": "long", "vertex": format!("#{index}"), "label_width": "full"}),
+    )
+    .await;
+    assert!(!err, "{value}");
+    assert_eq!(value["ok"]["vertex"]["token"]["label"], "short text");
+    let (value, err) = call(
+        &client,
+        "context_vertex",
+        json!({"graph": "long", "vertex": format!("#{index}"), "span": {"start": 6, "end": 10}}),
+    )
+    .await;
+    assert!(!err, "{value}");
+    assert_eq!(value["ok"]["vertex"]["token"]["label"], "text");
+    let index = read["ok"]["read"]["inputs"][0]["token"]["index"].clone();
+    let (text, err) = call_text(
+        &client,
+        "context_vertex",
+        json!({"graph": "long", "vertex": format!("#{index}"), "label_width": "full"}),
+    )
+    .await;
+    assert!(!err, "{text}");
+    assert!(text.len() <= 2048, "{} bytes", text.len());
+    let value: Value = serde_json::from_str(&text).expect("valid JSON");
+    assert_eq!(value["truncated_output"], true);
+    let token = &value["ok"]["vertex"]["token"];
+    let label = token["label"].as_str().unwrap();
+    assert!(label.len() > 100 && long.starts_with(label), "{label}");
+    assert_eq!(token["label_truncated"], true);
+    assert_eq!(
+        value["truncated_items"]["/ok/vertex/token/label"]["total_bytes"],
+        long.len()
+    );
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
 async fn execute_escape_hatch() {
     let (_dir, config) = store();
     let client = connect(config).await;

@@ -45,10 +45,12 @@ use context_api::{
     types::{
         Gate,
         Input,
+        LabelWidth,
         Limits,
         RenderFormat,
         SavePolicy,
         SearchView,
+        Span,
         Split,
         VertexRef,
     },
@@ -454,6 +456,18 @@ fn usize_param(
         .transpose()
 }
 
+/// A parameter in its text form (`FromStr`, e.g. `label_width=full`,
+/// `span=0..200`).
+fn parsed_param<T: std::str::FromStr<Err = String>>(
+    params: &HashMap<String, String>,
+    name: &str,
+) -> Result<Option<T>, Rejected> {
+    params
+        .get(name)
+        .map(|value| value.parse().map_err(bad_request))
+        .transpose()
+}
+
 fn bool_param(
     params: &HashMap<String, String>,
     name: &str,
@@ -482,7 +496,7 @@ async fn search(
     Query(params): Params,
 ) -> HttpResponse {
     let command: Result<Command, Rejected> = (|| {
-        known_params(&params, &["q", "view", "limit"])?;
+        known_params(&params, &["q", "view", "limit", "label_width"])?;
         let query = params
             .get("q")
             .cloned()
@@ -490,6 +504,7 @@ async fn search(
         let view: Option<SearchView> = enum_param(&params, "view")?;
         let limits = Limits {
             limit: usize_param(&params, "limit")?,
+            label_width: parsed_param::<LabelWidth>(&params, "label_width")?,
             ..Limits::default()
         };
         Ok(Command::Search {
@@ -510,16 +525,22 @@ async fn vertex(
     Path((graph, vertex)): Path<(String, String)>,
     Query(params): Params,
 ) -> HttpResponse {
-    run_without_params(
-        &state,
-        &params,
-        Command::Vertex {
+    let command: Result<Command, Rejected> = (|| {
+        known_params(&params, &["label_width", "span"])?;
+        Ok(Command::Vertex {
             graph,
             vertex: vertex_ref(vertex),
-            limits: Limits::default(),
-        },
-    )
-    .await
+            limits: Limits {
+                label_width: parsed_param::<LabelWidth>(&params, "label_width")?,
+                span: parsed_param::<Span>(&params, "span")?,
+                ..Limits::default()
+            },
+        })
+    })();
+    match command {
+        Ok(command) => run(&state, command).await,
+        Err(rejected) => rejected.into_response(),
+    }
 }
 
 async fn render(
@@ -528,7 +549,10 @@ async fn render(
     Query(params): Params,
 ) -> HttpResponse {
     let command: Result<Command, Rejected> = (|| {
-        known_params(&params, &["format", "root", "depth", "force"])?;
+        known_params(
+            &params,
+            &["format", "root", "depth", "force", "label_width"],
+        )?;
         let format: Option<RenderFormat> = enum_param(&params, "format")?;
         Ok(Command::Render {
             graph,
@@ -539,7 +563,10 @@ async fn render(
                 force: bool_param(&params, "force")?,
                 ..Gate::default()
             },
-            limits: Limits::default(),
+            limits: Limits {
+                label_width: parsed_param::<LabelWidth>(&params, "label_width")?,
+                ..Limits::default()
+            },
         })
     })();
     let command = match command {

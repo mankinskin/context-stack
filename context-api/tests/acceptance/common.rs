@@ -71,7 +71,8 @@ pub fn exec_err(
 pub fn unlimited() -> Limits {
     Limits {
         limit: Some(1_000_000),
-        label_width: Some(1_000_000),
+        label_width: Some(LabelWidth::Chars(1_000_000)),
+        span: None,
     }
 }
 

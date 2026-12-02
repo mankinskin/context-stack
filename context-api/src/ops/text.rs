@@ -6,20 +6,20 @@ use context_search::Find;
 use context_trace::{
     HasVertexIndex,
     Wide,
-    AtomPosition,
     VertexIndex,
     positioned::{
+        self,
         GraphRead,
-        NodeRef,
         PositionedGraph,
-        VertexRead,
     },
 };
 
 use crate::{
     error::ApiError,
     types::{
+        LabelWidth,
         Limits,
+        Span,
         TokenInfo,
         VertexRef,
     },
@@ -29,7 +29,7 @@ pub(crate) const DEFAULT_LABEL_WIDTH: usize = 80;
 pub(crate) const DEFAULT_LIMIT: usize = 50;
 
 pub(crate) fn label_width(limits: &Limits) -> usize {
-    limits.label_width.unwrap_or(DEFAULT_LABEL_WIDTH)
+    limits.label_width.map_or(DEFAULT_LABEL_WIDTH, LabelWidth::chars)
 }
 
 pub(crate) fn width(
@@ -39,51 +39,17 @@ pub(crate) fn width(
     graph.vertex(index).expect("vertex of this graph").width().0
 }
 
-/// Append the chars `range` (atom offsets) of vertex `index` to `out`.
-///
-/// Descends through the covering occurrence of every position, so the
-/// cost is proportional to the range and the nesting depth, not to the
-/// vertex width.
-pub(crate) fn read_range(
-    graph: &PositionedGraph,
-    index: VertexIndex,
-    range: Range<usize>,
-    out: &mut String,
-) {
-    // Explicit stack: inputs can nest deeply.
-    let mut stack = vec![(index, range)];
-    while let Some((index, range)) = stack.pop() {
-        if range.is_empty() {
-            continue;
-        }
-        let vertex = graph.vertex(index).expect("vertex of this graph");
-        match vertex.node() {
-            NodeRef::Atom(atom) => out.push(*atom),
-            NodeRef::Composite(composition) => {
-                let mut segments = Vec::new();
-                let mut pos = range.start;
-                while pos < range.end {
-                    let occurrence = composition
-                        .covering(AtomPosition::from(pos))
-                        .expect("compositions cover every position");
-                    let offset: usize = occurrence.offset.into();
-                    let stop = range.end.min(offset + occurrence.child.width.0);
-                    segments.push((occurrence.child.index, pos - offset..stop - offset));
-                    pos = stop;
-                }
-                stack.extend(segments.into_iter().rev());
-            },
-        }
-    }
-}
-
 pub(crate) fn text_range(
     graph: &PositionedGraph,
     index: VertexIndex,
     range: Range<usize>,
 ) -> String {
     let mut out = String::with_capacity(range.len());
-    read_range(graph, index, range, &mut out);
+    positioned::read_range(
+        graph.vertex(index).expect("vertex of this graph"),
+        range,
+        &mut out,
+    );
     out
 }
 
@@ -108,6 +74,28 @@ pub(crate) fn token_info(
         label: text_range(graph, index, 0..shown),
         label_truncated: shown < width,
     }
+}
+
+/// Vertex `index` labelled with its chars `span`; an invalid-input error
+/// naming the width if the span is reversed or ends beyond the width.
+pub(crate) fn span_info(
+    graph: &PositionedGraph,
+    index: VertexIndex,
+    span: Span,
+) -> Result<TokenInfo, ApiError> {
+    let width = width(graph, index);
+    if span.start > span.end || span.end > width {
+        return Err(ApiError::InvalidInput(format!(
+            "span {span} is outside vertex #{} of width {width}",
+            index.0
+        )));
+    }
+    Ok(TokenInfo {
+        index: index.0,
+        width,
+        label: text_range(graph, index, span.start..span.end),
+        label_truncated: span.end - span.start < width,
+    })
 }
 
 /// Resolve a vertex reference; text must be a vertex itself.
@@ -192,6 +180,19 @@ mod tests {
         let (graph, roots) = graph(&["hello world"]);
         let info = token_info(&graph, roots[0], 5);
         assert_eq!((info.label.as_str(), info.label_truncated, info.width), ("hello", true, 11));
+        let full = Limits {
+            label_width: Some("full".parse().unwrap()),
+            ..Limits::default()
+        };
+        let info = token_info(&graph, roots[0], label_width(&full));
+        assert_eq!((info.label.as_str(), info.label_truncated), ("hello world", false));
+        let info = span_info(&graph, roots[0], Span { start: 6, end: 11 }).unwrap();
+        assert_eq!((info.label.as_str(), info.label_truncated), ("world", true));
+        assert!(span_info(&graph, roots[0], Span { start: 0, end: 11 }).is_ok_and(|i| !i.label_truncated));
+        for span in [Span { start: 0, end: 12 }, Span { start: 5, end: 4 }] {
+            let err = span_info(&graph, roots[0], span).unwrap_err().to_string();
+            assert!(err.contains("width 11"), "{err}");
+        }
     }
 
     #[test]

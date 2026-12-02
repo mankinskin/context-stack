@@ -327,6 +327,7 @@ pub(crate) fn read_items(
             token: token.index.0,
             width: token.width.0,
             read_at: now(),
+            vertex: None,
         });
         let guard = graph.read();
         inputs.push(ReadInputReport {

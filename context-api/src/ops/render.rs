@@ -390,7 +390,10 @@ pub(crate) mod tests {
     use context_trace::positioned::PositionedGraphRef;
 
     use super::*;
-    use crate::store::file::GraphMeta;
+    use crate::{
+        store::file::GraphMeta,
+        types::LabelWidth,
+    };
 
     pub(crate) fn graph(inputs: &[&str]) -> (PositionedGraph, Vec<VertexIndex>) {
         let graph = PositionedGraphRef::new(PositionedGraph::default());
@@ -499,7 +502,7 @@ pub(crate) mod tests {
         assert!(json.text.is_none());
         assert_eq!(json.graph.unwrap().vertices.len(), json.vertices);
 
-        let truncated = Limits { label_width: Some(2), ..Limits::default() };
+        let truncated = Limits { label_width: Some(LabelWidth::Chars(2)), ..Limits::default() };
         let dot = render(&view, RenderFormat::Dot, None, None, &Gate::default(), &truncated, None)
             .unwrap()
             .text

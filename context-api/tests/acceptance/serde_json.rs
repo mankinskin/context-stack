@@ -105,6 +105,36 @@ fn removed_limits_are_ignored() {
     );
 }
 
+/// `label_width` is a number or `"full"`; `span` a `{start, end}` object.
+#[test]
+fn label_widths_and_spans() {
+    let limits = |json: &str| {
+        let request: Request = ::serde_json::from_str(&format!(
+            r#"{{"command":"vertex","graph":"g","vertex":{{"index":3}},"limits":{json}}}"#
+        ))
+        .unwrap();
+        let Command::Vertex { limits, .. } = request.command else {
+            panic!("{request:?}");
+        };
+        limits
+    };
+    assert_eq!(limits(r#"{"label_width":80}"#).label_width, Some(LabelWidth::Chars(80)));
+    assert_eq!(
+        limits(r#"{"label_width":"full","span":{"start":2,"end":9}}"#),
+        Limits {
+            label_width: Some(LabelWidth::Full(FullLabel::Full)),
+            span: Some(Span { start: 2, end: 9 }),
+            ..Limits::default()
+        }
+    );
+    let json = ::serde_json::to_value(Limits {
+        label_width: Some(LabelWidth::Full(FullLabel::Full)),
+        ..Limits::default()
+    })
+    .unwrap();
+    assert_eq!(json["label_width"], "full");
+}
+
 /// The removed views and commands are unknown variants.
 #[test]
 fn removed_views_and_commands_are_rejected() {

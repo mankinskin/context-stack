@@ -103,6 +103,7 @@ pub(crate) fn import(
                     token: token.0,
                     width: corpus_text.chars().count(),
                     read_at: read_at.clone(),
+                    vertex: None,
                 });
             }
             Ok((meta, graph))
@@ -134,6 +135,7 @@ mod tests {
                 token: root.0,
                 width: text::width(graph, root),
                 read_at: file::now(),
+                vertex: None,
             });
         }
         meta

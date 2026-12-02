@@ -2,8 +2,10 @@
 //! agent sees.
 
 use context_api::types::{
+    LabelWidth,
     RenderFormat,
     SearchView,
+    Span,
     Split,
 };
 use schemars::JsonSchema;
@@ -68,9 +70,9 @@ pub struct SearchParams {
     /// Maximum number of listed items (default 20).
     #[serde(default)]
     pub limit: Option<usize>,
-    /// Maximum label length of vertices in chars.
+    /// Maximum label length of vertices: chars (default 80) or `"full"`.
     #[serde(default)]
-    pub label_width: Option<usize>,
+    pub label_width: Option<LabelWidth>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -82,9 +84,14 @@ pub struct VertexParams {
     /// Maximum number of listed parents.
     #[serde(default)]
     pub limit: Option<usize>,
-    /// Maximum label length in chars.
+    /// Maximum label length of vertices: chars (default 80) or `"full"`
+    /// for the whole text.
     #[serde(default)]
-    pub label_width: Option<usize>,
+    pub label_width: Option<LabelWidth>,
+    /// Label the vertex with its chars `start..end` (end exclusive) instead,
+    /// to read a long text in pieces; must lie within the vertex width.
+    #[serde(default)]
+    pub span: Option<Span>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -101,4 +108,7 @@ pub struct RenderParams {
     /// Maximum child steps below `root`.
     #[serde(default)]
     pub depth: Option<usize>,
+    /// Maximum label length of vertices: chars (default 80) or `"full"`.
+    #[serde(default)]
+    pub label_width: Option<LabelWidth>,
 }

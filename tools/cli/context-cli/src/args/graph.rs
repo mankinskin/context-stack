@@ -6,6 +6,10 @@ use clap::{
     Args,
     ValueEnum,
 };
+use context_api::types::{
+    LabelWidth,
+    Span,
+};
 
 use super::{
     InputArgs,
@@ -70,9 +74,14 @@ pub struct VertexArgs {
     /// Maximum number of parents.
     #[arg(long, value_name = "N")]
     pub limit: Option<usize>,
-    /// Maximum label length in chars.
-    #[arg(long, value_name = "N")]
-    pub label_width: Option<usize>,
+    /// Maximum label length: chars, or `full` for the whole text
+    /// (default 80).
+    #[arg(long, value_name = "N|full")]
+    pub label_width: Option<LabelWidth>,
+    /// Label the vertex with its chars A..B instead (atom offsets, end
+    /// exclusive; within the vertex width).
+    #[arg(long, value_name = "A..B")]
+    pub span: Option<Span>,
     #[command(flatten)]
     pub out: OutArgs,
 }
@@ -84,6 +93,9 @@ pub struct InputsArgs {
     /// Maximum number of inputs listed.
     #[arg(long, value_name = "N")]
     pub limit: Option<usize>,
+    /// Also show each input's vertex, labelled up to N chars or in `full`.
+    #[arg(long, value_name = "N|full")]
+    pub label_width: Option<LabelWidth>,
     #[command(flatten)]
     pub out: OutArgs,
 }
