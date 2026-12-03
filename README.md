@@ -36,12 +36,13 @@ context-cli shell notes
 ## Workspace Commands
 
 ```bash
-cargo test --workspace
-cargo doc --workspace --open
+cargo test
+cargo build --all-targets
+cargo doc --open
 ```
 
-- `cargo test --workspace` is documented in [The Cargo Book: cargo test](https://doc.rust-lang.org/cargo/commands/cargo-test.html).
-- `cargo doc --workspace --open` is documented in [The Cargo Book: cargo doc](https://doc.rust-lang.org/cargo/commands/cargo-doc.html).
+- Without `-p` or `--workspace`, cargo builds the workspace's `default-members` (root `Cargo.toml`): the active crates and tools. The frozen `context-*-legacy` crates and the winit-based editor crates are left out; build or test them explicitly with `-p`, e.g. `cargo test -p context-read-legacy --features legacy-tests`. Avoid `--workspace`: it builds every legacy test target and fills the disk.
+- See [The Cargo Book: cargo test](https://doc.rust-lang.org/cargo/commands/cargo-test.html) and [cargo doc](https://doc.rust-lang.org/cargo/commands/cargo-doc.html).
 - Child crate workflows and crate-specific commands live in [context-api/README.md](context-api/README.md), [context-trace/README.md](context-trace/README.md), [context-search/README.md](context-search/README.md), [context-insert/README.md](context-insert/README.md), and [context-read/README.md](context-read/README.md).
 - Layering: context-trace < context-search < context-insert < context-read; each crate depends only on lower layers (guard test `crates_depend_only_on_lower_layers` in `context-trace/src/positioned/tests/guard.rs`).
 - The `context-*-legacy` crates hold the frozen row model (no new code). Their test suites are ignored by default; run them with `cargo test -p context-trace-legacy -p context-search-legacy -p context-insert-legacy -p context-read-legacy --features legacy-tests,test-api`.

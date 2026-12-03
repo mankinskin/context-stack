@@ -18,10 +18,29 @@ members = [
   "tools/context-editor/kernel",
   "tools/context-editor/sandbox-app",
 ]
+# `cargo build`/`test` without `-p` or `--workspace` builds only these: the
+# frozen legacy crates (only their libraries, as dependencies of `ngrams`)
+# and the winit-based editor crates stay out of everyday builds.
+default-members = [
+  "context-api",
+  "context-insert",
+  "context-read",
+  "context-search",
+  "context-trace",
+  "context-trace-macros",
+  "ngrams",
+  "tools/cli/context-cli",
+  "tools/mcp/context-mcp",
+  "tools/http/context-http",
+]
 
 [profile.dev]
 debug = true
 opt-level = 0
+
+# Dependencies carry no debug info: it made every test binary ~250 MB.
+[profile.dev.package."*"]
+debug = false
 
 [profile.release]
 opt-level = 2
