@@ -4,6 +4,7 @@
 
 use std::{
     collections::HashMap,
+    net::SocketAddr,
     path::PathBuf,
     sync::{
         atomic::{
@@ -22,6 +23,7 @@ use std::{
 };
 
 use context_api::{
+    daemon::log_path,
     host::{
         Caller,
         ExecOptions,
@@ -48,12 +50,17 @@ use context_api::{
     ErrorKind,
     ErrorResponse,
     Event,
+    ListenerInfo,
     Request,
     Response,
+    SaveMode,
+    Secret,
     Session,
+    TokenPermission,
     PROTOCOL_VERSION,
 };
 use tokio::{
+    net::TcpListener,
     sync::{
         broadcast,
         mpsc,
@@ -61,10 +68,26 @@ use tokio::{
     },
     task::JoinHandle,
 };
-use tokio_util::task::TaskTracker;
+use tokio_util::{
+    sync::CancellationToken,
+    task::TaskTracker,
+};
 
 use crate::{
-    routes::error,
+    args::{
+        parse_addr,
+        SaveArg,
+    },
+    routes::{
+        error,
+        public_router,
+    },
+    tokens::{
+        self,
+        Grant,
+        Lookup,
+        Tokens,
+    },
     Error,
     ServerConfig,
     EVENT_CAPACITY,
@@ -76,10 +99,136 @@ pub enum Scope {
     /// The store socket (same user): every command and control; requests
     /// are identified by the tenant secret in `Authorization`.
     Admin,
-    /// A TCP listener: graph commands under its bearer token; controls are
-    /// refused until public listeners get per-client tokens.
+    /// A public TCP listener: graph commands, `hello`, `lease`, `release`,
+    /// `close` and `status`, limited by the permissions of the client's
+    /// token; the daemon-wide controls are refused.
     Client,
 }
+
+/// Who a request on a listener is: its scope and, on a public listener, the
+/// token that authenticated it.
+#[derive(Clone)]
+pub struct Access {
+    scope: Scope,
+    grant: Option<Arc<Grant>>,
+    /// Cancelled when the listener that accepted the request stops.
+    stop: Option<CancellationToken>,
+}
+
+impl Access {
+    /// Access through the store socket.
+    pub fn admin() -> Self {
+        Self {
+            scope: Scope::Admin,
+            grant: None,
+            stop: None,
+        }
+    }
+
+    pub(crate) fn client(
+        grant: Arc<Grant>,
+        stop: CancellationToken,
+    ) -> Self {
+        Self {
+            scope: Scope::Client,
+            grant: Some(grant),
+            stop: Some(stop),
+        }
+    }
+
+    pub fn scope(&self) -> Scope {
+        self.scope
+    }
+
+    /// Resolves when the request's token is revoked or its listener stops
+    /// (never on the socket).
+    pub(crate) async fn ended(&self) {
+        let stopped = async {
+            match &self.stop {
+                Some(stop) => stop.cancelled().await,
+                None => std::future::pending().await,
+            }
+        };
+        let revoked = async {
+            match &self.grant {
+                Some(grant) => grant.revoked().cancelled().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            _ = stopped => {},
+            _ = revoked => {},
+        }
+    }
+
+    /// Whether the token (if any) allows `needed`; `None` needs only a
+    /// valid token.
+    fn check(
+        &self,
+        needed: Option<TokenPermission>,
+    ) -> Result<(), ErrorResponse> {
+        match &self.grant {
+            Some(grant) => grant.require(needed),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The permission a client token needs for a graph command.
+fn command_permission(command: &Command) -> TokenPermission {
+    match command {
+        Command::Delete { .. }
+        | Command::New { overwrite: true, .. }
+        | Command::Create { overwrite: true, .. }
+        | Command::Import { overwrite: true, .. } => TokenPermission::Delete,
+        Command::New { .. }
+        | Command::Create { .. }
+        | Command::Import { .. }
+        | Command::Read { .. }
+        | Command::Save { .. }
+        | Command::Close { .. } => TokenPermission::Write,
+        Command::List
+        | Command::Info { .. }
+        | Command::Search { .. }
+        | Command::Vertex { .. }
+        | Command::Inputs { .. }
+        | Command::Validate { .. }
+        | Command::Render { .. }
+        | Command::Export { .. } => TokenPermission::Query,
+        // The trace-log commands: only their deletions change anything.
+        other => match other.name() {
+            "delete_log" | "delete_logs" => TokenPermission::Delete,
+            _ => TokenPermission::Query,
+        },
+    }
+}
+
+/// What a client of a public listener needs for a control; `None` (outer):
+/// the control is admin-only.
+fn control_permission(control: &Control) -> Option<Option<TokenPermission>> {
+    match control {
+        Control::Hello { .. } | Control::Release { .. } => Some(None),
+        Control::Lease { .. } | Control::Load { .. } | Control::Status {} => Some(Some(TokenPermission::Query)),
+        Control::Close { .. } => Some(Some(TokenPermission::Write)),
+        Control::Shutdown { .. }
+        | Control::Configure { .. }
+        | Control::Listen { .. }
+        | Control::Unlisten { .. }
+        | Control::TokenIssue { .. }
+        | Control::TokenRevoke { .. }
+        | Control::TokenList {} => None,
+    }
+}
+
+/// The period of `save: interval` when none is given.
+const DEFAULT_SAVE_INTERVAL: Duration = Duration::from_secs(30);
+
+/// How long a stopping public listener may take to finish its
+/// connections.
+const LISTENER_STOP_WAIT: Duration = Duration::from_secs(5);
+
+/// Lines of the daemon log shown to socket clients in error hints.
+const LOG_TAIL_LINES: usize = 8;
 
 /// How long a shutdown waits for WebSockets to send their last replies
 /// and close.
@@ -103,18 +252,42 @@ impl Exit {
 /// Settings of a store daemon, beyond those of every server.
 pub(crate) struct DaemonSetup {
     pub socket: PathBuf,
-    pub save: DaemonSave,
     pub timing: HostTiming,
     pub idle_exit: Duration,
     pub max_queued_per_tenant: usize,
 }
 
+/// The save policy of the daemon (`configure`).
+struct SaveState {
+    policy: DaemonSave,
+    /// Period of the `Interval` policy.
+    interval: Duration,
+}
+
+/// A registered tenant: its public id (for `shutdown` and the log) and,
+/// on a public listener, the token it registered with.
+struct TenantMeta {
+    public_id: String,
+    grant: Option<Arc<Grant>>,
+}
+
+/// A public TCP listener.
+struct Listener {
+    addr: SocketAddr,
+    cors: Vec<String>,
+    stop: CancellationToken,
+    task: JoinHandle<()>,
+}
+
 struct DaemonRuntime {
     socket: PathBuf,
-    save: DaemonSave,
+    save: Mutex<SaveState>,
+    /// The period the autosave task runs with; `None`: it sleeps.
+    autosave: watch::Sender<Option<Duration>>,
     idle_exit: Mutex<Duration>,
-    /// Public ids of registered tenants, for `shutdown` and the log.
-    public_ids: Mutex<HashMap<TenantId, String>>,
+    tenants: Mutex<HashMap<TenantId, TenantMeta>>,
+    tokens: Mutex<Tokens>,
+    listeners: Mutex<Vec<Listener>>,
     /// The graphs the last failed exit could not save (`status`).
     exit_error: Mutex<Option<ErrorResponse>>,
     /// Exits requested by `shutdown` and the idle timer.
@@ -141,7 +314,7 @@ struct Inner {
     connections: TaskTracker,
     /// Commands and controls received on WebSockets, until replied.
     requests: TaskTracker,
-    daemon: Option<DaemonRuntime>,
+    daemon: DaemonRuntime,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -193,14 +366,10 @@ fn input_bytes(command: &Command) -> usize {
 
 impl AppState {
     /// Validate the configuration and create the host (graphs open lazily
-    /// or by [`crate::Server::bind`]'s preload).
-    pub fn new(config: ServerConfig) -> Result<Self, Error> {
-        Self::build(config, None)
-    }
-
+    /// or by the preload of [`crate::Serving::bind`]).
     pub(crate) fn build(
         config: ServerConfig,
-        daemon: Option<DaemonSetup>,
+        setup: DaemonSetup,
     ) -> Result<Self, Error> {
         config.validate()?;
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
@@ -217,21 +386,28 @@ impl AppState {
         host_config.events = Some(Arc::new(move |event: &Event| {
             let _ = sender.send(event.clone());
         }));
-        let runtime = daemon.map(|setup| {
-            host_config.timing = setup.timing;
-            host_config.max_queued_per_tenant = setup.max_queued_per_tenant;
-            let (exits, exits_rx) = mpsc::unbounded_channel();
-            DaemonRuntime {
-                socket: setup.socket,
-                save: setup.save,
-                idle_exit: Mutex::new(setup.idle_exit),
-                public_ids: Mutex::new(HashMap::new()),
-                exit_error: Mutex::new(None),
-                exits,
-                exits_rx: Mutex::new(Some(exits_rx)),
-                forced: AtomicBool::new(false),
-            }
-        });
+        host_config.timing = setup.timing;
+        host_config.max_queued_per_tenant = setup.max_queued_per_tenant;
+        let (exits, exits_rx) = mpsc::unbounded_channel();
+        let (policy, interval) = match config.save.unwrap_or(SaveArg::OnRead) {
+            SaveArg::OnRead => (DaemonSave::OnRead, DEFAULT_SAVE_INTERVAL),
+            SaveArg::Interval(period) => (DaemonSave::Interval, period),
+            SaveArg::Manual => (DaemonSave::Manual, DEFAULT_SAVE_INTERVAL),
+        };
+        let (autosave, _) = watch::channel((policy == DaemonSave::Interval).then_some(interval));
+        let daemon = DaemonRuntime {
+            socket: setup.socket,
+            save: Mutex::new(SaveState { policy, interval }),
+            autosave,
+            idle_exit: Mutex::new(setup.idle_exit),
+            tenants: Mutex::new(HashMap::new()),
+            tokens: Mutex::new(Tokens::default()),
+            listeners: Mutex::new(Vec::new()),
+            exit_error: Mutex::new(None),
+            exits,
+            exits_rx: Mutex::new(Some(exits_rx)),
+            forced: AtomicBool::new(false),
+        };
         let host = Host::new(config.session_config(), host_config);
         let (closing, _) = watch::channel(0);
         Ok(Self {
@@ -243,7 +419,7 @@ impl AppState {
                 closing,
                 connections: TaskTracker::new(),
                 requests: TaskTracker::new(),
-                daemon: runtime,
+                daemon,
             }),
         })
     }
@@ -263,12 +439,6 @@ impl AppState {
     /// Identity reported by `/v1/health` and `hello`.
     pub fn info(&self) -> &DaemonInfo {
         &self.inner.info
-    }
-
-    /// Whether this is a store daemon (it logs requests and serves
-    /// controls).
-    pub fn is_daemon(&self) -> bool {
-        self.inner.daemon.is_some()
     }
 
     /// Receive all session events and `graph_busy` broadcasts.
@@ -294,7 +464,7 @@ impl AppState {
 
     /// The exits the daemon's run loop handles (taken once).
     pub(crate) fn take_exits(&self) -> Option<mpsc::UnboundedReceiver<Exit>> {
-        self.inner.daemon.as_ref().and_then(|daemon| lock(&daemon.exits_rx).take())
+        lock(&self.inner.daemon.exits_rx).take()
     }
 
     /// Ask the run loop to exit; the host already stopped admitting
@@ -303,14 +473,12 @@ impl AppState {
         &self,
         exit: Exit,
     ) {
-        if let Some(daemon) = &self.inner.daemon {
-            let _ = daemon.exits.send(exit);
-        }
+        let _ = self.inner.daemon.exits.send(exit);
     }
 
     /// Whether a forced `shutdown` arrived during another one (cleared).
     pub(crate) fn take_forced(&self) -> bool {
-        self.inner.daemon.as_ref().is_some_and(|daemon| daemon.forced.swap(false, Ordering::SeqCst))
+        self.inner.daemon.forced.swap(false, Ordering::SeqCst)
     }
 
     /// Record (and return) the error of an exit that could not save
@@ -328,9 +496,7 @@ impl AppState {
             "fix the cause (for example the permissions of the store directory); the daemon retries its exit".into(),
             "`shutdown` with force exits without saving them".into(),
         ];
-        if let Some(daemon) = &self.inner.daemon {
-            *lock(&daemon.exit_error) = Some(error.clone());
-        }
+        *lock(&self.inner.daemon.exit_error) = Some(error.clone());
         error
     }
 
@@ -368,8 +534,8 @@ impl AppState {
 
     /// The idle time after which a daemon without loaded graphs and running
     /// requests exits.
-    pub(crate) fn idle_exit(&self) -> Option<Duration> {
-        self.inner.daemon.as_ref().map(|daemon| *lock(&daemon.idle_exit))
+    pub(crate) fn idle_exit(&self) -> Duration {
+        *lock(&self.inner.daemon.idle_exit)
     }
 
     /// Public id of a tenant, `anonymous` without one (for logs).
@@ -379,12 +545,9 @@ impl AppState {
     ) -> String {
         match caller {
             Caller::Anonymous => "anonymous".into(),
-            Caller::Tenant(tenant) => self
-                .inner
-                .daemon
-                .as_ref()
-                .and_then(|daemon| lock(&daemon.public_ids).get(&tenant).cloned())
-                .unwrap_or_else(|| "unknown".into()),
+            Caller::Tenant(tenant) => lock(&self.inner.daemon.tenants)
+                .get(&tenant)
+                .map_or_else(|| "unknown".into(), |meta| meta.public_id.clone()),
         }
     }
 
@@ -393,46 +556,55 @@ impl AppState {
         &self,
         ended: &[String],
     ) {
-        if let Some(daemon) = &self.inner.daemon {
-            lock(&daemon.public_ids).retain(|_, public_id| !ended.contains(public_id));
-        }
+        lock(&self.inner.daemon.tenants).retain(|_, meta| !ended.contains(&meta.public_id));
     }
 
-    /// Execute a request anonymously (an implicit lease for the request).
+    /// Execute a request anonymously on the socket (an implicit lease for
+    /// the request).
     pub async fn execute(
         &self,
         request: Request,
     ) -> Response {
-        self.execute_as(Caller::Anonymous, request, None).await
+        self.execute_as(Caller::Anonymous, &Access::admin(), request, None).await
     }
 
     /// Execute a request of `caller` on the blocking pool; `wait_ms` bounds
-    /// its waits for locks held by others.
+    /// its waits for locks held by others. A client token needs the
+    /// permission of the command.
     pub async fn execute_as(
         &self,
         caller: Caller,
+        access: &Access,
         request: Request,
         wait_ms: Option<u64>,
     ) -> Response {
         let id = request.id;
-        let logged = self.is_daemon().then(|| {
-            let label = self.caller_label(caller);
-            let command = request.command.name();
+        if let Err(error) = access.check(Some(command_permission(&request.command))) {
             tracing::info!(
-                tenant = %label,
-                command,
-                graph = request.command.graph().unwrap_or("-"),
-                bytes = input_bytes(&request.command),
-                "request"
+                tenant = %self.caller_label(caller),
+                command = request.command.name(),
+                "request refused: the token lacks the permission"
             );
-            (label, command)
-        });
+            return Response {
+                id,
+                outcome: context_api::Outcome::Error(error),
+            };
+        }
+        let label = self.caller_label(caller);
+        let command = request.command.name();
+        tracing::info!(
+            tenant = %label,
+            command,
+            graph = request.command.graph().unwrap_or("-"),
+            bytes = input_bytes(&request.command),
+            "request"
+        );
         let host = self.inner.host.clone();
         let opts = ExecOptions {
             wait_ms,
             on_event: None,
         };
-        let response = tokio::task::spawn_blocking(move || host.execute(caller, request, &opts))
+        let mut response = tokio::task::spawn_blocking(move || host.execute(caller, request, &opts))
             .await
             .unwrap_or_else(|err| {
                 Response::from_result(
@@ -442,39 +614,64 @@ impl AppState {
                     ))),
                 )
             });
-        if let (Some((label, command)), context_api::Outcome::Error(error)) = (logged, &response.outcome) {
+        if let context_api::Outcome::Error(error) = &mut response.outcome {
             tracing::info!(tenant = %label, command, kind = ?error.kind, "request failed");
+            self.add_log_tail(access, error);
         }
         response
     }
 
-    /// Run a control of `caller` arriving on a listener of `scope`.
+    /// Run a control of `caller` arriving with `access`.
     pub async fn control(
         &self,
         caller: Caller,
-        scope: Scope,
+        access: &Access,
         request: ControlRequest,
     ) -> ControlResponse {
         let id = request.id;
-        let outcome = match self.run_control(caller, scope, request.control).await {
+        let outcome = match self.run_control(caller, access, request.control).await {
             Ok(reply) => ControlOutcome::Ok(reply),
-            Err(error) => ControlOutcome::Error(error),
+            Err(mut error) => {
+                self.add_log_tail(access, &mut error);
+                ControlOutcome::Error(error)
+            },
         };
         ControlResponse { id, outcome }
+    }
+
+    /// For failures of the daemon itself, a socket client gets the end of
+    /// the daemon log in the hints; a public client does not (it may be
+    /// anyone with a token). The log holds no input text, token or secret.
+    fn add_log_tail(
+        &self,
+        access: &Access,
+        error: &mut ErrorResponse,
+    ) {
+        if access.scope != Scope::Admin || !matches!(error.kind, ErrorKind::Internal | ErrorKind::Io | ErrorKind::Corrupt)
+        {
+            return;
+        }
+        let path = log_path(&self.inner.config.store_dir);
+        let Some(tail) = read_tail(&path, LOG_TAIL_LINES) else { return };
+        error.hints.push(format!("the end of the daemon log {}:\n{tail}", path.display()));
     }
 
     async fn run_control(
         &self,
         caller: Caller,
-        scope: Scope,
+        access: &Access,
         control: Control,
     ) -> Result<ControlReply, ErrorResponse> {
-        let Some(daemon) = self.inner.daemon.as_ref().filter(|_| scope == Scope::Admin) else {
-            return Err(error(
-                ErrorKind::Forbidden,
-                "controls are served on the store daemon's socket (`context-http daemon run`)",
-            ));
-        };
+        let daemon = &self.inner.daemon;
+        if access.scope == Scope::Client {
+            let Some(needed) = control_permission(&control) else {
+                return Err(error(
+                    ErrorKind::Forbidden,
+                    "this control is served on the store socket only (not on public listeners)",
+                ));
+            };
+            access.check(needed)?;
+        }
         let label = self.caller_label(caller);
         tracing::info!(tenant = %label, control = control_name(&control), "control");
         let host = self.inner.host.clone();
@@ -487,7 +684,15 @@ impl AppState {
                 protocol,
             } => {
                 let registration = host.hello(&name, kind, pid, protocol).map_err(api)?;
-                lock(&daemon.public_ids).insert(registration.tenant, registration.public_id.clone());
+                lock(&daemon.tenants).insert(registration.tenant, TenantMeta {
+                    public_id: registration.public_id.clone(),
+                    grant: access.grant.clone(),
+                });
+                if access.check(None).is_err() {
+                    // The token was revoked while the tenant registered.
+                    self.end_tenants(vec![registration.tenant]).await;
+                    return Err(error(ErrorKind::Forbidden, "the token was revoked"));
+                }
                 tracing::info!(tenant = %registration.public_id, %name, ?kind, pid, "tenant registered");
                 Ok(ControlReply::Hello {
                     tenant_secret: registration.secret,
@@ -497,7 +702,10 @@ impl AppState {
             },
             Control::Status {} => {
                 self.touch(caller)?;
-                let status = self.status().await;
+                let mut status = self.status().await;
+                if access.scope == Scope::Client {
+                    self.redact(caller, &mut status);
+                }
                 Ok(ControlReply::Status { status })
             },
             Control::Shutdown { force } => {
@@ -508,14 +716,10 @@ impl AppState {
                 graph_idle_ms,
                 idle_exit_ms,
                 save,
+                save_interval_ms,
             } => {
                 self.touch(caller)?;
-                if save.is_some_and(|save| save != daemon.save) {
-                    return Err(error(
-                        ErrorKind::Unsupported,
-                        "the save policy cannot be changed while the daemon runs; restart it with --save",
-                    ));
-                }
+                self.set_save(save, save_interval_ms)?;
                 if let Some(ms) = graph_idle_ms {
                     host.set_graph_idle(Duration::from_millis(ms));
                 }
@@ -526,14 +730,59 @@ impl AppState {
                     settings: self.settings(),
                 })
             },
-            Control::Listen { .. }
-            | Control::Unlisten { .. }
-            | Control::TokenIssue { .. }
-            | Control::TokenRevoke { .. }
-            | Control::TokenList {} => Err(error(
-                ErrorKind::Unsupported,
-                "public listeners and client tokens are not available in this daemon",
-            )),
+            Control::Listen { addr, cors } => {
+                self.touch(caller)?;
+                let local = self.listen(&addr, cors).await?;
+                Ok(ControlReply::Listening {
+                    addr: local.to_string(),
+                })
+            },
+            Control::Unlisten { addr } => {
+                self.touch(caller)?;
+                let local = self.unlisten(&addr).await?;
+                Ok(ControlReply::Unlistened {
+                    addr: local.to_string(),
+                })
+            },
+            Control::TokenIssue {
+                name,
+                permissions,
+                token,
+            } => {
+                self.touch(caller)?;
+                let value = token.map_or_else(tokens::generate, |token| token.expose().to_string());
+                lock(&daemon.tokens).issue(&name, &permissions, &value)?;
+                tracing::info!(client = %name, "token issued");
+                Ok(ControlReply::TokenIssued {
+                    name,
+                    token: Secret::new(value),
+                })
+            },
+            Control::TokenRevoke { name } => {
+                self.touch(caller)?;
+                let Some(grant) = lock(&daemon.tokens).revoke(&name) else {
+                    return Err(error(ErrorKind::NotFound, format!("no token named '{name}'")));
+                };
+                let ended: Vec<TenantId> = {
+                    let mut tenants = lock(&daemon.tenants);
+                    let ended: Vec<TenantId> = tenants
+                        .iter()
+                        .filter(|(_, meta)| meta.grant.as_ref().is_some_and(|g| Arc::ptr_eq(g, &grant)))
+                        .map(|(tenant, _)| *tenant)
+                        .collect();
+                    tenants.retain(|tenant, _| !ended.contains(tenant));
+                    ended
+                };
+                tracing::info!(client = %name, tenants = ended.len(), "token revoked");
+                self.end_tenants(ended).await;
+                Ok(ControlReply::TokenRevoked { name })
+            },
+            Control::TokenList {} => {
+                self.touch(caller)?;
+                Ok(ControlReply::Tokens {
+                    tokens: lock(&daemon.tokens).entries(),
+                })
+            },
             control => {
                 let request = ControlRequest::new(control);
                 tokio::task::spawn_blocking(move || host.control(caller, request, &ExecOptions::default()))
@@ -542,6 +791,40 @@ impl AppState {
                     .into_result()
             },
         }
+    }
+
+    /// End tenants (and their leases) now.
+    async fn end_tenants(
+        &self,
+        tenants: Vec<TenantId>,
+    ) {
+        let host = self.inner.host.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            for tenant in tenants {
+                host.end_tenant(tenant);
+            }
+        })
+        .await;
+    }
+
+    /// What a public client may see of `status`: the graphs it leases, and
+    /// neither the socket, the listeners, the tokens nor a failed exit.
+    fn redact(
+        &self,
+        caller: Caller,
+        status: &mut DaemonStatus,
+    ) {
+        let own = match caller {
+            Caller::Anonymous => None,
+            Caller::Tenant(_) => Some(self.caller_label(caller)),
+        };
+        status
+            .graphs
+            .retain(|graph| own.as_ref().is_some_and(|own| graph.leases.iter().any(|lease| &lease.public_id == own)));
+        status.socket.clear();
+        status.listeners.clear();
+        status.tokens.clear();
+        status.exit_error = None;
     }
 
     fn touch(
@@ -554,11 +837,73 @@ impl AppState {
         }
     }
 
+    /// The identity behind a credential of a public listener: a client
+    /// token (an anonymous caller), or the secret of a tenant that
+    /// registered with one. `tenants` is false where only tokens are
+    /// accepted (the deprecated `?token=`).
+    pub(crate) fn identify(
+        &self,
+        credential: &str,
+        tenants: bool,
+    ) -> Identity {
+        match lock(&self.inner.daemon.tokens).find(credential) {
+            Lookup::Token(grant) => return Identity::Granted(Caller::Anonymous, grant),
+            Lookup::Revoked => return Identity::Revoked,
+            Lookup::Unknown => {},
+        }
+        if !tenants {
+            return Identity::Unknown;
+        }
+        let Ok(tenant) = self.inner.host.authenticate(credential) else {
+            return Identity::Unknown;
+        };
+        let grant = lock(&self.inner.daemon.tenants).get(&tenant).and_then(|meta| meta.grant.clone());
+        match grant {
+            Some(grant) => Identity::Granted(Caller::Tenant(tenant), grant),
+            None => Identity::Unknown,
+        }
+    }
+
+    // ── save policy ─────────────────────────────────────────────────
+
+    /// Change the save policy of the whole daemon: the session's mode and
+    /// the autosave task. Nothing changes if the request is invalid.
+    fn set_save(
+        &self,
+        save: Option<DaemonSave>,
+        interval_ms: Option<u64>,
+    ) -> Result<(), ErrorResponse> {
+        if save.is_none() && interval_ms.is_none() {
+            return Ok(());
+        }
+        let daemon = &self.inner.daemon;
+        let mut state = lock(&daemon.save);
+        let policy = save.unwrap_or(state.policy);
+        if interval_ms == Some(0) {
+            return Err(error(ErrorKind::InvalidInput, "the save interval must be positive"));
+        }
+        if interval_ms.is_some() && policy != DaemonSave::Interval {
+            return Err(error(ErrorKind::InvalidInput, "save_interval_ms needs the save policy interval"));
+        }
+        let interval = interval_ms.map_or(state.interval, Duration::from_millis);
+        state.policy = policy;
+        state.interval = interval;
+        self.inner.host.session().set_save_mode(match policy {
+            DaemonSave::OnRead => SaveMode::OnWrite,
+            DaemonSave::Interval | DaemonSave::Manual => SaveMode::Manual,
+        });
+        daemon.autosave.send_replace((policy == DaemonSave::Interval).then_some(interval));
+        tracing::info!(?policy, interval_ms = into_millis(interval), "save policy set");
+        Ok(())
+    }
+
     fn settings(&self) -> DaemonSettings {
+        let save = lock(&self.inner.daemon.save);
         DaemonSettings {
             graph_idle_ms: into_millis(self.inner.host.timing().graph_idle),
-            idle_exit_ms: self.idle_exit().map_or(0, into_millis),
-            save: self.inner.daemon.as_ref().map_or(DaemonSave::OnRead, |daemon| daemon.save),
+            idle_exit_ms: into_millis(self.idle_exit()),
+            save: save.policy,
+            save_interval_ms: (save.policy == DaemonSave::Interval).then(|| into_millis(save.interval)),
         }
     }
 
@@ -568,21 +913,101 @@ impl AppState {
         let (tenants, graphs) = tokio::task::spawn_blocking(move || (host.tenants(), host.graph_status()))
             .await
             .unwrap_or_default();
+        let daemon = &self.inner.daemon;
         DaemonStatus {
             daemon: self.inner.info.clone(),
             uptime_ms: unix_ms().saturating_sub(self.inner.info.started_at),
-            socket: self
-                .inner
-                .daemon
-                .as_ref()
-                .map(|daemon| daemon.socket.display().to_string())
-                .unwrap_or_default(),
+            socket: daemon.socket.display().to_string(),
             settings: self.settings(),
-            listeners: Vec::new(),
+            listeners: lock(&daemon.listeners)
+                .iter()
+                .map(|listener| ListenerInfo {
+                    addr: listener.addr.to_string(),
+                    cors: listener.cors.clone(),
+                })
+                .collect(),
             tenants,
-            tokens: Vec::new(),
+            tokens: lock(&daemon.tokens).entries(),
             graphs,
-            exit_error: self.inner.daemon.as_ref().and_then(|daemon| lock(&daemon.exit_error).clone()),
+            exit_error: lock(&daemon.exit_error).clone(),
+        }
+    }
+
+    // ── public listeners ────────────────────────────────────────────
+
+    /// Open a public listener on `addr` (client scope, every request needs
+    /// a token); returns the bound address.
+    pub(crate) async fn listen(
+        &self,
+        addr: &str,
+        cors: Vec<String>,
+    ) -> Result<SocketAddr, ErrorResponse> {
+        let wanted = parse_addr(addr).map_err(|message| error(ErrorKind::InvalidInput, message))?;
+        for origin in &cors {
+            axum::http::HeaderValue::from_str(origin)
+                .map_err(|_| error(ErrorKind::InvalidInput, format!("invalid CORS origin '{origin}'")))?;
+        }
+        if self.inner.host.is_draining() {
+            return Err(error(ErrorKind::DaemonUnavailable, "the daemon is shutting down"));
+        }
+        let listener = TcpListener::bind(wanted)
+            .await
+            .map_err(|err| error(ErrorKind::Io, format!("cannot listen on {wanted}: {err}")))?;
+        let local = listener
+            .local_addr()
+            .map_err(|err| error(ErrorKind::Io, format!("cannot read the address of {wanted}: {err}")))?;
+        let stop = CancellationToken::new();
+        let router = public_router(self.clone(), local, &cors, stop.clone());
+        let signal = stop.clone();
+        let task = tokio::spawn(async move {
+            let served = axum::serve(listener, router)
+                .with_graceful_shutdown(async move { signal.cancelled().await })
+                .await;
+            if let Err(err) = served {
+                tracing::warn!(%err, "a public listener failed");
+            }
+        });
+        lock(&self.inner.daemon.listeners).push(Listener {
+            addr: local,
+            cors,
+            stop,
+            task,
+        });
+        tracing::info!(addr = %local, "public listener opened");
+        Ok(local)
+    }
+
+    /// Close the public listener on `addr`: it stops accepting and its
+    /// WebSockets close.
+    pub(crate) async fn unlisten(
+        &self,
+        addr: &str,
+    ) -> Result<SocketAddr, ErrorResponse> {
+        let wanted = parse_addr(addr).map_err(|message| error(ErrorKind::InvalidInput, message))?;
+        let listener = {
+            let mut listeners = lock(&self.inner.daemon.listeners);
+            let index = listeners.iter().position(|listener| listener.addr == wanted);
+            index.map(|index| listeners.remove(index))
+        };
+        let Some(listener) = listener else {
+            return Err(error(ErrorKind::NotFound, format!("no public listener on {wanted}")));
+        };
+        stop_listener(listener).await;
+        tracing::info!(addr = %wanted, "public listener closed");
+        Ok(wanted)
+    }
+
+    /// Whether any public listener is open (the daemon then does not exit
+    /// when idle).
+    pub(crate) fn has_listeners(&self) -> bool {
+        !lock(&self.inner.daemon.listeners).is_empty()
+    }
+
+    /// Stop every public listener (the daemon exits).
+    pub(crate) async fn stop_listeners(&self) {
+        let listeners = std::mem::take(&mut *lock(&self.inner.daemon.listeners));
+        for listener in listeners {
+            stop_listener(listener).await;
         }
     }
 
@@ -605,8 +1030,8 @@ impl AppState {
                 Ok(ControlReply::ShuttingDown)
             },
             Ok(false) => {
-                if let (true, Some(daemon)) = (force, &self.inner.daemon) {
-                    daemon.forced.store(true, Ordering::SeqCst);
+                if force {
+                    self.inner.daemon.forced.store(true, Ordering::SeqCst);
                 }
                 Ok(ControlReply::ShuttingDown)
             },
@@ -646,8 +1071,11 @@ impl AppState {
 
     /// Open the configured preload graphs (any query opens a graph when
     /// graphs are kept open).
-    pub(crate) async fn preload(&self) -> Result<(), Error> {
-        for graph in self.inner.config.preload.clone() {
+    pub(crate) async fn preload(
+        &self,
+        graphs: &[String],
+    ) -> Result<(), Error> {
+        for graph in graphs.iter().cloned() {
             let request = Request::new(Command::Inputs {
                 graph: graph.clone(),
                 limits: Limits {
@@ -662,48 +1090,88 @@ impl AppState {
         Ok(())
     }
 
-    /// Start the periodic save task of `save_interval`. It saves dirty
-    /// graphs without counting as their use, so they still unload when
-    /// idle.
-    pub(crate) fn spawn_autosave(&self) -> Option<JoinHandle<()>> {
-        let period = self.inner.config.save_interval?;
+    /// Start the task of the periodic save policy. It follows `configure`:
+    /// it saves dirty graphs every period while the policy is `interval`
+    /// and sleeps otherwise. It saves without counting as use, so graphs
+    /// still unload when idle.
+    pub(crate) fn spawn_autosave(&self) -> JoinHandle<()> {
         let host = self.inner.host.clone();
-        Some(tokio::spawn(async move {
-            let mut interval = tokio::time::interval(period);
-            interval.set_missed_tick_behavior(
-                tokio::time::MissedTickBehavior::Delay,
-            );
-            interval.tick().await;
+        let mut policy = self.inner.daemon.autosave.subscribe();
+        tokio::spawn(async move {
             loop {
+                let period = *policy.borrow_and_update();
+                let Some(period) = period else {
+                    if policy.changed().await.is_err() {
+                        return;
+                    }
+                    continue;
+                };
+                let mut interval = tokio::time::interval(period);
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 interval.tick().await;
-                let host = host.clone();
-                let saved = tokio::task::spawn_blocking(move || host.save_dirty())
-                    .await
-                    .unwrap_or_default();
-                for (graph, result) in saved {
-                    if let Err(err) = result {
-                        tracing::warn!(%graph, %err, "periodic save failed");
+                loop {
+                    tokio::select! {
+                        changed = policy.changed() => {
+                            if changed.is_err() {
+                                return;
+                            }
+                            break;
+                        },
+                        _ = interval.tick() => {
+                            let host = host.clone();
+                            let saved = tokio::task::spawn_blocking(move || host.save_dirty())
+                                .await
+                                .unwrap_or_default();
+                            for (graph, result) in saved {
+                                if let Err(err) = result {
+                                    tracing::warn!(%graph, %err, "periodic save failed");
+                                }
+                            }
+                        },
                     }
                 }
             }
-        }))
+        })
     }
+}
 
-    /// Stop admitting requests, finish those admitted, close the
-    /// WebSockets, save dirty graphs and release them (a forced shutdown:
-    /// `serve`, a signal, a failed start). Graphs that fail to save stay
-    /// loaded; the error names them.
-    pub(crate) async fn shutdown(&self) -> Result<(), Error> {
-        let host = self.inner.host.clone();
-        let _ = tokio::task::spawn_blocking(move || host.begin_shutdown(Caller::Anonymous, true)).await;
-        let failed = self.drain_and_unload().await;
-        if failed.is_empty() {
-            return Ok(());
-        }
-        let graphs: Vec<&str> = failed.iter().map(|(graph, _)| graph.as_str()).collect();
-        tracing::error!(?graphs, "exiting without saving these graphs");
-        Err(Error::Shutdown(self.exit_failed(&failed)))
+/// What a credential of a public listener identifies.
+pub(crate) enum Identity {
+    /// A caller with the token that grants its permissions.
+    Granted(Caller, Arc<Grant>),
+    /// The value of a revoked token.
+    Revoked,
+    Unknown,
+}
+
+/// Stop a public listener: no new connections, its WebSockets close.
+async fn stop_listener(listener: Listener) {
+    listener.stop.cancel();
+    let mut task = listener.task;
+    if tokio::time::timeout(LISTENER_STOP_WAIT, &mut task).await.is_err() {
+        tracing::warn!(addr = %listener.addr, "a public listener did not stop in time");
+        task.abort();
     }
+}
+
+/// The last `lines` lines of a file (its last 4 KiB at most).
+fn read_tail(
+    path: &std::path::Path,
+    lines: usize,
+) -> Option<String> {
+    use std::io::{
+        Read,
+        Seek,
+        SeekFrom,
+    };
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(4096))).ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let tail: Vec<&str> = text.lines().rev().take(lines).collect();
+    (!tail.is_empty()).then(|| tail.into_iter().rev().collect::<Vec<_>>().join("\n"))
 }
 
 fn control_name(control: &Control) -> &'static str {

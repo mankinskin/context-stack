@@ -8,10 +8,8 @@ use std::time::{
 };
 
 use common::*;
-use context_api::{
-    store::GraphStore,
-    SaveMode,
-};
+use context_api::store::GraphStore;
+use context_http::SaveArg;
 use reqwest::StatusCode;
 
 /// Inputs in the saved file (read without locking).
@@ -40,7 +38,7 @@ async fn on_read_saves_after_every_read() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn manual_saves_only_on_save() {
-    let server = TestServer::start_with(|config| config.save = SaveMode::Manual).await;
+    let server = TestServer::start_with(|config| config.save = Some(SaveArg::Manual)).await;
     new_graph(&server).await;
     let (status, read) = server.post_text("/v1/graphs/g/read", "abcabc").await;
     assert_eq!(status, StatusCode::OK);
@@ -59,7 +57,7 @@ async fn manual_saves_only_on_save() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn shutdown_saves_dirty_graphs() {
-    let server = TestServer::start_with(|config| config.save = SaveMode::Manual).await;
+    let server = TestServer::start_with(|config| config.save = Some(SaveArg::Manual)).await;
     new_graph(&server).await;
     server.post_text("/v1/graphs/g/read", "abcabc").await;
     server.post_text("/v1/graphs/g/read", "bcabx").await;
@@ -72,8 +70,7 @@ async fn shutdown_saves_dirty_graphs() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn interval_saves_dirty_graphs() {
     let server = TestServer::start_with(|config| {
-        config.save = SaveMode::Manual;
-        config.save_interval = Some(Duration::from_millis(200));
+        config.save = Some(SaveArg::Interval(Duration::from_millis(200)));
     })
     .await;
     new_graph(&server).await;

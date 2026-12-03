@@ -339,9 +339,10 @@ mod tests {
             context_http::ServerConfig::new(dir.path().join("remote"));
         config.addr = "127.0.0.1:0".parse().unwrap();
         let server = runtime
-            .block_on(context_http::Server::bind(config))
+            .block_on(context_http::Serving::bind(config))
             .unwrap();
-        let remote = RemoteBackend::new(server.url(), None);
+        let remote =
+            RemoteBackend::new(server.url(), Some(server.token().into()));
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         let task = runtime.spawn(server.run(async {
             let _ = stopped.await;
@@ -462,12 +463,14 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        let mut config = context_http::ServerConfig::new(dir.path());
+        let mut config =
+            context_http::ServerConfig::new(dir.path().join("store"));
         config.addr = "127.0.0.1:0".parse().unwrap();
         let server = runtime
-            .block_on(context_http::Server::bind(config))
+            .block_on(context_http::Serving::bind(config))
             .unwrap();
-        let remote = RemoteBackend::new(server.url(), None);
+        let remote =
+            RemoteBackend::new(server.url(), Some(server.token().into()));
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         let task = runtime.spawn(server.run(async {
             let _ = stopped.await;

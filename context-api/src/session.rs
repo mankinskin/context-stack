@@ -218,17 +218,28 @@ pub struct Session {
     /// One lock per graph path, held while the graph is loaded or created,
     /// so `graphs` is not held during a load (other graphs stay usable).
     loading: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
+    /// `config.save`, changeable while the session runs.
+    save_on_write: AtomicBool,
 }
 
 impl Session {
     pub fn new(config: SessionConfig) -> Self {
         Self {
             store: GraphStore::new(config.store_dir.clone()).with_lock_wait(config.lock_wait),
-            config,
             events: None,
             graphs: Mutex::new(HashMap::new()),
             loading: Mutex::new(HashMap::new()),
+            save_on_write: AtomicBool::new(config.save == SaveMode::OnWrite),
+            config,
         }
+    }
+
+    /// Change when `SavePolicy::Auto` saves (the daemon's `configure`).
+    pub fn set_save_mode(
+        &self,
+        mode: SaveMode,
+    ) {
+        self.save_on_write.store(mode == SaveMode::OnWrite, Ordering::SeqCst);
     }
 
     pub fn config(&self) -> &SessionConfig {
@@ -825,7 +836,7 @@ impl Session {
             || match policy {
                 SavePolicy::Now => true,
                 SavePolicy::Defer => false,
-                SavePolicy::Auto => self.config.save == SaveMode::OnWrite,
+                SavePolicy::Auto => self.save_on_write.load(Ordering::SeqCst),
             }
     }
 

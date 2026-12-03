@@ -11,8 +11,6 @@ use std::{
     time::Duration,
 };
 
-use context_api::SaveMode;
-
 use crate::{
     ServerConfig,
     DEFAULT_ADDR,
@@ -36,7 +34,8 @@ pub struct ServeArgs {
     #[arg(value_name = "GRAPH")]
     pub graphs: Vec<String>,
 
-    /// Listen address; port 0 binds an ephemeral port (printed on stdout).
+    /// Address of the public listener; port 0 binds an ephemeral port
+    /// (printed on stdout).
     #[arg(long = "http", value_name = "ADDR", default_value = DEFAULT_ADDR, value_parser = parse_addr)]
     pub http: SocketAddr,
 
@@ -50,10 +49,12 @@ pub struct ServeArgs {
     pub store: PathBuf,
 
     /// on-read | interval=30s | manual. Every policy saves on shutdown.
-    #[arg(long, value_name = "POLICY", default_value = "on-read", value_parser = parse_save)]
-    pub save: SaveArg,
+    /// Default on-read; a running daemon keeps its policy unless given.
+    #[arg(long, value_name = "POLICY", value_parser = parse_save)]
+    pub save: Option<SaveArg>,
 
-    /// Bearer token; required when ADDR is not loopback.
+    /// Value of the token `default`, which every request of the public
+    /// listener needs (default: a generated one, printed once).
     #[arg(
         long,
         value_name = "TOKEN",
@@ -61,10 +62,6 @@ pub struct ServeArgs {
         hide_env_values = true
     )]
     pub token: Option<String>,
-
-    /// Allow `file` inputs below DIR (default: refused).
-    #[arg(long, value_name = "DIR")]
-    pub allow_fs: Option<PathBuf>,
 
     /// Request body limit, e.g. 64MiB, 512KB, 1048576.
     #[arg(long, value_name = "SIZE", default_value = "64MiB", value_parser = parse_size)]
@@ -85,19 +82,12 @@ pub struct ServeArgs {
 
 impl ServeArgs {
     pub fn into_config(self) -> ServerConfig {
-        let (save, save_interval) = match self.save {
-            SaveArg::OnRead => (SaveMode::OnWrite, None),
-            SaveArg::Interval(period) => (SaveMode::Manual, Some(period)),
-            SaveArg::Manual => (SaveMode::Manual, None),
-        };
         ServerConfig {
             store_dir: self.store,
             addr: self.http,
             preload: self.graphs,
-            save,
-            save_interval,
+            save: self.save,
             token: self.token.filter(|token| !token.is_empty()),
-            allow_fs: self.allow_fs,
             max_body: self.max_body,
             render_cap: Some(self.render_cap),
             cors_origins: self.cors_origins,

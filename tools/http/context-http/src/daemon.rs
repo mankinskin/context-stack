@@ -12,8 +12,11 @@
 //!   references by path; clients read files and send text.
 //! - **Timers:** [`context_api::host::Host::reap`] ends idle tenants and
 //!   leases and unloads idle graphs; without loaded graphs and running
-//!   requests for `idle_exit`, the daemon exits. `shutdown` stops it the
-//!   same way.
+//!   requests for `idle_exit`, the daemon exits, unless a public listener
+//!   is open (`listen`, `serve`). `shutdown` stops it the same way.
+//! - **Public listeners:** `listen` opens TCP listeners with the client
+//!   scope and per-client tokens, `unlisten` closes them (see
+//!   [`crate::AppState`]).
 //! - **Exit:** one sequence: the host stops admitting requests (new ones
 //!   get `DaemonUnavailable`), requests admitted before finish and
 //!   WebSocket requests send their replies, the WebSockets close, dirty
@@ -58,7 +61,6 @@ use context_api::{
         Caller,
         HostTiming,
     },
-    DaemonSave,
     ErrorResponse,
 };
 use fs2::FileExt;
@@ -121,6 +123,8 @@ pub struct DaemonConfig {
     pub max_body: usize,
     /// Hard vertex cap of render/export.
     pub render_cap: Option<usize>,
+    /// Frontend served by public listeners for paths outside `/v1`.
+    pub static_dir: Option<PathBuf>,
     /// `$XDG_RUNTIME_DIR`: the socket directory when `<store>/.daemon.sock`
     /// is too long for a socket address.
     pub runtime_dir: Option<PathBuf>,
@@ -142,6 +146,7 @@ impl DaemonConfig {
             max_queued_per_tenant: DEFAULT_MAX_QUEUED,
             max_body: DEFAULT_MAX_BODY,
             render_cap: Some(DEFAULT_RENDER_CAP),
+            static_dir: None,
             runtime_dir: std::env::var_os("XDG_RUNTIME_DIR")
                 .filter(|dir| !dir.is_empty())
                 .map(PathBuf::from),
@@ -149,14 +154,21 @@ impl DaemonConfig {
         }
     }
 
+    /// The daemon of `serve`: its limits, save policy and frontend.
+    pub(crate) fn from_server(server: &ServerConfig) -> Self {
+        let mut config = Self::new(&server.store_dir);
+        config.save = server.save.unwrap_or(SaveArg::OnRead);
+        config.max_body = server.max_body;
+        config.render_cap = server.render_cap;
+        config.keepalive = server.keepalive;
+        config.static_dir = server.static_dir.clone();
+        config
+    }
+
     fn server_config(&self) -> ServerConfig {
         let mut config = ServerConfig::new(&self.store_dir);
-        (config.save, config.save_interval) = match self.save {
-            SaveArg::OnRead => (context_api::SaveMode::OnWrite, None),
-            SaveArg::Interval(period) => (context_api::SaveMode::Manual, Some(period)),
-            SaveArg::Manual => (context_api::SaveMode::Manual, None),
-        };
-        config.allow_fs = None;
+        config.save = Some(self.save);
+        config.static_dir = self.static_dir.clone();
         config.max_body = self.max_body;
         config.render_cap = self.render_cap;
         config.keepalive = self.keepalive;
@@ -379,17 +391,12 @@ impl Daemon {
         }
         let mut server = config.server_config();
         server.store_dir = store;
-        let state = AppState::build(server, Some(DaemonSetup {
+        let state = AppState::build(server, DaemonSetup {
             socket: socket.clone(),
-            save: match config.save {
-                SaveArg::OnRead => DaemonSave::OnRead,
-                SaveArg::Interval(_) => DaemonSave::Interval,
-                SaveArg::Manual => DaemonSave::Manual,
-            },
             timing: config.timing.clone(),
             idle_exit: config.idle_exit,
             max_queued_per_tenant: config.max_queued_per_tenant,
-        }))?;
+        })?;
         let listener = PeerChecked {
             listener: bind_private(&socket)?,
             uid: current_uid(),
@@ -502,6 +509,7 @@ impl Daemon {
             delay = (delay * 2).min(EXIT_RETRY_MAX);
         };
         let _ = stop_serving.send(());
+        state.stop_listeners().await;
         let served = match served {
             Some(result) => result,
             None => match tokio::time::timeout(SERVER_STOP_WAIT, &mut server).await {
@@ -513,9 +521,7 @@ impl Daemon {
             },
         };
         reaper.abort();
-        if let Some(task) = autosave {
-            task.abort();
-        }
+        autosave.abort();
         if let Err(err) = std::fs::remove_file(&socket) {
             tracing::warn!(%err, "cannot remove the socket");
         }
@@ -556,7 +562,7 @@ fn tick(state: &AppState) -> Duration {
         timing.lease_idle,
         timing.exclusive_idle,
         timing.graph_idle,
-        state.idle_exit().unwrap_or(DEFAULT_IDLE_EXIT),
+        state.idle_exit(),
     ]
     .into_iter()
     .min()
@@ -590,17 +596,23 @@ async fn reap(state: AppState) {
         for (graph, error) in &reaped.failed {
             tracing::warn!(%graph, kind = ?error.kind, "unloading an idle graph failed");
         }
-        if !idle {
+        // A daemon with a public listener (`serve`) stays up until it is
+        // closed; after `unlisten` the normal idle exit applies again.
+        if !idle || state.has_listeners() {
             idle_since = None;
             continue;
         }
         let since = *idle_since.get_or_insert_with(Instant::now);
-        let idle_exit = state.idle_exit().unwrap_or(DEFAULT_IDLE_EXIT);
-        if since.elapsed() >= idle_exit {
+        if since.elapsed() >= state.idle_exit() {
             idle_since = None;
             let host = state.host().clone();
             // Checked again with admissions stopped: a request may have come.
             if tokio::task::spawn_blocking(move || host.begin_idle_exit()).await.unwrap_or(false) {
+                if state.has_listeners() {
+                    // A listener opened meanwhile.
+                    state.host().end_shutdown();
+                    continue;
+                }
                 tracing::info!("idle: exiting");
                 state.request_exit(Exit::Idle);
             }

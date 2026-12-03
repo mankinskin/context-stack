@@ -76,9 +76,57 @@ pub enum TopCommand {
     /// Run the HTTP and WebSocket server.
     #[cfg(feature = "server")]
     Serve(context_http::ServeArgs),
+    /// Control the store's daemon through its socket.
+    #[cfg(all(feature = "server", unix))]
+    Daemon(DaemonArgs),
     /// Run the MCP server on stdio (proxy mode with --server).
     #[cfg(feature = "mcp")]
     Mcp(McpArgs),
+}
+
+#[cfg(all(feature = "server", unix))]
+#[derive(Debug, Args)]
+pub struct DaemonArgs {
+    #[command(subcommand)]
+    pub command: DaemonCommand,
+}
+
+#[cfg(all(feature = "server", unix))]
+#[derive(Debug, Subcommand)]
+pub enum DaemonCommand {
+    /// Per-client tokens of the daemon's public listeners (kept only in the
+    /// daemon's memory, as hashes).
+    #[command(subcommand)]
+    Token(TokenCommand),
+}
+
+#[cfg(all(feature = "server", unix))]
+#[derive(Debug, Subcommand)]
+pub enum TokenCommand {
+    /// Create a token; its value is printed once on stdout.
+    Issue {
+        /// Name of the client.
+        name: String,
+        /// What the token allows: query (queries, status, leases), write
+        /// (read, create, import, close) and delete.
+        #[arg(long, value_enum, value_delimiter = ',', default_value = "query")]
+        permissions: Vec<TokenPermissionArg>,
+        /// Use this value instead of a generated one.
+        #[arg(long, value_name = "VALUE", hide_env_values = true)]
+        value: Option<String>,
+    },
+    /// End the tenants of a token and refuse it from then on.
+    Revoke { name: String },
+    /// The names and permissions of the tokens (never their values).
+    List,
+}
+
+#[cfg(all(feature = "server", unix))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum TokenPermissionArg {
+    Query,
+    Write,
+    Delete,
 }
 
 #[derive(Debug, Args)]

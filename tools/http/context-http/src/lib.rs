@@ -1,6 +1,7 @@
 //! context-http — HTTP and WebSocket server of the context API.
 //!
-//! The server keeps graphs open in one [`context_api::host::Host`] (a
+//! The server is the **store daemon**: one process per store directory
+//! keeps graphs open in one [`context_api::host::Host`] (a
 //! [`context_api::Session`] with tenants, leases and writer queues) and
 //! executes the same [`context_api::Request`]s as the CLI:
 //!
@@ -11,21 +12,32 @@
 //!   tenant event channels;
 //! - REST convenience routes under `/v1/graphs/...`, and the control
 //!   routes `/v1/hello`, `/v1/leases`, `/v1/graphs/{g}/close`,
-//!   `/v1/status`, `/v1/daemon/{shutdown,configure}`.
+//!   `/v1/status`, `/v1/daemon/{shutdown,configure,listen,unlisten,tokens}`.
+//!
+//! The same routes serve two kinds of listeners: the store's Unix socket
+//! (admin scope, same user) and public TCP listeners (client scope: every
+//! request carries a per-client token, see [`Scope`]).
 //!
 //! [`serve`] is the entry point of the `context-http` binary and of
-//! `context-cli serve` (via [`ServeArgs`]); [`run_daemon`] runs the store
-//! daemon on its Unix socket (`context-http daemon run`, via
-//! [`DaemonArgs`]).
+//! `context-cli serve` (via [`ServeArgs`]): it runs the daemon in the
+//! foreground with a public listener and never exits when idle, or, when a
+//! daemon already runs on the store, attaches to it ([`admin`]) and asks it
+//! to listen. [`run_daemon`] runs the daemon without a public listener
+//! (`context-http daemon run`, via [`DaemonArgs`]).
 //!
 //! Plans: `context-api/agents/plans/20261126_PLAN_CONTEXT_TOOLS/03_SERVER.md`,
 //! `context-api/agents/plans/20261201_PLAN_CONTEXT_DAEMON.md`.
 
+#[cfg(unix)]
+pub mod admin;
 mod args;
+#[cfg(unix)]
+mod attach;
 #[cfg(unix)]
 mod daemon;
 mod routes;
 mod state;
+mod tokens;
 mod ws;
 
 use std::{
@@ -41,7 +53,6 @@ use context_api::{
     SaveMode,
     SessionConfig,
 };
-use tokio::net::TcpListener;
 
 #[cfg(unix)]
 pub use self::daemon::{
@@ -58,10 +69,10 @@ pub use self::{
     },
     routes::{
         daemon_router,
-        router,
         status_for,
     },
     state::{
+        Access,
         AppState,
         Scope,
     },
@@ -77,30 +88,29 @@ pub const DEFAULT_RENDER_CAP: usize = 2000;
 pub const EVENT_CAPACITY: usize = 1024;
 /// Interval of WebSocket keep-alive pings.
 pub const DEFAULT_KEEPALIVE: Duration = Duration::from_secs(15);
+/// Name of the token that `serve --token` (or a generated one) creates.
+pub const DEFAULT_TOKEN: &str = "default";
 
-/// Configuration of a server.
+/// Configuration of `serve`: the daemon and its public listener.
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
     /// Directory of `<name>.ctx` graphs.
     pub store_dir: PathBuf,
-    /// Listen address; port 0 binds an ephemeral port.
+    /// Address of the public listener; port 0 binds an ephemeral port.
     pub addr: SocketAddr,
     /// Graphs opened at start.
     pub preload: Vec<String>,
-    /// When mutating commands save (`Manual` with `save_interval` for
-    /// periodic saving).
-    pub save: SaveMode,
-    /// Save dirty open graphs periodically.
-    pub save_interval: Option<Duration>,
-    /// Bearer token; required when `addr` is not loopback.
+    /// The save policy to set; absent: `on-read` for a new daemon, and a
+    /// running daemon keeps its own.
+    pub save: Option<SaveArg>,
+    /// Value of the token `default` (absent: one is generated).
     pub token: Option<String>,
-    /// `Input::File` paths are allowed below this directory.
-    pub allow_fs: Option<PathBuf>,
     /// Request body limit in bytes (also the WebSocket message limit).
     pub max_body: usize,
     /// Hard vertex cap of render/export that `force` cannot lift.
     pub render_cap: Option<usize>,
-    /// Allowed CORS origins (none: no CORS headers).
+    /// Allowed CORS origins of the public listener (none: no CORS
+    /// headers).
     pub cors_origins: Vec<String>,
     /// Frontend served for paths outside `/v1` (SPA fallback to
     /// `index.html`).
@@ -115,10 +125,8 @@ impl ServerConfig {
             store_dir: store_dir.into(),
             addr: DEFAULT_ADDR.parse().expect("valid default address"),
             preload: Vec::new(),
-            save: SaveMode::OnWrite,
-            save_interval: None,
+            save: None,
             token: None,
-            allow_fs: None,
             max_body: DEFAULT_MAX_BODY,
             render_cap: Some(DEFAULT_RENDER_CAP),
             cors_origins: Vec::new(),
@@ -127,27 +135,13 @@ impl ServerConfig {
         }
     }
 
-    /// Refuse configurations that would expose graphs without a token.
+    /// Refuse configurations that cannot work.
     pub fn validate(&self) -> Result<(), Error> {
-        if !self.addr.ip().is_loopback() && self.token.is_none() {
-            return Err(Error::Config(format!(
-                "refusing to listen on non-loopback address {} without a token; pass --token or set CONTEXT_TOKEN",
-                self.addr
-            )));
-        }
         if self.token.as_deref() == Some("") {
             return Err(Error::Config("the token must not be empty".into()));
         }
         if self.keepalive.is_zero() {
             return Err(Error::Config("the keep-alive interval must be positive".into()));
-        }
-        if self
-            .save_interval
-            .is_some_and(|interval| interval.is_zero())
-        {
-            return Err(Error::Config(
-                "the save interval must be positive".into(),
-            ));
         }
         for origin in &self.cors_origins {
             axum::http::HeaderValue::from_str(origin).map_err(|_| {
@@ -157,12 +151,15 @@ impl ServerConfig {
         Ok(())
     }
 
-    /// The session configuration of the server: graphs stay open.
+    /// The session configuration of the daemon: graphs stay open, and
+    /// there is no `allow_fs` (clients send text).
     pub fn session_config(&self) -> SessionConfig {
         let mut config = SessionConfig::new(&self.store_dir);
         config.keep_open = true;
-        config.save = self.save;
-        config.allow_fs = self.allow_fs.clone();
+        config.save = match self.save {
+            None | Some(SaveArg::OnRead) => SaveMode::OnWrite,
+            Some(SaveArg::Interval(_) | SaveArg::Manual) => SaveMode::Manual,
+        };
         config.render_cap = self.render_cap;
         config
     }
@@ -197,89 +194,147 @@ pub(crate) fn joined(result: Result<std::io::Result<()>, tokio::task::JoinError>
     Ok(())
 }
 
-/// A bound server, not yet serving.
-pub struct Server {
-    listener: TcpListener,
-    state: AppState,
+/// The first line `serve` prints: where it listens, which process serves
+/// it, and the token `default` when it was generated (shown only here).
+pub(crate) fn announce(
+    url: &str,
+    pid: u32,
+    generated_token: Option<&str>,
+) -> std::io::Result<()> {
+    let mut line = serde_json::json!({
+        "listening": url,
+        "pid": pid,
+    });
+    if let Some(token) = generated_token {
+        line["token"] = token.into();
+    }
+    let mut stdout = std::io::stdout().lock();
+    writeln!(stdout, "{line}")?;
+    stdout.flush()
 }
 
-impl Server {
-    /// Validate the configuration, bind the address and preload graphs.
+/// A foreground daemon with its public listener, bound but not yet
+/// serving: the store daemon (lock, socket, host) plus the TCP listener of
+/// `serve` and the token `default`.
+#[cfg(unix)]
+pub struct Serving {
+    daemon: Daemon,
+    addr: SocketAddr,
+    token: String,
+    generated: bool,
+}
+
+#[cfg(unix)]
+impl Serving {
+    /// Start the daemon of the store, open the public listener, issue the
+    /// token `default` and preload graphs. `Error::AlreadyRunning` if a
+    /// daemon runs on the store (see [`serve`], which attaches then).
     pub async fn bind(config: ServerConfig) -> Result<Self, Error> {
-        let state = AppState::new(config)?;
-        let listener = TcpListener::bind(state.config().addr).await?;
-        if let Err(err) = state.preload().await {
-            let _ = state.shutdown().await;
-            return Err(err);
+        config.validate()?;
+        let daemon = Daemon::bind(DaemonConfig::from_server(&config)).await?;
+        match Self::open(&daemon, &config).await {
+            Ok((addr, token, generated)) => Ok(Self {
+                daemon,
+                addr,
+                token,
+                generated,
+            }),
+            Err(err) => {
+                let _ = daemon.run(async {}).await;
+                Err(err)
+            },
         }
-        Ok(Self { listener, state })
     }
 
+    async fn open(
+        daemon: &Daemon,
+        config: &ServerConfig,
+    ) -> Result<(SocketAddr, String, bool), Error> {
+        let state = daemon.state();
+        let addr = state
+            .listen(&config.addr.to_string(), config.cors_origins.clone())
+            .await
+            .map_err(Error::Daemon)?;
+        let (token, generated) = match &config.token {
+            Some(token) => (token.clone(), false),
+            None => (tokens::generate(), true),
+        };
+        let issued = state
+            .control(
+                context_api::host::Caller::Anonymous,
+                &Access::admin(),
+                context_api::ControlRequest::new(attach::default_token(&token)),
+            )
+            .await;
+        if let context_api::ControlOutcome::Error(error) = issued.outcome {
+            return Err(Error::Daemon(error));
+        }
+        state.preload(&config.preload).await?;
+        Ok((addr, token, generated))
+    }
+
+    /// The address of the public listener.
     pub fn local_addr(&self) -> SocketAddr {
-        self.listener
-            .local_addr()
-            .expect("bound listener has an address")
+        self.addr
     }
 
-    /// `http://ADDR` of the bound listener.
+    /// `http://ADDR` of the public listener.
     pub fn url(&self) -> String {
-        format!("http://{}", self.local_addr())
+        format!("http://{}", self.addr)
+    }
+
+    /// The value of the token `default`.
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
+    /// The socket of the daemon.
+    pub fn socket(&self) -> &std::path::Path {
+        self.daemon.socket()
     }
 
     pub fn state(&self) -> &AppState {
-        &self.state
+        self.daemon.state()
     }
 
-    /// Serve until `shutdown` completes, then save dirty graphs and release
-    /// them.
+    /// Serve until `shutdown` completes, then save dirty graphs and
+    /// release them.
     pub async fn run(
         self,
         shutdown: impl Future<Output = ()> + Send + 'static,
     ) -> Result<(), Error> {
-        let Self { listener, state } = self;
-        let autosave = state.spawn_autosave();
-        let (stop_serving, serving) = tokio::sync::oneshot::channel::<()>();
-        let app = router(state.clone());
-        let mut server = tokio::spawn(async move {
-            axum::serve(listener, app)
-                .with_graceful_shutdown(async move {
-                    let _ = serving.await;
-                })
-                .await
-        });
-        let served = tokio::select! {
-            _ = shutdown => None,
-            result = &mut server => Some(result),
-        };
-        let closed = state.shutdown().await;
-        let _ = stop_serving.send(());
-        let served = match served {
-            Some(result) => result,
-            None => server.await,
-        };
-        if let Some(task) = autosave {
-            task.abort();
-        }
-        joined(served)?;
-        closed
+        self.daemon.run(shutdown).await
     }
 }
 
-/// Run a server: bind, print `{"listening":"http://ADDR","pid":PID}` on
-/// stdout, serve until `shutdown`, save and release all graphs.
+/// Run `serve`: the store's daemon in the foreground with a public
+/// listener, or, if a daemon already runs on the store, attached to it
+/// (no second process). Prints `{"listening":"http://ADDR","pid":PID}`
+/// (and `"token"` when the token `default` was generated) on stdout once
+/// listening; runs until `shutdown`, then saves and releases the graphs
+/// (attached: closes its listener and token).
+#[cfg(unix)]
 pub async fn serve(
     config: ServerConfig,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), Error> {
-    let server = Server::bind(config).await?;
-    let line = serde_json::json!({
-        "listening": server.url(),
-        "pid": std::process::id(),
-    });
-    let mut stdout = std::io::stdout().lock();
-    writeln!(stdout, "{line}")?;
-    stdout.flush()?;
-    drop(stdout);
-    tracing::info!(url = %server.url(), "listening");
-    server.run(shutdown).await
+    match Serving::bind(config.clone()).await {
+        Ok(serving) => {
+            let generated = serving.generated.then_some(serving.token.as_str());
+            announce(&serving.url(), std::process::id(), generated)?;
+            tracing::info!(url = %serving.url(), "listening");
+            serving.run(shutdown).await
+        },
+        Err(Error::AlreadyRunning(..)) => attach::attach(config, shutdown).await,
+        Err(err) => Err(err),
+    }
+}
+
+/// `serve` needs the store daemon, which needs Unix sockets.
+#[cfg(not(unix))]
+pub async fn serve(
+    _config: ServerConfig,
+    _shutdown: impl Future<Output = ()> + Send + 'static,
+) -> Result<(), Error> {
+    Err(Error::Config("serve needs a Unix platform (the store daemon uses a Unix socket)".into()))
 }

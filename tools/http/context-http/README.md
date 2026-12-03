@@ -1,11 +1,14 @@
 # context-http
 
-HTTP and WebSocket server of the context API. It keeps graphs open in one
+HTTP and WebSocket server of the context API: the **store daemon** with a
+public TCP listener. It keeps graphs open in one
 `context_api::host::Host` (a `Session` with tenants, leases and writer
 queues), so shells, scripts, agents and viewers do not reload a large graph
 per command, and executes the same `Request`s as the CLI: every transport
 returns identical `Response` JSON. `context-http daemon run` runs the same
-routes as the store daemon on a Unix socket ([below](#store-daemon)).
+routes on the store's Unix socket only ([below](#store-daemon)); `context-http`
+and `context-cli serve` run that daemon in the foreground with a public
+listener, or attach to the daemon already running on the store.
 
 Plans: [`03_SERVER.md`](../../../context-api/agents/plans/20261126_PLAN_CONTEXT_TOOLS/03_SERVER.md),
 [`20261201_PLAN_CONTEXT_DAEMON.md`](../../../context-api/agents/plans/20261201_PLAN_CONTEXT_DAEMON.md).
@@ -17,21 +20,34 @@ cargo run -p context-http -- --store ./.context-engine corpus
 # {"listening":"http://127.0.0.1:7878","pid":12345}
 ```
 
-Once bound, the server prints exactly one JSON line to stdout (logs go to
-stderr, filter with `RUST_LOG`). Use `--http 127.0.0.1:0` for an ephemeral
-port and read the URL from that line.
+Once listening, the server prints exactly one JSON line to stdout (logs go
+to stderr, filter with `RUST_LOG`). Use `--http 127.0.0.1:0` for an
+ephemeral port and read the URL from that line. Without `--token` a token is
+generated and printed once in the line (`"token"`).
+
+`serve` **is the store's daemon** (lock, socket and graphs), in the
+foreground, and never exits when idle. If a daemon already runs on the store
+(started by a client or by `context-http daemon run`), `serve` starts no
+second process: it asks that daemon, through its socket, to listen on ADDR
+and to create the token `default` (and `--save` is set if given), shows the
+daemon's log, and on Ctrl-C closes the listener and revokes the token. A
+daemon with a public listener does not exit when idle; after `unlisten` the
+normal idle exit applies again.
+
+Every request to the public listener needs a **per-client token** (also on
+loopback), and the daemon has no `--allow-fs`: clients read files and send
+text.
 
 | Flag | Default | Meaning |
 |---|---|---|
 | `GRAPH...` | — | graphs opened at start (others open on first use) |
 | `--http <ADDR>` | `127.0.0.1:7878` | listen address (`HOST:PORT` or a bare port) |
 | `--store <DIR>` | `.context-engine` (env `CONTEXT_STORE`) | graph store directory |
-| `--save <POLICY>` | `on-read` | `on-read` (save after every mutation), `interval=30s` (save dirty graphs periodically; `ms`/`s`/`m`/`h`), `manual` (only on `save`). Every policy saves dirty graphs on shutdown |
-| `--token <TOKEN>` | env `CONTEXT_TOKEN` | bearer token; **required** when ADDR is not loopback |
-| `--allow-fs <DIR>` | refused | allow `{"kind":"file"}` inputs below DIR (canonicalized, no `..`/symlink escape) |
+| `--save <POLICY>` | `on-read` | `on-read` (save after every mutation), `interval=30s` (save dirty graphs periodically; `ms`/`s`/`m`/`h`), `manual` (only on `save`). Every policy saves dirty graphs on shutdown; for a running daemon, only a given `--save` changes its policy |
+| `--token <TOKEN>` | env `CONTEXT_TOKEN`; generated | value of the token `default` (all permissions) |
 | `--max-body <SIZE>` | `64MiB` | request body / WebSocket message limit (`B`, `KB`, `KiB`, `MB`, `MiB`, ...) |
 | `--render-cap <N>` | `2000` | hard vertex cap of render/export; `force` cannot exceed it |
-| `--cors-origin <ORIGIN>` | none | allowed CORS origin (repeatable); no CORS headers by default |
+| `--cors-origin <ORIGIN>` | none | allowed CORS origin of the public listener (repeatable); no CORS headers by default |
 | `--static <DIR>` | — | serve a frontend for non-`/v1` paths (SPA fallback to `index.html`) |
 
 Ctrl-C / SIGTERM shut down gracefully: in-flight requests finish, dirty
@@ -46,9 +62,32 @@ context_http::serve(config, async { let _ = tokio::signal::ctrl_c().await; }).aw
 ```
 
 `ServeArgs` (clap `Args`, `into_config()`) lets other binaries embed the same
-flags (`context-cli serve`). `Server::bind` + `Server::run` separate binding
-from serving (tests use them to learn the port); `AppState::new` + `router`
-give the bare axum router.
+flags (`context-cli serve`). `Serving::bind` + `Serving::run` separate
+binding from serving (tests use them to learn the port and the token);
+`context_http::admin::call(socket, control)` sends one control to a store
+daemon with the admin scope.
+
+### Scopes and tokens
+
+- **admin** (the store socket, same user): every command and control.
+- **client** (a public listener): graph commands, `hello`, `lease`,
+  `release`, `close` and `status`, limited by the token's permissions;
+  never `shutdown`, `configure`, `listen`, `unlisten` or `token` (403), and
+  no log tail in error hints.
+- A token has a name and permissions: `query` (queries, `status`, leases),
+  `write` (`read`, `create`, `new`, `import`, `save`, `close`) and `delete`
+  (`delete`, and `new`/`create`/`import` with `overwrite`). It is created
+  through the socket (`POST /v1/daemon/tokens`, or `context-cli daemon token
+  issue NAME --permissions query,write`), its value is shown once, and the
+  daemon keeps only its hash in memory: a restart forgets all tokens.
+  `DELETE /v1/daemon/tokens/{name}` revokes a token: its tenants end, their
+  leases are released, its WebSockets close and it gets 403 from then on.
+  `status` and `token list` show names, never values.
+- Credentials travel in `Authorization: Bearer <credential>` (a token, or the
+  tenant secret of `hello` afterwards) or, on `/v1/ws` from a browser, in
+  `Sec-WebSocket-Protocol: context.v1, context.bearer.<credential>`. The
+  deprecated `?token=` of `/v1/ws` still authenticates, logs a warning (never
+  the value) and will be removed.
 
 ## Routes
 
@@ -67,7 +106,8 @@ All routes are under `/v1`. Unless noted, the body is the `Response` JSON
 | `GET /v1/graphs/{g}/render?format=&root=&depth=&force=&label_width=` | `render`; raw body: `dot` → `text/vnd.graphviz`, `ascii`/`ascii_dag`/`mermaid` → `text/plain; charset=utf-8`, `json` → the `Response` JSON |
 | `POST /v1/graphs/{g}/read?label=&split=&create=&id=` | `read` of the `text/plain` body (UTF-8) as one input source (`split`: `none`, `lines`, `paragraphs`); `id` (a `u64`, optional) tags the request: its `read_progress` events and the response carry it (an invalid id → 400 `invalid_input`) |
 | `POST /v1/graphs/{g}/save` | `save` |
-| `POST /v1/hello`, `POST /v1/leases`, `DELETE /v1/leases/{g}`, `POST /v1/graphs/{g}/close`, `GET /v1/status`, `POST /v1/daemon/shutdown`, `POST /v1/daemon/configure` | the controls `hello`, `lease`, `release`, `close`, `status`, `shutdown`, `configure`; the body is the control's JSON object without `control` (and without `graph` where the route names it), the reply a `ControlResponse` (`{"ok":{"reply":"lease",...}}`). Only on the daemon socket; a TCP server answers 403 |
+| `POST /v1/hello`, `POST /v1/leases`, `DELETE /v1/leases/{g}`, `POST /v1/graphs/{g}/close`, `GET /v1/status` | the controls `hello`, `lease`, `release`, `close`, `status`; the body is the control's JSON object without `control` (and without `graph` where the route names it), the reply a `ControlResponse` (`{"ok":{"reply":"lease",...}}`). On both listeners, within the token's permissions |
+| `POST /v1/daemon/{shutdown,configure,listen,unlisten}`, `GET`/`POST /v1/daemon/tokens`, `DELETE /v1/daemon/tokens/{name}` | the admin controls (`configure` takes `save`, `save_interval_ms`, `graph_idle_ms`, `idle_exit_ms`); only on the daemon socket, a public listener answers 403 |
 
 `label_width` is a number of chars (default 80) or `full`. `/v1/execute`
 and the `/v1/graphs…` routes reject query parameters they do not know
@@ -83,7 +123,7 @@ unknown command fields are refused, unknown `limits` fields are ignored.
 Status codes by error kind: `invalid_input` 400, `forbidden` 403,
 `not_found` 404, `already_exists`/`locked` 409, `too_large` 413 (render gate
 or body limit), `unsupported` 501, `corrupt`/`io`/`internal` 500; a missing or
-wrong token gives 401.
+wrong token gives 401, a revoked one 403.
 
 ```bash
 URL=http://127.0.0.1:7878
@@ -96,14 +136,15 @@ curl -s "$URL/v1/graphs/corpus/vertex/36?label_width=full" | jq -r .ok.vertex.to
 curl -s "$URL/v1/graphs/corpus/vertex/36?span=0..200" | jq -r .ok.vertex.token.label
 curl -s "$URL/v1/graphs/corpus/render?format=dot&root=brown%20fox&depth=2" | dot -Tsvg > fox.svg
 curl -s -X POST $URL/v1/graphs/corpus/save
-# with a token
+# every request of a public listener needs a token
 curl -s -H "Authorization: Bearer $CONTEXT_TOKEN" $URL/v1/graphs
 ```
 
 ## WebSocket protocol (`/v1/ws`)
 
 Text frames, one JSON message per frame. Authentication: the
-`Authorization: Bearer` header or `?token=` (browsers).
+`Authorization: Bearer` header, or the subprotocol `context.bearer.<credential>`
+(browsers); `?token=` is deprecated.
 
 ```jsonc
 // client → server
@@ -203,8 +244,10 @@ cargo test -p context-http
 cargo test -p context-http --release -- --ignored   # 5 MB read
 ```
 
-Each test starts a server on an ephemeral port with a temp store
-(`tests/common`): `execute_equivalence`, `rest_routes`, `read_text_body`,
-`ws_pipelining`, `concurrent_read`, `save_policies`, `auth_and_fs`;
-`lock_and_discovery` tests the store daemon (in process and as
-`context-http daemon run`) and the server's graph locks.
+Each test starts `serve` (the daemon with a public listener and the token
+`default`) on an ephemeral port with a temp store (`tests/common`):
+`execute_equivalence`, `rest_routes`, `read_text_body`, `ws_pipelining`,
+`concurrent_read`, `save_policies`, `auth_and_fs`; `lock_and_discovery` tests
+the store daemon (in process and as `context-http daemon run`), the server's
+graph locks, public listeners, per-client tokens and `serve` attaching to a
+running daemon.

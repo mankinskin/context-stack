@@ -17,6 +17,8 @@ mod progress;
 #[cfg(feature = "server")]
 mod serve;
 mod shell;
+#[cfg(all(feature = "server", unix))]
+mod tokens;
 
 use std::{
     fs,
@@ -90,6 +92,8 @@ fn main() -> ExitCode {
         TopCommand::Shell(args) => shell::run(&cli, args),
         #[cfg(feature = "server")]
         TopCommand::Serve(args) => serve::run(args.clone()),
+        #[cfg(all(feature = "server", unix))]
+        TopCommand::Daemon(args) => tokens::run(&cli.store, &args.command),
         #[cfg(feature = "mcp")]
         TopCommand::Mcp(args) => mcp::run(&cli, args),
     };

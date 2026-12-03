@@ -941,8 +941,9 @@ every in-process path can set them:
 
 **D3 (daemon) — done.** `context-http` serves one router on the store
 socket (admin scope) and on TCP (client scope); both run over one
-`context_api::host::Host`, so `serve` executes through the host too (its
-requests are anonymous). What D3b, D4 and D5 build on:
+`context_api::host::Host`. (D3b settled that TCP is a public listener of the
+same daemon: `serve` no longer has its own server.) What D3b, D4 and D5
+build on:
 - **Paths** (`context-api/src/daemon.rs`, no feature gate):
   `socket_path(store)` (reads `$XDG_RUNTIME_DIR`) and
   `socket_path_in(store, runtime)` canonicalize the store (it must exist)
@@ -978,12 +979,9 @@ requests are anonymous). What D3b, D4 and D5 build on:
   `/v1/execute` (WebSocket: `"wait_ms"` next to `"id"`) is the
   `ExecOptions::wait_ms` of a graph command; `lease` and `close` carry
   their own. `load` is reachable through `/v1/execute` only.
-- **Scopes:** on the socket every control runs; `listen`, `unlisten` and
-  `token *` are `Unsupported` until D3b, and `configure {save}` with a
-  policy other than the running one too (`graph_idle_ms` and
-  `idle_exit_ms` apply). On TCP every control is 403 until D3b binds
-  tenant secrets to client tokens (the TCP `Authorization` header still
-  carries the server token).
+- **Scopes:** on the socket every control runs. On TCP the controls are
+  limited by the client's token, and the admin controls are 403 (decided in
+  D3b, see its entry).
 - **Credentials:** on the socket the `identify` middleware maps
   `Authorization: Bearer <tenant_secret>` to `Caller::Tenant`, no header to
   `Caller::Anonymous`, and an unknown secret to 404 `unknown_tenant` (the
@@ -1058,9 +1056,9 @@ requests are anonymous). What D3b, D4 and D5 build on:
   id" is tested as a public id sent as the bearer (404) or as a body field
   (400), and `release`/`close` act only for the caller; the "fifth queued
   write" counts writes waiting in queues (the running one excluded), as
-  the host does; `status` shows the daemon's own socket and no listeners
-  or tokens; `serve` keeps its old behavior (anonymous, TCP only, no
-  reaping), and the daemon exits on idle only through its own timers.
+  the host does; `status` shows the daemon's own socket (D3b added the
+  listeners and token names), and the daemon exits on idle only through its
+  own timers (D3b: not while a public listener is open).
 - Tests: `tests/lock_and_discovery.rs` (rewritten) covers every bullet of
   the D3 row of §8, in process (`Daemon::bind`) and through the binary
   (two daemons at once, SIGKILL, the log); `tests/client.rs` of
@@ -1073,6 +1071,111 @@ requests are anonymous). What D3b, D4 and D5 build on:
   interval=20ms` graphs unload and the daemon exits; and in `host.rs`,
   a lease request waiting when `shutdown` is checked makes it refused, and
   after an accepted one no lease is granted.
+
+**D3b (one server per store) — done.** `serve`/`context-http` are the store
+daemon with a public listener; no separate `Server` holds graphs any more.
+Files: `context-http/src/{lib,args,state,routes,ws,daemon,tokens,admin,attach}.rs`,
+`context-cli/src/{tokens,main}.rs`, `context-api/src/{control,session}.rs`.
+Decisions:
+- **Listeners and scopes.** `listen {addr, cors}` binds a TCP listener inside
+  the running daemon (`AppState::listen`, the address bound is returned, so
+  port 0 works) with its own origin guard and CORS list; `unlisten {addr}`
+  stops accepting, closes that listener's WebSockets and removes it;
+  `status.listeners` lists them. The socket has the admin scope; every
+  public listener has the client scope. Client scope allows graph commands,
+  `hello`, `lease`, `release`, `load`, `close` and `status`, each within the
+  token's permissions; `shutdown`, `configure`, `listen`, `unlisten` and
+  `token *` give 403 on every route, `/v1/execute` and WebSocket frames.
+  New admin routes: `POST /v1/daemon/{listen,unlisten}`, `GET`/`POST
+  /v1/daemon/tokens`, `DELETE /v1/daemon/tokens/{name}`. A loopback listener
+  also answers only loopback `Host` names (DNS rebinding) besides the origin
+  check, now that a token is always required.
+- **Idle exit.** A daemon with at least one public listener never exits when
+  idle (`serve` is a listener of the daemon, so it never exits idle); after
+  the last `unlisten` the normal `idle-exit` applies again. The check is
+  repeated with admissions stopped, so a `listen` that races the exit keeps
+  the daemon.
+- **Token model.** A token is a name, permissions and a value shown once
+  (`token issue`; absent value: 192 random bits as hex). The daemon keeps
+  only SHA-256 hashes in memory (compared with `constant_time_eq`) plus the
+  hashes of revoked tokens, so a revoked value gets 403 instead of 401; a
+  restart forgets everything. Names are unique (`already_exists`),
+  permissions are non-empty and a value is printable ASCII without spaces.
+  Permissions are independent, not cumulative: `query` (list, info, search,
+  vertex, inputs, validate, render, export, log queries, and the `lease`,
+  `load` and `status` controls), `write` (`read`, `create`, `new`, `import`,
+  `save`, `close` command and control), `delete` (`delete`, delete of log
+  files, and `new`/`create`/`import` with `overwrite`, which need `delete`
+  only). `hello` and `release` need only a valid token. A request outside
+  the permissions gets 403 `forbidden`.
+- **Credentials and tenants.** Public listeners take `Authorization: Bearer
+  <credential>` or, on `/v1/ws` only, `Sec-WebSocket-Protocol: context.v1,
+  context.bearer.<credential>` (answered with `context.v1`, so the
+  credential is never echoed); the socket accepts both too. A credential
+  is first matched against the token hashes (an anonymous caller carrying
+  that token's permissions), else it is a tenant secret. A tenant is bound
+  to the token it registered with (`hello` on a public listener): its
+  secret works only on public listeners, with that token's permissions, and
+  a secret registered on the socket is refused on TCP (401). A missing or
+  unknown credential is 401, a revoked token 403 (`hello` with it too).
+  `?token=` on `/v1/ws` of a public listener still authenticates a token
+  (not a tenant secret), logs a deprecation warning without the value, and
+  is ignored on the socket and on every other route. Logs hold token names
+  only.
+- **Revocation.** `token revoke {name}` removes the token, ends its tenants
+  and releases their leases (`Host::end_tenant`), closes the WebSockets
+  that its token or tenants opened, and answers 403 to its value from then
+  on; an unknown name is `not_found`.
+- **What a client sees.** `status` for a client has the graphs it leases
+  (with all holders of such a graph) and the tenants, but no socket path,
+  listeners, token names or `exit_error`. Admin `status` has everything,
+  token names included, never values. `token list` is admin-only.
+- **Log tail.** Failures of the daemon itself (`corrupt`, `io`, `internal`)
+  carry the last 8 lines of `.daemon.log` as a hint only on the socket; the
+  log holds no input text, token or secret, and a public client gets none.
+- **Save policy per daemon.** `Session::set_save_mode` changes when
+  `SavePolicy::Auto` saves, and the autosave task is always spawned and
+  follows `configure`: it saves dirty graphs every period under `interval`
+  and sleeps under the other policies. `Configure` and `DaemonSettings` gain
+  the optional `save_interval_ms` (default 30 s; additive, bindings
+  regenerated; `DaemonStatus.ts` unchanged). `save_interval_ms` without the
+  `interval` policy, or 0, is `invalid_input`, and nothing changes then.
+- **How `serve` attaches.** `serve` first tries to become the store's daemon
+  (`Serving::bind`: lock, socket, host, a listener on `--http`, the token
+  `default` with every permission, preload); `Error::AlreadyRunning` means a
+  daemon runs, and `attach` talks to it through its socket
+  (`context_http::admin::call`, one control per connection): `configure
+  {save}` only if `--save` was given (otherwise the daemon keeps its
+  policy), `listen`, `token issue default` (an existing `default` is revoked
+  and issued again), `load` per preload graph. It prints the listening line,
+  copies the daemon's log to stderr, polls `status` (it ends if the daemon
+  stops answering or its listener was closed by someone else) and on Ctrl-C
+  sends `unlisten` and revokes `default`. No second daemon process starts;
+  the printed `pid` is the daemon's. The listening line
+  `{"listening","pid"}` gets `"token"` only when the token was generated.
+- **`--allow-fs` is gone** from `serve`/`context-http` (the daemon reads no
+  files, §5.10); `--save` is optional (absent: `on-read`, or the running
+  daemon's policy). `ServerConfig` lost `allow_fs` and `save_interval`,
+  `save` is `Option<SaveArg>`; `Server`, `router` and `AppState::new` are
+  replaced by `Serving`, `public_router` (crate-private) and `AppState`
+  built by the daemon. `serve` needs Unix (other targets get a config
+  error).
+- **CLI.** `context-cli daemon token issue NAME [--permissions
+  query,write,delete] [--value V]` (value on stdout, default permission
+  `query`), `revoke NAME`, `list` (`name<TAB>permissions`) go through the
+  store socket; the rest of `daemon …` is D4.
+- **Test choices.** There is no MCP server in the daemon before D7: the
+  "read through MCP" of §8 is a read of a tenant of kind `mcp` on the
+  socket, seen by a `viewer` tenant that registered and leased through the
+  public listener and opened its channel with the subprotocol. Test
+  harnesses start `serve` with the token `test-token`; a store directory
+  that others can write to is refused by the daemon, so tests chmod
+  pre-created stores to 0700.
+- Tests: the D3b bullets of §8 are in `context-http/tests/lock_and_discovery.rs`
+  (attach and generated token through the `context-http` binary, scopes,
+  tokens and revocation, `curl` anonymous requests, the subprotocol viewer,
+  idle exit and `unlisten`, `?token=` and the log, log tail, `configure
+  save`), plus `context-cli/tests/client.rs` (`daemon token …`).
 
 ## 11. Follow-ups
 

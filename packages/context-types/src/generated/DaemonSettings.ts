@@ -4,4 +4,8 @@ import type { DaemonSave } from "./DaemonSave";
 /**
  * Runtime settings of the daemon.
  */
-export type DaemonSettings = { graph_idle_ms: number, idle_exit_ms: number, save: DaemonSave, };
+export type DaemonSettings = { graph_idle_ms: number, idle_exit_ms: number, save: DaemonSave, 
+/**
+ * The period of `save: interval`; absent for the other policies.
+ */
+save_interval_ms: number | null, };

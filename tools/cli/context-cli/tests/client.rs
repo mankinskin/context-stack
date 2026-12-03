@@ -125,7 +125,7 @@ fn client_equivalence() {
             let mut local_cmd = local.cmd();
             local_cmd.arg("--local");
             let mut remote_cmd = remote.cmd();
-            remote_cmd.args(["--server", &server.url]);
+            remote_cmd.args(["--server", &server.url, "--token", server.token()]);
             // The one session-specific field: whether the executing
             // session has the graph open (a server keeps graphs open).
             let open = |mut run: Run| {
@@ -176,12 +176,12 @@ fn servers_are_used_only_with_server() {
     // With --server it goes to the server.
     store
         .cmd()
-        .args(["--server", &server.url, "read", "g", "-t", "xyz"])
+        .args(["--server", &server.url, "--token", server.token(), "read", "g", "-t", "xyz"])
         .assert()
         .success();
     store
         .cmd()
-        .args(["--server", &server.url, "search", "g", "xyz"])
+        .args(["--server", &server.url, "--token", server.token(), "search", "g", "xyz"])
         .assert()
         .success()
         .stdout(predicate::str::contains("found"));
@@ -196,7 +196,7 @@ fn client_files_are_local() {
     let file = files.path().join("notes.txt");
     fs::write(&file, "the brown fox").unwrap();
     // The server refuses file inputs (no --allow-fs) ...
-    let remote = RemoteBackend::new(server.url.clone(), None);
+    let remote = RemoteBackend::new(server.url.clone(), Some(server.token().into()));
     let response = remote.execute(Request::new(Command::Read {
         graph: "g".into(),
         inputs: vec![Input::File {
@@ -214,7 +214,7 @@ fn client_files_are_local() {
     // ... but the CLI reads the file itself and sends its text.
     store
         .cmd()
-        .args(["--server", &server.url, "read", "g", "--create", "-f"])
+        .args(["--server", &server.url, "--token", server.token(), "read", "g", "--create", "-f"])
         .arg(&file)
         .assert()
         .success();
@@ -257,7 +257,7 @@ fn shell_script() {
     local_cmd.args(["--local", "shell"]).write_stdin(SCRIPT);
     let mut remote_cmd = remote.cmd();
     remote_cmd
-        .args(["--server", &server.url, "shell"])
+        .args(["--server", &server.url, "--token", server.token(), "shell"])
         .write_stdin(SCRIPT);
     let local_run = run(local_cmd, &[], &stores);
     let remote_run = run(remote_cmd, &[], &stores);
@@ -294,13 +294,13 @@ fn shell_events() {
     let server = ServerProcess::start(store.path(), &["g"]);
 
     // Client API: a read by one client reaches another's subscription.
-    let reader = RemoteBackend::new(server.url.clone(), None);
-    let mut events = RemoteBackend::new(server.url.clone(), None)
+    let reader = RemoteBackend::new(server.url.clone(), Some(server.token().into()));
+    let mut events = RemoteBackend::new(server.url.clone(), Some(server.token().into()))
         .subscribe("g", &[Topic::GraphChanged])
         .unwrap();
     store
         .cmd()
-        .args(["--server", &server.url, "read", "g", "-t", "bcab"])
+        .args(["--server", &server.url, "--token", server.token(), "read", "g", "-t", "bcab"])
         .assert()
         .success();
     match events.recv_timeout(Some(Duration::from_secs(10))).unwrap() {
@@ -321,7 +321,7 @@ fn shell_events() {
             .env_remove("CONTEXT_TOKEN")
             .args(["--store"])
             .arg(store.path())
-            .args(["--server", &server.url, "shell", "g"])
+            .args(["--server", &server.url, "--token", server.token(), "shell", "g"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -353,7 +353,7 @@ fn shell_events() {
     wait_for("read 1 input into g");
     store
         .cmd()
-        .args(["--server", &server.url, "read", "g", "-t", "theirs"])
+        .args(["--server", &server.url, "--token", server.token(), "read", "g", "-t", "theirs"])
         .assert()
         .success();
     let event = wait_for("[event] graph_changed g");
@@ -384,7 +384,7 @@ fn token() {
     store
         .cmd()
         .env("CONTEXT_TOKEN", "secret")
-        .args(["--server", &server.url, "info", "g"])
+        .args(["--server", &server.url, "--token", server.token(), "info", "g"])
         .assert()
         .success()
         .stdout(predicate::str::contains("1 inputs"));
@@ -399,4 +399,60 @@ fn token() {
             .subscribe("g", &[])
             .is_ok()
     );
+}
+
+#[test]
+fn daemon_token_commands_manage_client_tokens() {
+    let store = Store::new();
+    let server = ServerProcess::start(store.path(), &[]);
+    let issued = store
+        .cmd()
+        .args(["daemon", "token", "issue", "ci", "--permissions", "query,write"])
+        .assert()
+        .success();
+    let value = String::from_utf8(issued.get_output().stdout.clone())
+        .unwrap()
+        .trim()
+        .to_string();
+    assert!(value.len() >= 32, "{value}");
+
+    // `list` shows names and permissions, never values.
+    let listed = store
+        .cmd()
+        .args(["daemon", "token", "list"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("ci\tquery,write"))
+        .stdout(predicate::str::contains("default\tquery,write,delete"));
+    let listed = String::from_utf8(listed.get_output().stdout.clone()).unwrap();
+    assert!(!listed.contains(&value) && !listed.contains(server.token()), "{listed}");
+
+    let list = |token: &str| {
+        store
+            .cmd()
+            .args(["--server", &server.url, "--token", token, "list"])
+            .assert()
+    };
+    list(&value).success();
+    store
+        .cmd()
+        .args(["daemon", "token", "revoke", "ci"])
+        .assert()
+        .success();
+    list(&value).failure();
+    list(server.token()).success();
+    store
+        .cmd()
+        .args(["daemon", "token", "revoke", "ci"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("no token named 'ci'"));
+
+    // Without a daemon on the store there is nothing to ask.
+    let cold = Store::new();
+    cold.cmd()
+        .args(["daemon", "token", "list"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("cannot reach the daemon"));
 }

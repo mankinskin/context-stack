@@ -44,8 +44,10 @@ GRAPH COMMANDS                                    <GRAPH> = name or path/to/file
 MODES
   shell   [GRAPH]                                 interactive shell (see below)
   serve   [GRAPH...] [--http ADDR] [--save on-read|interval=30s|manual]
-          [--token T] [--allow-fs DIR] [--max-body SIZE] [--render-cap N]
+          [--token T] [--max-body SIZE] [--render-cap N]
           [--cors-origin O] [--static DIR]        HTTP/WebSocket server (feature `server`)
+  daemon  token issue NAME [--permissions query,write,delete] [--value V]
+          token revoke NAME | token list          per-client tokens of the store daemon
   mcp     [--allow-fs DIR] [--max-output SIZE] [--allow-delete] [--render-cap N]
                                                   MCP server on stdio (feature `mcp`)
 
@@ -224,14 +226,21 @@ context-cli search commits "fix(" --view parents --format json \
 ## Server and client mode
 
 `context-cli serve` keeps graphs in memory (the `context-http` server; flags
-as `context-http`, see `tools/http/context-http/README.md`). It prints one
-line `{"listening":"http://127.0.0.1:7878","pid":1234}` on stdout (port 0
-binds an ephemeral port) and saves dirty graphs on Ctrl-C / SIGTERM.
+as `context-http`, see `tools/http/context-http/README.md`). It is the
+store's daemon in the foreground with a public listener and never exits when
+idle; if a daemon already runs on the store, `serve` attaches to it and starts
+no second process. It prints one line
+`{"listening":"http://127.0.0.1:7878","pid":1234}` on stdout (port 0 binds an
+ephemeral port; with a generated token, also `"token"`) and saves dirty
+graphs on Ctrl-C / SIGTERM. Every request of the listener needs a token:
+`--token T` becomes the token `default`, else one is generated and printed.
+`context-cli daemon token issue|revoke|list` manages further per-client
+tokens through the store's socket (they live in the daemon's memory only).
 
 Every command then selects where it runs:
 
 1. `--server URL` or `CONTEXT_SERVER` → the server (`--token` /
-   `CONTEXT_TOKEN` for servers started with `--token`);
+   `CONTEXT_TOKEN`: a token of the server);
 2. `--local` → in process (wins over `CONTEXT_SERVER`);
 3. otherwise in process.
 
@@ -319,7 +328,7 @@ printf 'search bca\nread -t xyzxyz\ninfo\n' | context-cli shell demo
 running server, so an agent and a human share one graph (the agent's reads
 appear as events in the shell). The MCP-side policies (`--max-output`,
 `--allow-delete`, `--render-cap`, graph names only) apply in both modes; in
-proxy mode `files` inputs are read by the server and need its `--allow-fs`.
+proxy mode the server refuses `files` inputs (it has no `--allow-fs`).
 
 ```bash
 context-cli mcp --store .context-engine --allow-fs .        # local

@@ -1,12 +1,14 @@
-//! The store daemon (plan `20261201_PLAN_CONTEXT_DAEMON.md` §8, D3): its
-//! lock, socket, tenants, controls, events, idle exit and log; and the
-//! graph locks of the TCP server, which writes no discovery files.
+//! The store daemon (plan `20261201_PLAN_CONTEXT_DAEMON.md` §8, D3 and
+//! D3b): its lock, socket, tenants, controls, events, idle exit and log; the
+//! graph locks of the TCP server, which writes no discovery files; and its
+//! public listeners with per-client tokens, and `serve`.
 
 #![cfg(unix)]
 
 mod common;
 
 use std::{
+    io::BufRead,
     os::unix::fs::{
         DirBuilderExt,
         PermissionsExt,
@@ -41,8 +43,8 @@ use context_http::{
     DaemonConfig,
     Error,
     SaveArg,
-    Server,
     ServerConfig,
+    Serving,
 };
 use fs2::FileExt;
 use futures_util::{
@@ -975,8 +977,8 @@ async fn the_server_holds_graph_locks_and_writes_no_discovery_files() {
     assert_eq!((status, error_kind(&locked)), (StatusCode::CONFLICT, "locked"));
     drop(held);
 
-    // controls need the store socket
-    let (status, reply) = server.execute(json!({ "control": "status" })).await;
+    // the daemon-wide controls need the store socket
+    let (status, reply) = server.execute(json!({ "control": "shutdown" })).await;
     assert_eq!((status, error_kind(&reply)), (StatusCode::FORBIDDEN, "forbidden"), "{reply}");
 
     // shutdown keeps the graphs and releases the locks
@@ -994,11 +996,14 @@ async fn preload_opens_graphs() {
     let cli = one_shot_session(&store_dir);
     let created = local_execute(&cli, create("p", "abcabc"));
     assert!(created.get("ok").is_some());
+    // The daemon refuses a store directory that others can write to.
+    std::fs::set_permissions(&store_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
 
     let mut config = ServerConfig::new(&store_dir);
     config.addr = "127.0.0.1:0".parse().unwrap();
+    config.token = Some(TOKEN.into());
     config.preload = vec!["missing".into()];
-    match Server::bind(config.clone()).await {
+    match Serving::bind(config.clone()).await {
         Err(Error::Preload { graph, error }) => {
             assert_eq!(graph, "missing");
             assert_eq!(error.kind, ErrorKind::NotFound);
@@ -1014,4 +1019,605 @@ async fn preload_opens_graphs() {
     let reply = local_execute(&cli, read("p", "x"));
     assert_eq!(error_kind(&reply), "locked");
     server.stop().await;
+}
+
+// ── public listeners and per-client tokens (D3b) ─────────────────────
+
+/// Open a public listener through the socket; its address.
+async fn listen(sock: &Sock) -> String {
+    let (code, reply) = sock.send("POST", "/v1/daemon/listen", None, json!({ "addr": "127.0.0.1:0" })).await;
+    assert_eq!(code, 200, "{reply}");
+    assert_eq!(reply["ok"]["reply"], "listening", "{reply}");
+    reply["ok"]["addr"].as_str().unwrap().into()
+}
+
+/// Issue a token through the socket; its value.
+async fn issue(
+    sock: &Sock,
+    name: &str,
+    permissions: &[&str],
+) -> String {
+    let (code, reply) =
+        sock.send("POST", "/v1/daemon/tokens", None, json!({ "name": name, "permissions": permissions })).await;
+    assert_eq!(code, 200, "{reply}");
+    reply["ok"]["token"].as_str().unwrap().into()
+}
+
+/// A request to a public listener with `credential` (a token or a tenant
+/// secret).
+async fn tcp(
+    method: reqwest::Method,
+    url: &str,
+    credential: Option<&str>,
+    body: Value,
+) -> (u16, Value) {
+    let mut request = reqwest::Client::new().request(method, url);
+    if let Some(credential) = credential {
+        request = request.bearer_auth(credential);
+    }
+    if !body.is_null() {
+        request = request.json(&body);
+    }
+    let response = request.send().await.unwrap();
+    let status = response.status().as_u16();
+    let text = response.text().await.unwrap();
+    (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+}
+
+async fn post(
+    addr: &str,
+    path: &str,
+    credential: Option<&str>,
+    body: Value,
+) -> (u16, Value) {
+    tcp(reqwest::Method::POST, &format!("http://{addr}{path}"), credential, body).await
+}
+
+async fn get(
+    addr: &str,
+    path: &str,
+    credential: Option<&str>,
+) -> (u16, Value) {
+    tcp(reqwest::Method::GET, &format!("http://{addr}{path}"), credential, Value::Null).await
+}
+
+/// Register a tenant on a public listener: (secret, public id).
+async fn hello_tcp(
+    addr: &str,
+    token: &str,
+    name: &str,
+    kind: &str,
+) -> (String, String) {
+    let (code, reply) =
+        post(addr, "/v1/hello", Some(token), json!({ "name": name, "kind": kind, "pid": 1, "protocol": 1 })).await;
+    assert_eq!(code, 200, "{reply}");
+    (reply["ok"]["tenant_secret"].as_str().unwrap().into(), reply["ok"]["public_id"].as_str().unwrap().into())
+}
+
+fn holders(
+    status: &Value,
+    name: &str,
+) -> Vec<String> {
+    graph(status, name)
+        .map(|g| g["leases"].as_array().unwrap().iter().map(|l| l["public_id"].as_str().unwrap().into()).collect())
+        .unwrap_or_default()
+}
+
+/// A `context-http` process serving: the first line it printed.
+struct ServeProcess {
+    child: Child,
+    url: String,
+    addr: String,
+    pid: u32,
+    token: Option<String>,
+}
+
+impl ServeProcess {
+    fn start(
+        store: &Path,
+        args: &[&str],
+    ) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_context-http"))
+            .arg("--store")
+            .arg(store)
+            .args(["--http", "127.0.0.1:0"])
+            .args(args)
+            .env_remove("CONTEXT_TOKEN")
+            .env_remove("CONTEXT_STORE")
+            .env_remove("XDG_RUNTIME_DIR")
+            .env("RUST_LOG", "warn")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("serve process starts");
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let listening: Value =
+            serde_json::from_str(&line).unwrap_or_else(|e| panic!("no listening line ({e}): {line:?}"));
+        let url = listening["listening"].as_str().unwrap().to_string();
+        Self {
+            child,
+            addr: url.trim_start_matches("http://").to_string(),
+            url,
+            pid: listening["pid"].as_u64().unwrap() as u32,
+            token: listening["token"].as_str().map(String::from),
+        }
+    }
+
+    /// Ctrl-C.
+    fn interrupt(&mut self) -> ExitStatus {
+        // SAFETY: sends a signal to our own child process.
+        unsafe { libc::kill(self.child.id() as i32, libc::SIGINT) };
+        wait_exit(&mut self.child)
+    }
+}
+
+impl Drop for ServeProcess {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn serve_attaches_to_a_running_daemon_without_a_second_process() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("store");
+    let mut daemon = spawn_daemon(&store, &[]);
+    let sock = Sock(store.join(".daemon.sock"));
+    sock.ready().await;
+
+    let mut serve = ServeProcess::start(&store, &["--token", "attach-token", "--save", "manual"]);
+    // The listener is the running daemon's: its pid answers, and nobody
+    // else holds the store.
+    assert_eq!(serve.pid, daemon.id());
+    assert_eq!(serve.token, None, "a given token is not printed");
+    let (code, health) = get(&serve.addr, "/v1/health", None).await;
+    assert_eq!((code, health["pid"].as_u64()), (200, Some(daemon.id() as u64)), "{health}");
+    let lock = std::fs::File::open(store.join(".daemon.lock")).unwrap();
+    assert!(lock.try_lock_exclusive().is_err(), "the daemon still holds the lock");
+    assert_eq!(files(&store), [".daemon.lock", ".daemon.log", ".daemon.sock"]);
+
+    // The token `default` works; requests without it do not.
+    assert_eq!(get(&serve.addr, "/v1/graphs", Some("attach-token")).await.0, 200);
+    assert_eq!(get(&serve.addr, "/v1/graphs", None).await.0, 401);
+    assert_eq!(get(&serve.addr, "/v1/graphs", Some("other")).await.0, 401);
+    let status = sock.status().await;
+    assert_eq!(status["listeners"][0]["addr"], serve.addr.as_str(), "{status:#}");
+    assert_eq!(status["tokens"][0]["name"], "default", "{status:#}");
+    assert_eq!(status["settings"]["save"], "manual", "--save reached the running daemon: {status:#}");
+
+    // Ctrl-C closes the listener and the token, and leaves the daemon.
+    assert!(serve.interrupt().success());
+    let status = sock.status().await;
+    assert_eq!((status["listeners"].as_array().unwrap().len(), status["tokens"].as_array().unwrap().len()), (0, 0));
+    assert!(reqwest::Client::new().get(format!("{}/v1/health", serve.url)).send().await.is_err());
+    assert!(daemon.try_wait().unwrap().is_none(), "the daemon keeps running");
+    let (code, reply) = sock.send("POST", "/v1/daemon/shutdown", None, json!({ "force": true })).await;
+    assert_eq!(code, 200, "{reply}");
+    assert!(wait_exit(&mut daemon).success());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn serve_generates_a_token_and_refuses_requests_without_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("store");
+    let mut serve = ServeProcess::start(&store, &[]);
+    let token = serve.token.clone().expect("the generated token is printed");
+    assert!(token.len() >= 32, "{token}");
+    assert_eq!(get(&serve.addr, "/v1/graphs", None).await.0, 401);
+    assert_eq!(get(&serve.addr, "/v1/graphs", Some("guess")).await.0, 401);
+    assert_eq!(get(&serve.addr, "/v1/graphs", Some(&token)).await.0, 200);
+    // `serve` is the store's daemon: its socket shows the token's name,
+    // not its value.
+    let sock = Sock(store.join(".daemon.sock"));
+    let (code, tokens) = sock.send("GET", "/v1/daemon/tokens", None, Value::Null).await;
+    assert_eq!(code, 200, "{tokens}");
+    assert_eq!(tokens["ok"]["tokens"][0]["name"], "default");
+    assert!(!tokens.to_string().contains(&token), "{tokens}");
+    assert!(!sock.status().await.to_string().contains(&token));
+    assert!(serve.interrupt().success());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn client_tokens_cannot_use_admin_controls() {
+    let daemon = TestDaemon::start_with(|_| {}).await;
+    let addr = listen(&daemon.sock).await;
+    let token = issue(&daemon.sock, "all", &["query", "write", "delete"]).await;
+    let forbidden = |(code, reply): (u16, Value)| {
+        assert_eq!((code, error_kind(&reply)), (403, "forbidden"), "{reply}");
+    };
+    for (path, body) in [
+        ("/v1/daemon/shutdown", json!({ "force": true })),
+        ("/v1/daemon/configure", json!({ "save": "manual" })),
+        ("/v1/daemon/listen", json!({ "addr": "127.0.0.1:0" })),
+        ("/v1/daemon/unlisten", json!({ "addr": addr })),
+        ("/v1/daemon/tokens", json!({ "name": "mine", "permissions": ["query"] })),
+    ] {
+        forbidden(post(&addr, path, Some(&token), body).await);
+    }
+    forbidden(get(&addr, "/v1/daemon/tokens", Some(&token)).await);
+    forbidden(tcp(reqwest::Method::DELETE, &format!("http://{addr}/v1/daemon/tokens/all"), Some(&token), Value::Null).await);
+    for control in [json!({ "control": "shutdown" }), json!({ "control": "token_list" })] {
+        forbidden(post(&addr, "/v1/execute", Some(&token), control).await);
+    }
+    let mut ws = Ws::connect_with(&format!("ws://{addr}/v1/ws"), Some(&token)).await;
+    ws.send(json!({ "id": 1, "control": "configure", "idle_exit_ms": 1 })).await;
+    let (_, reply) = ws.until_id(1).await;
+    assert_eq!(error_kind(&reply), "forbidden", "{reply}");
+
+    // Nothing changed, and the socket can.
+    let status = daemon.sock.status().await;
+    assert_eq!(status["listeners"].as_array().unwrap().len(), 1, "{status:#}");
+    assert_eq!(status["tokens"].as_array().unwrap().len(), 1, "{status:#}");
+    assert_eq!(status["settings"]["save"], "on_read");
+    let (code, reply) = daemon.sock.send("POST", "/v1/daemon/configure", None, json!({ "save": "manual" })).await;
+    assert_eq!((code, reply["ok"]["settings"]["save"].as_str()), (200, Some("manual")), "{reply}");
+    // The token does what graph clients need.
+    assert_eq!(post(&addr, "/v1/hello", Some(&token), json!({ "name": "c", "kind": "cli", "pid": 1, "protocol": 1 })).await.0, 200);
+    assert_eq!(get(&addr, "/v1/status", Some(&token)).await.0, 200);
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn per_client_tokens_work_independently_and_revocation_ends_tenants() {
+    let daemon = TestDaemon::start_with(|_| {}).await;
+    let sock = daemon.sock.clone();
+    let addr = listen(&sock).await;
+    let alpha = issue(&sock, "alpha", &["query", "write", "delete"]).await;
+    let beta = issue(&sock, "beta", &["query"]).await;
+    let gamma = issue(&sock, "gamma", &["query", "write"]).await;
+    assert_ne!(alpha, beta);
+    let (code, reply) =
+        sock.send("POST", "/v1/daemon/tokens", None, json!({ "name": "alpha", "permissions": ["query"] })).await;
+    assert_eq!((code, error_kind(&reply)), (409, "already_exists"), "{reply}");
+
+    // Permissions: query, write and delete are separate.
+    let exec = |credential: &str, request: Value| {
+        let (addr, credential) = (addr.clone(), credential.to_string());
+        async move { post(&addr, "/v1/execute", Some(&credential), request).await }
+    };
+    let (code, reply) = exec(&alpha, create("g", "abcabc")).await;
+    assert_eq!(code, 200, "{reply}");
+    assert_eq!(exec(&beta, json!({ "command": "search", "graph": "g", "query": "abc" })).await.0, 200);
+    for request in [read("g", "x"), create("h", "x"), json!({ "command": "close", "graph": "g" })] {
+        let (code, reply) = exec(&beta, request).await;
+        assert_eq!((code, error_kind(&reply)), (403, "forbidden"), "a token without write: {reply}");
+    }
+    assert_eq!(exec(&gamma, read("g", "bcabx")).await.0, 200);
+    for request in
+        [json!({ "command": "delete", "graph": "g" }), json!({ "command": "new", "graph": "g", "overwrite": true })]
+    {
+        let (code, reply) = exec(&gamma, request).await;
+        assert_eq!((code, error_kind(&reply)), (403, "forbidden"), "a token without delete: {reply}");
+    }
+    assert_eq!(exec(&gamma, json!({ "command": "search", "graph": "g", "query": "abc" })).await.0, 200);
+    for (request, expected) in [
+        (json!({ "command": "new", "graph": "g", "overwrite": true }), 200),
+        (create("g", "abcabc"), 409),
+        (json!({ "command": "delete", "graph": "g" }), 200),
+        (create("g", "abcabc"), 200),
+    ] {
+        let (code, reply) = exec(&alpha, request.clone()).await;
+        assert_eq!(code, expected, "{request}: {reply}");
+    }
+
+    // Tenants of two tokens lease the same graph and work independently.
+    let (alpha_secret, alpha_id) = hello_tcp(&addr, &alpha, "alpha-client", "cli").await;
+    let (beta_secret, beta_id) = hello_tcp(&addr, &beta, "beta-client", "cli").await;
+    for secret in [&alpha_secret, &beta_secret] {
+        let (code, reply) = post(&addr, "/v1/leases", Some(secret), json!({ "graph": "g", "mode": "shared" })).await;
+        assert_eq!(code, 200, "{reply}");
+    }
+    // Their secrets carry their token's permissions.
+    let (code, reply) = exec(&beta_secret, read("g", "x")).await;
+    assert_eq!((code, error_kind(&reply)), (403, "forbidden"), "{reply}");
+    assert_eq!(exec(&alpha_secret, read("g", "bcabx")).await.0, 200);
+    let mut channel = Ws::connect_with(&format!("ws://{addr}/v1/ws"), Some(&alpha_secret)).await;
+    let status = sock.status().await;
+    let mut both = holders(&status, "g");
+    both.sort();
+    let mut expected = vec![alpha_id.clone(), beta_id.clone()];
+    expected.sort();
+    assert_eq!(both, expected, "{status:#}");
+
+    // `status` and `token list` show names, never values.
+    let (code, tokens) = sock.send("GET", "/v1/daemon/tokens", None, Value::Null).await;
+    assert_eq!(code, 200, "{tokens}");
+    let names: Vec<&str> =
+        tokens["ok"]["tokens"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["alpha", "beta", "gamma"]);
+    let shown = format!("{tokens}{status}");
+    for value in [&alpha, &beta, &gamma, &alpha_secret, &beta_secret] {
+        assert!(!shown.contains(value.as_str()), "a credential is shown: {shown}");
+    }
+    // A client sees neither tokens nor listeners.
+    let (code, own) = get(&addr, "/v1/status", Some(&beta_secret)).await;
+    assert_eq!(code, 200, "{own}");
+    assert_eq!(own["ok"]["status"]["tokens"], json!([]));
+    assert_eq!(own["ok"]["status"]["listeners"], json!([]));
+    assert!(holders(&own["ok"]["status"], "g").contains(&beta_id), "a client sees the graphs it leases: {own}");
+    let (code, other) = get(&addr, "/v1/status", Some(&gamma)).await;
+    assert_eq!((code, other["ok"]["status"]["graphs"].clone()), (200, json!([])), "and no others: {other}");
+
+    // Revoking alpha ends its tenants and releases their leases ...
+    let (code, reply) = sock.send("DELETE", "/v1/daemon/tokens/alpha", None, Value::Null).await;
+    assert_eq!((code, reply["ok"]["reply"].as_str()), (200, Some("token_revoked")), "{reply}");
+    let status = sock.status().await;
+    assert_eq!(holders(&status, "g"), [beta_id.clone()], "{status:#}");
+    assert!(tenant(&status, &alpha_id).is_none(), "{status:#}");
+    assert_eq!(status["tokens"].as_array().unwrap().len(), 2);
+    let closed = tokio::time::timeout(WAIT, async {
+        loop {
+            match channel.stream.next().await {
+                None | Some(Err(_)) | Some(Ok(Message::Close(_))) => return,
+                Some(Ok(_)) => {},
+            }
+        }
+    })
+    .await;
+    assert!(closed.is_ok(), "the WebSocket of a revoked token closes");
+    // ... and refuses it from then on, while the others keep working.
+    let (code, reply) = exec(&alpha, create("h", "x")).await;
+    assert_eq!((code, error_kind(&reply)), (403, "forbidden"), "{reply}");
+    assert_eq!(post(&addr, "/v1/hello", Some(&alpha), json!({ "name": "x", "kind": "cli", "pid": 1, "protocol": 1 })).await.0, 403);
+    assert_eq!(exec(&alpha_secret, json!({ "command": "list" })).await.0, 401);
+    assert_eq!(exec(&beta, json!({ "command": "list" })).await.0, 200);
+    assert_eq!(exec(&beta_secret, json!({ "command": "list" })).await.0, 200);
+    assert_eq!(exec(&gamma, read("g", "q")).await.0, 200);
+    let (code, reply) = sock.send("DELETE", "/v1/daemon/tokens/alpha", None, Value::Null).await;
+    assert_eq!((code, error_kind(&reply)), (404, "not_found"), "{reply}");
+    daemon.stop().await;
+}
+
+/// `curl` with the given arguments: (HTTP status, body).
+async fn curl(args: Vec<String>) -> (u16, Value) {
+    tokio::task::spawn_blocking(move || {
+        let output = Command::new("curl")
+            .args(["-s", "-w", "\n%{http_code}"])
+            .args(&args)
+            .output()
+            .expect("curl runs");
+        let text = String::from_utf8(output.stdout).unwrap();
+        let (body, code) = text.rsplit_once('\n').unwrap();
+        (code.parse().unwrap(), serde_json::from_str(body).unwrap_or(Value::String(body.into())))
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn anonymous_requests_take_no_lasting_lease() {
+    let daemon = TestDaemon::start_with(|_| {}).await;
+    let sock = daemon.sock.clone();
+    let addr = listen(&sock).await;
+    let token = issue(&sock, "anon", &["query", "write"]).await;
+    let (code, reply) = sock.execute(None, create("g", "abcabc")).await;
+    assert_eq!(code, 200, "{reply}");
+
+    let by_tcp = curl(vec![
+        "-H".into(),
+        format!("Authorization: Bearer {token}"),
+        format!("http://{addr}/v1/graphs/g/search?q=abc"),
+    ])
+    .await;
+    assert_eq!(by_tcp.0, 200, "{:?}", by_tcp.1);
+    assert!(by_tcp.1.get("ok").is_some(), "{:?}", by_tcp.1);
+    let by_socket = curl(vec![
+        "--unix-socket".into(),
+        sock.0.display().to_string(),
+        "http://localhost/v1/graphs/g/search?q=abc".into(),
+    ])
+    .await;
+    assert_eq!(by_socket.0, 200, "{:?}", by_socket.1);
+    assert_eq!(by_socket.1["ok"], by_tcp.1["ok"]);
+    // No lease is left behind, nor any tenant.
+    let status = sock.status().await;
+    assert_eq!(holders(&status, "g"), Vec::<String>::new(), "{status:#}");
+    assert_eq!(status["tenants"], json!([]));
+
+    // An anonymous request cannot take an exclusive or pinned lease ...
+    for mode in ["exclusive", "shared"] {
+        let (code, reply) = post(&addr, "/v1/leases", Some(&token), json!({ "graph": "g", "mode": mode })).await;
+        assert!(code >= 400, "an anonymous {mode} lease was granted: {reply}");
+        let (code, reply) = sock.send("POST", "/v1/leases", None, json!({ "graph": "g", "mode": mode })).await;
+        assert!(code >= 400, "an anonymous {mode} lease was granted: {reply}");
+    }
+    assert_eq!(holders(&sock.status().await, "g"), Vec::<String>::new());
+    // ... but its `close` works.
+    let (code, reply) = post(&addr, "/v1/graphs/g/close", Some(&token), json!({})).await;
+    assert_eq!((code, reply["ok"]["reply"].as_str()), (200, Some("closed")), "{reply}");
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_viewer_sees_other_tenants_reads_through_the_subprotocol() {
+    let daemon = TestDaemon::start_with(|_| {}).await;
+    let sock = daemon.sock.clone();
+    let addr = listen(&sock).await;
+    let token = issue(&sock, "viewer", &["query"]).await;
+    let (code, reply) = sock.execute(None, create("g", "abcabc")).await;
+    assert_eq!(code, 200, "{reply}");
+
+    // A browser registers as a viewer, leases the graph and opens its
+    // event channel with the tenant secret in the subprotocol only.
+    let (secret, viewer_id) = hello_tcp(&addr, &token, "browser", "viewer").await;
+    let (code, reply) = post(&addr, "/v1/leases", Some(&secret), json!({ "graph": "g", "mode": "shared" })).await;
+    assert_eq!(code, 200, "{reply}");
+    let subprotocol = |credential: &str| {
+        let mut request = format!("ws://{addr}/v1/ws").into_client_request().unwrap();
+        request
+            .headers_mut()
+            .insert("sec-websocket-protocol", format!("context.v1, context.bearer.{credential}").parse().unwrap());
+        request
+    };
+    let (stream, response) = tokio_tungstenite::connect_async(subprotocol(&secret)).await.expect("ws connects");
+    assert_eq!(response.headers()["sec-websocket-protocol"], "context.v1");
+    assert!(!format!("{:?}", response.headers()).contains(&secret), "the credential is not echoed");
+    let mut viewer = Ws { stream };
+    sock.status_until(WAIT, |status| tenant(status, &viewer_id).is_some_and(|t| t["channel_open"] == true)).await;
+
+    // Another tenant (an MCP server on the socket) reads. Its secret is
+    // bound to the socket: a public listener does not know it.
+    let (mcp, _) = sock.hello("mcp").await;
+    assert_eq!(get(&addr, "/v1/graphs", Some(&mcp)).await.0, 401);
+    let (code, reply) = sock.execute(Some(&mcp), read("g", "bcabx")).await;
+    assert_eq!(code, 200, "{reply}");
+    let changed = tokio::time::timeout(WAIT, async {
+        loop {
+            let event = viewer.recv().await;
+            if event["event"] == "graph_changed" {
+                return event;
+            }
+        }
+    })
+    .await
+    .expect("the viewer receives graph_changed");
+    assert_eq!(changed["graph"], "g", "{changed}");
+
+    // A token in the subprotocol authenticates an anonymous WebSocket too.
+    let (stream, _) = tokio_tungstenite::connect_async(subprotocol(&token)).await.expect("ws connects");
+    let mut anonymous = Ws { stream };
+    anonymous.send(json!({ "id": 1, "command": "list" })).await;
+    let (_, reply) = anonymous.until_id(1).await;
+    assert!(reply.get("ok").is_some(), "{reply}");
+    // No credential, or a wrong one, is refused.
+    assert!(tokio_tungstenite::connect_async(format!("ws://{addr}/v1/ws")).await.is_err());
+    assert!(tokio_tungstenite::connect_async(subprotocol("wrong")).await.is_err());
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn serve_never_exits_when_idle_and_unlisten_restores_the_idle_exit() {
+    let daemon = TestDaemon::start_with(|config| {
+        config.idle_exit = Duration::from_millis(300);
+    })
+    .await;
+    let sock = daemon.sock.clone();
+    let addr = listen(&sock).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(sock.status().await["listeners"][0]["addr"], addr.as_str(), "an idle daemon with a listener stays up");
+    let (code, reply) = sock.send("POST", "/v1/daemon/unlisten", None, json!({ "addr": addr })).await;
+    assert_eq!((code, reply["ok"]["reply"].as_str()), (200, Some("unlistened")), "{reply}");
+    assert!(reqwest::Client::new().get(format!("http://{addr}/v1/health")).send().await.is_err());
+    let (code, reply) = sock.send("POST", "/v1/daemon/unlisten", None, json!({ "addr": addr })).await;
+    assert_eq!((code, error_kind(&reply)), (404, "not_found"), "{reply}");
+    // Without a listener the normal idle exit applies again.
+    let dir = daemon.exited().await;
+    assert!(!dir.path().join("store/.daemon.sock").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_query_token_still_authenticates_but_is_deprecated_and_never_logged() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("store");
+    let mut child = spawn_daemon(&store, &[]);
+    let sock = Sock(store.join(".daemon.sock"));
+    sock.ready().await;
+    let addr = listen(&sock).await;
+    let (code, issued) = sock
+        .send(
+            "POST",
+            "/v1/daemon/tokens",
+            None,
+            json!({ "name": "old", "permissions": ["query"], "token": "query-token-value" }),
+        )
+        .await;
+    assert_eq!(code, 200, "{issued}");
+
+    let mut ws = Ws::connect(&format!("ws://{addr}/v1/ws?token=query-token-value")).await;
+    ws.send(json!({ "id": 1, "command": "list" })).await;
+    let (_, reply) = ws.until_id(1).await;
+    assert!(reply.get("ok").is_some(), "{reply}");
+    assert!(tokio_tungstenite::connect_async(format!("ws://{addr}/v1/ws?token=wrong")).await.is_err());
+    // Only the WebSocket route takes it.
+    assert_eq!(get(&addr, "/v1/graphs?token=query-token-value", None).await.0, 401);
+    let (code, reply) = sock.send("POST", "/v1/daemon/shutdown", None, json!({ "force": true })).await;
+    assert_eq!(code, 200, "{reply}");
+    assert!(wait_exit(&mut child).success());
+
+    let log = std::fs::read_to_string(store.join(".daemon.log")).unwrap();
+    assert!(log.contains("deprecated"), "a deprecation warning is logged: {log}");
+    for leaked in ["query-token-value", "Bearer"] {
+        assert!(!log.contains(leaked), "the log contains {leaked:?}: {log}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_the_socket_gets_the_log_tail_in_error_hints() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("store");
+    let mut child = spawn_daemon(&store, &[]);
+    let sock = Sock(store.join(".daemon.sock"));
+    sock.ready().await;
+    let addr = listen(&sock).await;
+    let token = issue(&sock, "reader", &["query", "write"]).await;
+    std::fs::write(store.join("bad.ctx"), b"this is not a graph file").unwrap();
+
+    let info = json!({ "command": "info", "graph": "bad" });
+    let (code, reply) = sock.execute(None, info.clone()).await;
+    assert_eq!((code, error_kind(&reply)), (500, "corrupt"), "{reply}");
+    let hints = reply["error"]["hints"].to_string();
+    assert!(hints.contains("daemon log") && hints.contains("request"), "the socket gets the log tail: {reply}");
+    let (code, reply) = post(&addr, "/v1/execute", Some(&token), info).await;
+    assert_eq!((code, error_kind(&reply)), (500, "corrupt"), "{reply}");
+    assert!(!reply.to_string().contains("daemon log"), "a public client gets no log tail: {reply}");
+
+    let (code, reply) = sock.send("POST", "/v1/daemon/shutdown", None, json!({ "force": true })).await;
+    assert_eq!(code, 200, "{reply}");
+    assert!(wait_exit(&mut child).success());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn configure_save_changes_the_policy_of_the_running_daemon() {
+    let daemon = TestDaemon::start_with(|_| {}).await;
+    let sock = daemon.sock.clone();
+    let store = daemon.store.clone();
+    let saved = || GraphStore::new(&store).summary("g").map(|s| s.input_count).unwrap_or(0);
+    let configure = |body: Value| {
+        let sock = sock.clone();
+        async move { sock.send("POST", "/v1/daemon/configure", None, body).await }
+    };
+    let (code, reply) = sock.execute(None, json!({ "command": "new", "graph": "g" })).await;
+    assert_eq!(code, 200, "{reply}");
+    // on-read (the default) saves every read.
+    assert_eq!(sock.execute(None, read("g", "abcabc")).await.0, 200);
+    assert_eq!(saved(), 1);
+
+    let (code, reply) = configure(json!({ "save": "manual" })).await;
+    assert_eq!((code, reply["ok"]["settings"]["save"].as_str()), (200, Some("manual")), "{reply}");
+    assert_eq!(sock.execute(None, read("g", "bcabx")).await.0, 200);
+    assert_eq!(saved(), 1, "manual does not save a read");
+
+    // The autosave task of the running daemon starts with the policy ...
+    let (code, reply) = configure(json!({ "save": "interval", "save_interval_ms": 50 })).await;
+    assert_eq!(code, 200, "{reply}");
+    assert_eq!(reply["ok"]["settings"]["save_interval_ms"], 50, "{reply}");
+    let start = Instant::now();
+    while saved() < 2 {
+        assert!(start.elapsed() < WAIT, "no periodic save");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // ... changes its period, and stops with the next policy.
+    let (code, reply) = configure(json!({ "save_interval_ms": 40 })).await;
+    assert_eq!((code, reply["ok"]["settings"]["save"].as_str()), (200, Some("interval")), "{reply}");
+    let (code, reply) = configure(json!({ "save": "manual" })).await;
+    assert_eq!(code, 200, "{reply}");
+    assert_eq!(sock.status().await["settings"]["save_interval_ms"], Value::Null);
+    assert_eq!(sock.execute(None, read("g", "cabxx")).await.0, 200);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(saved(), 2, "no autosave under manual");
+    let (code, reply) = configure(json!({ "save": "on_read" })).await;
+    assert_eq!(code, 200, "{reply}");
+    assert_eq!(sock.execute(None, read("g", "xxabc")).await.0, 200);
+    assert_eq!(saved(), 4);
+
+    // An invalid change changes nothing.
+    for body in [json!({ "save_interval_ms": 10 }), json!({ "save": "interval", "save_interval_ms": 0 })] {
+        let (code, reply) = configure(body).await;
+        assert_eq!((code, error_kind(&reply)), (400, "invalid_input"), "{reply}");
+    }
+    assert_eq!(sock.status().await["settings"]["save"], "on_read");
+    daemon.stop().await;
 }

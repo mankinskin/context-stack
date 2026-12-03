@@ -3,8 +3,16 @@
 //!
 //! The same routes serve the store socket ([`daemon_router`], admin scope:
 //! callers are identified by `Authorization: Bearer <tenant_secret>`) and
-//! TCP listeners ([`router`], client scope: the server's bearer token,
-//! origin guard and CORS; every request is anonymous).
+//! the public TCP listeners (`public_router`, client scope: a per-client
+//! token, origin guard and CORS).
+//!
+//! **Credentials** travel only in `Authorization: Bearer <credential>`, or,
+//! on `/v1/ws` (browsers cannot set headers), in `Sec-WebSocket-Protocol:
+//! context.v1, context.bearer.<credential>`; the server answers with
+//! `context.v1`. A credential is a client token (before `hello` and for
+//! anonymous requests) or a tenant secret (after it). The deprecated
+//! `?token=` of `/v1/ws` still carries a client token on public listeners,
+//! logs a warning (never its value) and will be removed.
 
 use std::{
     collections::HashMap,
@@ -85,6 +93,7 @@ use serde_json::{
     Map,
     Value,
 };
+use tokio_util::sync::CancellationToken;
 use tower_http::{
     cors::{
         AllowOrigin,
@@ -98,8 +107,9 @@ use tower_http::{
 
 use crate::{
     state::{
+        Access,
         AppState,
-        Scope,
+        Identity,
     },
     ws,
 };
@@ -144,6 +154,10 @@ fn api_routes() -> Router<AppState> {
         .route("/v1/status", get(status))
         .route("/v1/daemon/shutdown", post(shutdown))
         .route("/v1/daemon/configure", post(configure))
+        .route("/v1/daemon/listen", post(listen))
+        .route("/v1/daemon/unlisten", post(unlisten))
+        .route("/v1/daemon/tokens", get(token_list).post(token_issue))
+        .route("/v1/daemon/tokens/{name}", delete(token_revoke))
 }
 
 /// The router of the store socket (admin scope): no token, origin guard,
@@ -154,35 +168,56 @@ pub fn daemon_router(state: AppState) -> Router {
     api_routes()
         .route_layer(middleware::from_fn_with_state(state.clone(), identify))
         .route("/v1/health", get(health))
-        .layer(Extension(Scope::Admin))
+        .layer(Extension(Access::admin()))
         .layer(DefaultBodyLimit::max(max_body))
         .with_state(state)
 }
 
-/// The router of a TCP listener (client scope).
-pub fn router(state: AppState) -> Router {
+/// Settings of one public listener, shared by its requests.
+#[derive(Clone)]
+struct Listening {
+    /// The listener is bound to a loopback address: only loopback host
+    /// names are answered (DNS rebinding).
+    loopback: bool,
+    /// Origins allowed besides the listener's own.
+    cors: Vec<String>,
+    /// Cancelled when the listener is closed.
+    stop: CancellationToken,
+}
+
+/// The router of a public listener (client scope): every request needs a
+/// client token; origin guard and CORS apply.
+pub(crate) fn public_router(
+    state: AppState,
+    addr: std::net::SocketAddr,
+    cors: &[String],
+    stop: CancellationToken,
+) -> Router {
     let config = state.config().clone();
+    let listening = Listening {
+        loopback: addr.ip().is_loopback(),
+        cors: cors.to_vec(),
+        stop,
+    };
     let api = api_routes()
         .route_layer(middleware::from_fn_with_state(state.clone(), auth))
         .route("/v1/health", get(health))
-        .route_layer(middleware::from_fn_with_state(state.clone(), origin_guard))
-        .layer(Extension(Scope::Client))
-        .layer(Extension(Caller::Anonymous))
+        .route_layer(middleware::from_fn(origin_guard))
+        .layer(Extension(listening))
         .layer(DefaultBodyLimit::max(config.max_body))
         .with_state(state);
     let app = with_static_files(api, config.static_dir);
-    if config.cors_origins.is_empty() {
+    if cors.is_empty() {
         return app;
     }
-    let origins: Vec<HeaderValue> = config
-        .cors_origins
+    let origins: Vec<HeaderValue> = cors
         .iter()
         .filter_map(|origin| HeaderValue::from_str(origin).ok())
         .collect();
     app.layer(
         CorsLayer::new()
             .allow_origin(AllowOrigin::list(origins))
-            .allow_methods([Method::GET, Method::POST])
+            .allow_methods([Method::GET, Method::POST, Method::DELETE])
             .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE]),
     )
 }
@@ -277,16 +312,53 @@ pub(crate) fn bearer(headers: &header::HeaderMap) -> Option<&str> {
         .map(str::trim)
 }
 
+/// Subprotocol that selects nothing but is echoed to the browser.
+pub(crate) const WS_PROTOCOL: &str = "context.v1";
+/// Prefix of the subprotocol that carries a credential.
+const WS_BEARER_PREFIX: &str = "context.bearer.";
+
+/// The credential in `Sec-WebSocket-Protocol`.
+fn subprotocol_credential(headers: &header::HeaderMap) -> Option<&str> {
+    headers
+        .get_all(header::SEC_WEBSOCKET_PROTOCOL)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .find_map(|protocol| protocol.trim().strip_prefix(WS_BEARER_PREFIX))
+}
+
+/// The credential of a request: `Authorization`, and on `/v1/ws` the
+/// subprotocol. Never a body, and never a query string (see
+/// [`deprecated_query_token`]).
+fn credential(request: &HttpRequest) -> Option<&str> {
+    bearer(request.headers()).or_else(|| {
+        (request.uri().path() == "/v1/ws")
+            .then(|| subprotocol_credential(request.headers()))
+            .flatten()
+    })
+}
+
+/// The deprecated `?token=` of `/v1/ws`.
+fn deprecated_query_token(request: &HttpRequest) -> Option<String> {
+    if request.uri().path() != "/v1/ws" {
+        return None;
+    }
+    Query::<HashMap<String, String>>::try_from_uri(request.uri())
+        .ok()
+        .and_then(|query| query.0.get("token").cloned())
+}
+
 /// The caller of a request on the store socket: the tenant of the secret
-/// in `Authorization: Bearer`, else anonymous. A secret anywhere else (query
-/// string, body) is not looked at. An unknown secret gets `unknown_tenant`
-/// (404), so the client registers again.
+/// in `Authorization: Bearer` (or the WebSocket subprotocol), else
+/// anonymous. A secret anywhere else (query string, body) is not looked at.
+/// An unknown secret gets `unknown_tenant` (404), so the client registers
+/// again.
 async fn identify(
     State(state): State<AppState>,
     mut request: HttpRequest,
     next: Next,
 ) -> HttpResponse {
-    let caller = match bearer(request.headers()) {
+    let caller = match credential(&request) {
         None => Caller::Anonymous,
         Some(secret) => match state.host().authenticate(secret) {
             Ok(tenant) => Caller::Tenant(tenant),
@@ -300,7 +372,7 @@ async fn identify(
     next.run(request).await
 }
 
-fn constant_time_eq(
+pub(crate) fn constant_time_eq(
     a: &[u8],
     b: &[u8],
 ) -> bool {
@@ -327,22 +399,22 @@ fn is_loopback_host(host: &str) -> bool {
 
 /// Browser protection for the API: requests carrying an `Origin` (every
 /// cross-origin POST, including `no-cors`, and every WebSocket upgrade) must
-/// come from the server's own origin or a configured CORS origin; without a
-/// token the `Host` must be a loopback name (DNS rebinding). CLI, MCP and
-/// other non-browser clients send no `Origin`.
+/// come from the listener's own origin or one of its CORS origins; a
+/// loopback listener only answers loopback host names (DNS rebinding). CLI,
+/// MCP and other non-browser clients send no `Origin`.
 async fn origin_guard(
-    State(state): State<AppState>,
+    Extension(listening): Extension<Listening>,
     request: HttpRequest,
     next: Next,
 ) -> HttpResponse {
     let headers = request.headers();
     let host = headers.get(header::HOST).and_then(|value| value.to_str().ok());
-    if state.config().token.is_none() && host.is_some_and(|host| !is_loopback_host(host)) {
+    if listening.loopback && host.is_some_and(|host| !is_loopback_host(host)) {
         return error_reply(
             StatusCode::FORBIDDEN,
             error(
                 ErrorKind::Forbidden,
-                "host not allowed: a server without a token only answers loopback host names",
+                "host not allowed: a loopback listener only answers loopback host names",
             ),
         );
     }
@@ -350,7 +422,7 @@ async fn origin_guard(
         let same_origin = host.is_some_and(|host| {
             origin == format!("http://{host}") || origin == format!("https://{host}")
         });
-        let listed = state.config().cors_origins.iter().any(|allowed| allowed == origin);
+        let listed = listening.cors.iter().any(|allowed| allowed == origin);
         if !same_origin && !listed {
             return error_reply(
                 StatusCode::FORBIDDEN,
@@ -364,38 +436,50 @@ async fn origin_guard(
     next.run(request).await
 }
 
-/// Require the configured bearer token (`Authorization: Bearer <token>`,
-/// or `?token=` on the WebSocket route).
+/// Authenticate a request of a public listener: a client token, or the
+/// secret of a tenant that registered with one. A request without a valid
+/// credential gets 401, one with a revoked token 403.
 async fn auth(
     State(state): State<AppState>,
-    request: HttpRequest,
+    Extension(listening): Extension<Listening>,
+    mut request: HttpRequest,
     next: Next,
 ) -> HttpResponse {
-    let Some(token) = state.config().token.as_deref() else {
-        return next.run(request).await;
+    let identity = match credential(&request) {
+        Some(credential) => state.identify(credential, true),
+        None => match deprecated_query_token(&request) {
+            Some(token) => {
+                tracing::warn!(
+                    "the ?token= query parameter is deprecated and will be removed; send the token in the Authorization header or the Sec-WebSocket-Protocol"
+                );
+                state.identify(&token, false)
+            },
+            None => Identity::Unknown,
+        },
     };
-    let matches = |candidate: &str| {
-        constant_time_eq(candidate.as_bytes(), token.as_bytes())
-    };
-    let by_header = bearer(request.headers()).is_some_and(matches);
-    let by_query = request.uri().path() == "/v1/ws"
-        && Query::<HashMap<String, String>>::try_from_uri(request.uri())
-            .ok()
-            .and_then(|query| {
-                query.0.get("token").map(|candidate| matches(candidate))
-            })
-            .unwrap_or(false);
-    if by_header || by_query {
-        return next.run(request).await;
+    match identity {
+        Identity::Granted(caller, grant) => {
+            request.extensions_mut().insert(caller);
+            request
+                .extensions_mut()
+                .insert(Access::client(grant, listening.stop));
+            next.run(request).await
+        },
+        Identity::Revoked => error_reply(
+            StatusCode::FORBIDDEN,
+            error(ErrorKind::Forbidden, "the token was revoked"),
+        ),
+        Identity::Unknown => {
+            let mut response = error_reply(
+                StatusCode::UNAUTHORIZED,
+                error(ErrorKind::Forbidden, "missing or invalid bearer token"),
+            );
+            response
+                .headers_mut()
+                .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+            response
+        },
     }
-    let mut response = error_reply(
-        StatusCode::UNAUTHORIZED,
-        error(ErrorKind::Forbidden, "missing or invalid bearer token"),
-    );
-    response
-        .headers_mut()
-        .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
-    response
 }
 
 // ── handlers ────────────────────────────────────────────────────────
@@ -426,7 +510,7 @@ struct Probe {
 async fn execute(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
-    Extension(scope): Extension<Scope>,
+    Extension(access): Extension<Access>,
     Query(params): Params,
     raw: Result<Bytes, BytesRejection>,
 ) -> HttpResponse {
@@ -447,9 +531,9 @@ async fn execute(
     })();
     match parsed {
         Ok(Ok((request, wait_ms))) =>
-            reply(state.execute_as(caller, request, wait_ms).await),
+            reply(state.execute_as(caller, &access, request, wait_ms).await),
         Ok(Err(control)) =>
-            control_reply(state.control(caller, scope, control).await),
+            control_reply(state.control(caller, &access, control).await),
         Err(rejected) => rejected.into_response(),
     }
 }
@@ -468,11 +552,11 @@ pub(crate) fn control_reply(response: ControlResponse) -> HttpResponse {
 async fn control_route(
     state: &AppState,
     caller: Caller,
-    scope: Scope,
+    access: &Access,
     params: &HashMap<String, String>,
     raw: Result<Bytes, BytesRejection>,
     name: &str,
-    graph: Option<String>,
+    route: Option<(&str, String)>,
 ) -> HttpResponse {
     let control: Result<Control, Rejected> = (|| {
         known_params(params, &[])?;
@@ -489,9 +573,9 @@ async fn control_route(
         if fields.contains_key("control") {
             return Err(bad_request("the control is given by the route"));
         }
-        if let Some(graph) = graph {
-            if fields.insert("graph".into(), Value::String(graph)).is_some() {
-                return Err(bad_request("the graph is given by the route"));
+        if let Some((field, value)) = route {
+            if fields.insert(field.into(), Value::String(value)).is_some() {
+                return Err(bad_request(format!("the {field} is given by the route")));
             }
         }
         fields.insert("control".into(), Value::String(name.into()));
@@ -500,7 +584,7 @@ async fn control_route(
     })();
     match control {
         Ok(control) => control_reply(
-            state.control(caller, scope, ControlRequest::new(control)).await,
+            state.control(caller, access, ControlRequest::new(control)).await,
         ),
         Err(rejected) => rejected.into_response(),
     }
@@ -509,109 +593,164 @@ async fn control_route(
 async fn hello(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
-    Extension(scope): Extension<Scope>,
+    Extension(access): Extension<Access>,
     Query(params): Params,
     raw: Result<Bytes, BytesRejection>,
 ) -> HttpResponse {
-    control_route(&state, caller, scope, &params, raw, "hello", None).await
+    control_route(&state, caller, &access, &params, raw, "hello", None).await
 }
 
 async fn lease(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
-    Extension(scope): Extension<Scope>,
+    Extension(access): Extension<Access>,
     Query(params): Params,
     raw: Result<Bytes, BytesRejection>,
 ) -> HttpResponse {
-    control_route(&state, caller, scope, &params, raw, "lease", None).await
+    control_route(&state, caller, &access, &params, raw, "lease", None).await
 }
 
 async fn release(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
-    Extension(scope): Extension<Scope>,
+    Extension(access): Extension<Access>,
     Path(graph): Path<String>,
     Query(params): Params,
     raw: Result<Bytes, BytesRejection>,
 ) -> HttpResponse {
-    control_route(&state, caller, scope, &params, raw, "release", Some(graph))
+    control_route(&state, caller, &access, &params, raw, "release", Some(("graph", graph)))
         .await
 }
 
 async fn close(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
-    Extension(scope): Extension<Scope>,
+    Extension(access): Extension<Access>,
     Path(graph): Path<String>,
     Query(params): Params,
     raw: Result<Bytes, BytesRejection>,
 ) -> HttpResponse {
-    control_route(&state, caller, scope, &params, raw, "close", Some(graph))
+    control_route(&state, caller, &access, &params, raw, "close", Some(("graph", graph)))
         .await
 }
 
 async fn status(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
-    Extension(scope): Extension<Scope>,
+    Extension(access): Extension<Access>,
     Query(params): Params,
     raw: Result<Bytes, BytesRejection>,
 ) -> HttpResponse {
-    control_route(&state, caller, scope, &params, raw, "status", None).await
+    control_route(&state, caller, &access, &params, raw, "status", None).await
 }
 
 async fn shutdown(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
-    Extension(scope): Extension<Scope>,
+    Extension(access): Extension<Access>,
     Query(params): Params,
     raw: Result<Bytes, BytesRejection>,
 ) -> HttpResponse {
-    control_route(&state, caller, scope, &params, raw, "shutdown", None).await
+    control_route(&state, caller, &access, &params, raw, "shutdown", None).await
 }
 
 async fn configure(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
-    Extension(scope): Extension<Scope>,
+    Extension(access): Extension<Access>,
     Query(params): Params,
     raw: Result<Bytes, BytesRejection>,
 ) -> HttpResponse {
-    control_route(&state, caller, scope, &params, raw, "configure", None).await
+    control_route(&state, caller, &access, &params, raw, "configure", None).await
+}
+
+async fn listen(
+    State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    Extension(access): Extension<Access>,
+    Query(params): Params,
+    raw: Result<Bytes, BytesRejection>,
+) -> HttpResponse {
+    control_route(&state, caller, &access, &params, raw, "listen", None).await
+}
+
+async fn unlisten(
+    State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    Extension(access): Extension<Access>,
+    Query(params): Params,
+    raw: Result<Bytes, BytesRejection>,
+) -> HttpResponse {
+    control_route(&state, caller, &access, &params, raw, "unlisten", None).await
+}
+
+async fn token_list(
+    State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    Extension(access): Extension<Access>,
+    Query(params): Params,
+    raw: Result<Bytes, BytesRejection>,
+) -> HttpResponse {
+    control_route(&state, caller, &access, &params, raw, "token_list", None).await
+}
+
+async fn token_issue(
+    State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    Extension(access): Extension<Access>,
+    Query(params): Params,
+    raw: Result<Bytes, BytesRejection>,
+) -> HttpResponse {
+    control_route(&state, caller, &access, &params, raw, "token_issue", None).await
+}
+
+async fn token_revoke(
+    State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    Extension(access): Extension<Access>,
+    Path(name): Path<String>,
+    Query(params): Params,
+    raw: Result<Bytes, BytesRejection>,
+) -> HttpResponse {
+    control_route(&state, caller, &access, &params, raw, "token_revoke", Some(("name", name))).await
 }
 
 async fn run(
     state: &AppState,
     caller: Caller,
+    access: &Access,
     command: Command,
 ) -> HttpResponse {
-    reply(state.execute_as(caller, Request::new(command), None).await)
+    reply(state.execute_as(caller, access, Request::new(command), None).await)
 }
 
 async fn list(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    Extension(access): Extension<Access>,
     Query(params): Params,
 ) -> HttpResponse {
-    run_without_params(&state, caller, &params, Command::List).await
+    run_without_params(&state, caller, &access, &params, Command::List).await
 }
 
 async fn info(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    Extension(access): Extension<Access>,
     Path(graph): Path<String>,
     Query(params): Params,
 ) -> HttpResponse {
-    run_without_params(&state, caller, &params, Command::Info { graph }).await
+    run_without_params(&state, caller, &access, &params, Command::Info { graph }).await
 }
 
 async fn save(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    Extension(access): Extension<Access>,
     Path(graph): Path<String>,
     Query(params): Params,
 ) -> HttpResponse {
-    run_without_params(&state, caller, &params, Command::Save { graph }).await
+    run_without_params(&state, caller, &access, &params, Command::Save { graph }).await
 }
 
 type Params = Query<HashMap<String, String>>;
@@ -647,11 +786,12 @@ fn known_params(
 async fn run_without_params(
     state: &AppState,
     caller: Caller,
+    access: &Access,
     params: &HashMap<String, String>,
     command: Command,
 ) -> HttpResponse {
     match known_params(params, &[]) {
-        Ok(()) => run(state, caller, command).await,
+        Ok(()) => run(state, caller, access, command).await,
         Err(rejected) => rejected.into_response(),
     }
 }
@@ -739,6 +879,7 @@ fn vertex_ref(text: String) -> VertexRef {
 async fn search(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    Extension(access): Extension<Access>,
     Path(graph): Path<String>,
     Query(params): Params,
 ) -> HttpResponse {
@@ -762,7 +903,7 @@ async fn search(
         })
     })();
     match command {
-        Ok(command) => run(&state, caller, command).await,
+        Ok(command) => run(&state, caller, &access, command).await,
         Err(rejected) => rejected.into_response(),
     }
 }
@@ -770,6 +911,7 @@ async fn search(
 async fn vertex(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    Extension(access): Extension<Access>,
     Path((graph, vertex)): Path<(String, String)>,
     Query(params): Params,
 ) -> HttpResponse {
@@ -786,7 +928,7 @@ async fn vertex(
         })
     })();
     match command {
-        Ok(command) => run(&state, caller, command).await,
+        Ok(command) => run(&state, caller, &access, command).await,
         Err(rejected) => rejected.into_response(),
     }
 }
@@ -794,6 +936,7 @@ async fn vertex(
 async fn render(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    Extension(access): Extension<Access>,
     Path(graph): Path<String>,
     Query(params): Params,
 ) -> HttpResponse {
@@ -822,7 +965,7 @@ async fn render(
         Ok(command) => command,
         Err(rejected) => return rejected.into_response(),
     };
-    let response = state.execute_as(caller, Request::new(command), None).await;
+    let response = state.execute_as(caller, &access, Request::new(command), None).await;
     let content_type = match &response.outcome {
         Outcome::Ok(CommandResult::Render(output)) => match output.format {
             RenderFormat::Json => None,
@@ -849,6 +992,7 @@ async fn render(
 async fn read(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
+    Extension(access): Extension<Access>,
     Path(graph): Path<String>,
     Query(params): Params,
     raw: Result<Bytes, BytesRejection>,
@@ -879,7 +1023,7 @@ async fn read(
         Ok(Request { id, command })
     })();
     match request {
-        Ok(request) => reply(state.execute_as(caller, request, None).await),
+        Ok(request) => reply(state.execute_as(caller, &access, request, None).await),
         Err(rejected) => rejected.into_response(),
     }
 }

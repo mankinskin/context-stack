@@ -214,6 +214,11 @@ ts_export! {
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[cfg_attr(feature = "ts-gen", ts(optional))]
             save: Option<DaemonSave>,
+            /// Period of `save: interval` (default 30 s, or the running
+            /// one).
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[cfg_attr(feature = "ts-gen", ts(type = "number | null"))]
+            save_interval_ms: Option<u64>,
         },
         /// Open a public listener.
         Listen {
@@ -343,6 +348,10 @@ ts_export! {
         #[cfg_attr(feature = "ts-gen", ts(type = "number"))]
         pub idle_exit_ms: u64,
         pub save: DaemonSave,
+        /// The period of `save: interval`; absent for the other policies.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts-gen", ts(type = "number | null"))]
+        pub save_interval_ms: Option<u64>,
     }
 
     /// Reply of `status`.
@@ -509,7 +518,8 @@ mod tests {
         DaemonSettings {
             graph_idle_ms: 600_000,
             idle_exit_ms: 900_000,
-            save: DaemonSave::OnRead,
+            save: DaemonSave::Interval,
+            save_interval_ms: Some(30_000),
         }
     }
 
@@ -617,11 +627,13 @@ mod tests {
                 graph_idle_ms: Some(1),
                 idle_exit_ms: Some(2),
                 save: Some(DaemonSave::Interval),
+                save_interval_ms: Some(5_000),
             },
             Control::Configure {
                 graph_idle_ms: None,
                 idle_exit_ms: None,
                 save: None,
+                save_interval_ms: None,
             },
             Control::Listen {
                 addr: "127.0.0.1:0".into(),

@@ -88,7 +88,7 @@ async fn mcp_proxy() {
         connect(ContextServer::new(McpConfig::new(local_dir.path()))).await;
     // The proxy's own store is unused: every call goes to the server.
     let proxy_config = McpConfig::new(local_dir.path().join("unused"));
-    let remote = RemoteBackend::new(server.url.clone(), None);
+    let remote = RemoteBackend::new(server.url.clone(), Some(server.token().into()));
     let proxy = connect(ContextServer::with_backend(
         Arc::new(remote.clone()),
         proxy_config,
@@ -171,7 +171,7 @@ async fn mcp_proxy_progress() {
     let remote_dir = tempfile::tempdir().unwrap();
     let server = ServerProcess::start(remote_dir.path(), &[]);
     let proxy = ContextServer::with_backend(
-        Arc::new(RemoteBackend::new(server.url.clone(), None)),
+        Arc::new(RemoteBackend::new(server.url.clone(), Some(server.token().into()))),
         McpConfig::new(local_dir.path().join("unused")),
     );
     let (server_io, client_io) = tokio::io::duplex(1 << 20);

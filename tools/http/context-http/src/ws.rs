@@ -12,11 +12,13 @@
 //! - events of subscribed graphs and topics: `{"event": "graph_changed",
 //!   ...}`; a subscriber that falls behind gets `{"event": "lagged",
 //!   "skipped": N}`;
-//! - `{"id": 4, "control": "lease", ...}` → a control response (store
-//!   socket only); a command may carry `"wait_ms"` next to `"id"`.
+//! - `{"id": 4, "control": "lease", ...}` → a control response (the
+//!   daemon-wide controls only on the store socket); a command may carry
+//!   `"wait_ms"` next to `"id"`.
 //!
-//! On the store socket, a WebSocket opened with `Authorization: Bearer
-//! <tenant_secret>` is that tenant's **event channel**: everything the host
+//! A WebSocket opened with `Authorization: Bearer <tenant_secret>`, or, from
+//! a browser, with the subprotocol `context.bearer.<tenant_secret>`, is
+//! that tenant's **event channel**: everything the host
 //! routes to the tenant arrives without subscribing (progress, `wait` and
 //! `wait_end` of its requests; `graph_changed`, `saved` and `graph_busy` of
 //! the graphs it leases), and its requests run as the tenant. Subscriptions
@@ -90,10 +92,13 @@ use tokio::{
 };
 
 use crate::{
-    routes::error,
+    routes::{
+        error,
+        WS_PROTOCOL,
+    },
     state::{
+        Access,
         AppState,
-        Scope,
     },
 };
 
@@ -164,22 +169,25 @@ impl Recent {
 pub(crate) async fn handler(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
-    Extension(scope): Extension<Scope>,
+    Extension(access): Extension<Access>,
     upgrade: WebSocketUpgrade,
 ) -> HttpResponse {
     let max = state.config().max_body;
     let connections = state.connections().clone();
+    // A browser needs one of the offered subprotocols echoed; the one that
+    // carries the credential is not, so the credential is not repeated.
     upgrade
+        .protocols([WS_PROTOCOL])
         .max_message_size(max)
         .max_frame_size(max)
-        .on_upgrade(move |socket| connections.track_future(run(state, caller, scope, socket)))
+        .on_upgrade(move |socket| connections.track_future(run(state, caller, access, socket)))
 }
 
 /// The connection of one WebSocket.
 struct Connection {
     state: AppState,
     caller: Caller,
-    scope: Scope,
+    access: Access,
     subscriptions: Subscriptions,
     tx: mpsc::Sender<Message>,
 }
@@ -187,7 +195,7 @@ struct Connection {
 async fn run(
     state: AppState,
     caller: Caller,
-    scope: Scope,
+    access: Access,
     socket: WebSocket,
 ) {
     // Read before the drain check: a socket that passes it was open before
@@ -224,7 +232,7 @@ async fn run(
     let connection = Connection {
         state: state.clone(),
         caller,
-        scope,
+        access: access.clone(),
         subscriptions,
         tx,
     };
@@ -249,6 +257,10 @@ async fn run(
                 continue;
             },
             _ = closing.wait_for(|current| *current != generation) => break,
+            _ = access.ended() => {
+                tracing::info!(tenant = %state.caller_label(caller), "websocket closed: its token was revoked or its listener closed");
+                break;
+            },
         };
         last_seen = Instant::now();
         match message {
@@ -420,10 +432,10 @@ impl Connection {
                     return send_error(tx, id, format!("invalid control: {err}"))
                         .await,
             };
-            let (state, caller, scope) = (self.state.clone(), self.caller, self.scope);
+            let (state, caller, access) = (self.state.clone(), self.caller, self.access.clone());
             let tx = tx.clone();
             self.state.requests().spawn(async move {
-                let response = state.control(caller, scope, request).await;
+                let response = state.control(caller, &access, request).await;
                 if let Ok(text) = serde_json::to_string(&response) {
                     send_text(&tx, text).await;
                 }
@@ -445,10 +457,10 @@ impl Connection {
                     return send_error(tx, id, format!("invalid request: {err}"))
                         .await,
             };
-            let (state, caller) = (self.state.clone(), self.caller);
+            let (state, caller, access) = (self.state.clone(), self.caller, self.access.clone());
             let tx = tx.clone();
             self.state.requests().spawn(async move {
-                let response = state.execute_as(caller, request, wait_ms).await;
+                let response = state.execute_as(caller, &access, request, wait_ms).await;
                 if let Ok(text) = serde_json::to_string(&response) {
                     send_text(&tx, text).await;
                 }

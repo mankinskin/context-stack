@@ -1,4 +1,4 @@
-//! Browser protection (Origin and Host checks) and graphs opened by path.
+//! Browser protection (Origin and Host checks).
 
 mod common;
 
@@ -44,9 +44,13 @@ async fn foreign_origins_and_hosts_are_refused() {
     request
         .headers_mut()
         .insert("origin", "http://viewer.example".parse().unwrap());
+    request
+        .headers_mut()
+        .insert("authorization", format!("Bearer {TOKEN}").parse().unwrap());
     assert!(tokio_tungstenite::connect_async(request).await.is_ok());
 
-    // DNS rebinding: a foreign host name reaching a token-less server.
+    // DNS rebinding: a foreign host name reaching a loopback listener,
+    // even with the token.
     let rebound = server
         .client
         .get(format!("{}/v1/graphs", server.url))
@@ -55,35 +59,5 @@ async fn foreign_origins_and_hosts_are_refused() {
         .await
         .unwrap();
     assert_eq!(rebound.status(), StatusCode::FORBIDDEN);
-    server.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn graphs_with_the_same_name_stay_separate() {
-    let files = tempfile::tempdir().unwrap();
-    let allowed = files.path().canonicalize().unwrap();
-    let server = TestServer::start_with(|config| {
-        config.allow_fs = Some(allowed.clone());
-    })
-    .await;
-    let by_path = allowed.join("foo.ctx").display().to_string();
-    for graph in ["foo", by_path.as_str()] {
-        let (status, body) = server
-            .execute(json!({ "command": "new", "graph": graph }))
-            .await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-    }
-    let (status, _) = server
-        .execute(json!({ "command": "close", "graph": "foo" }))
-        .await;
-    assert_eq!(status, StatusCode::OK);
-    let open = |reply: &serde_json::Value| ok(reply, "graph")["open"].clone();
-    let (_, info) = server.execute(json!({ "command": "info", "graph": "foo" })).await;
-    assert_eq!(open(&info), json!(false), "{info}");
-    let (_, info) = server.execute(json!({ "command": "info", "graph": by_path })).await;
-    assert_eq!(open(&info), json!(true), "{info}");
-    // no discovery files
-    assert!(!server.store().join("foo.ctx.server.json").exists());
-    assert!(!allowed.join("foo.ctx.server.json").exists());
     server.stop().await;
 }

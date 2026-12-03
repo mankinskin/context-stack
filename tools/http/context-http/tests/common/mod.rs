@@ -1,5 +1,6 @@
 #![allow(dead_code)]
-//! Test harness: a server on an ephemeral port with a temp store.
+//! Test harness: `serve` (the store daemon with a public listener and the
+//! token `default`) on an ephemeral port with a temp store.
 
 use std::{
     path::PathBuf,
@@ -13,8 +14,8 @@ use context_api::{
     SessionConfig,
 };
 use context_http::{
-    Server,
     ServerConfig,
+    Serving,
 };
 use futures_util::{
     SinkExt,
@@ -37,9 +38,13 @@ use tokio_tungstenite::{
     WebSocketStream,
 };
 
+/// The token `default` of test servers.
+pub const TOKEN: &str = "test-token";
+
 pub struct TestServer {
     pub url: String,
     pub dir: TempDir,
+    /// Sends the token `default`.
     pub client: reqwest::Client,
     shutdown: Option<oneshot::Sender<()>>,
     task: Option<JoinHandle<Result<(), context_http::Error>>>,
@@ -54,6 +59,7 @@ impl TestServer {
         let dir = tempfile::tempdir().unwrap();
         let mut config = ServerConfig::new(dir.path().join("store"));
         config.addr = "127.0.0.1:0".parse().unwrap();
+        config.token = Some(TOKEN.into());
         configure(&mut config);
         Self::start_in(dir, config).await
     }
@@ -62,8 +68,9 @@ impl TestServer {
         dir: TempDir,
         config: ServerConfig,
     ) -> Self {
-        let server = Server::bind(config).await.expect("server binds");
+        let server = Serving::bind(config).await.expect("server binds");
         let url = server.url();
+        let token = server.token().to_string();
         let (tx, rx) = oneshot::channel::<()>();
         let task = tokio::spawn(server.run(async move {
             let _ = rx.await;
@@ -71,7 +78,7 @@ impl TestServer {
         Self {
             url,
             dir,
-            client: reqwest::Client::new(),
+            client: client_with(&token),
             shutdown: Some(tx),
             task: Some(task),
         }
@@ -140,9 +147,25 @@ impl TestServer {
     }
 
     pub async fn ws(&self) -> Ws {
-        Ws::connect(&format!("{}/v1/ws", self.url.replacen("http", "ws", 1)))
-            .await
+        Ws::connect_with(
+            &format!("{}/v1/ws", self.url.replacen("http", "ws", 1)),
+            Some(TOKEN),
+        )
+        .await
     }
+}
+
+/// A client that sends `Authorization: Bearer <token>`.
+pub fn client_with(token: &str) -> reqwest::Client {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        reqwest::header::AUTHORIZATION,
+        format!("Bearer {token}").parse().unwrap(),
+    );
+    reqwest::Client::builder()
+        .default_headers(headers)
+        .build()
+        .unwrap()
 }
 
 pub async fn decode(response: reqwest::Response) -> (StatusCode, Value) {
@@ -158,7 +181,23 @@ pub struct Ws {
 
 impl Ws {
     pub async fn connect(url: &str) -> Self {
-        let (stream, _) = tokio_tungstenite::connect_async(url)
+        Self::connect_with(url, None).await
+    }
+
+    /// A WebSocket that sends `Authorization: Bearer <credential>`.
+    pub async fn connect_with(
+        url: &str,
+        credential: Option<&str>,
+    ) -> Self {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let mut request = url.into_client_request().unwrap();
+        if let Some(credential) = credential {
+            request.headers_mut().insert(
+                "authorization",
+                format!("Bearer {credential}").parse().unwrap(),
+            );
+        }
+        let (stream, _) = tokio_tungstenite::connect_async(request)
             .await
             .expect("ws connects");
         Self { stream }

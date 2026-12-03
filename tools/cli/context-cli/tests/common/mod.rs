@@ -158,20 +158,40 @@ pub fn parse_response(stdout: &[u8]) -> Response {
         .unwrap_or_else(|e| panic!("not a Response ({e}): {text}"))
 }
 
+/// The token `default` of [`ServerProcess`] unless it is given.
+pub const TOKEN: &str = "test-token";
+
 /// A `context-cli serve` child process on an ephemeral port.
 pub struct ServerProcess {
     pub url: String,
     pub pid: u32,
+    token: String,
     child: Option<Child>,
 }
 
 impl ServerProcess {
     /// `context-cli --store STORE serve --http 127.0.0.1:0 ARGS...`; waits
-    /// for the listening line.
+    /// for the listening line. The token `default` is [`TOKEN`] unless
+    /// `ARGS` has `--token`.
     pub fn start(
         store: &Path,
         args: &[&str],
     ) -> Self {
+        let token = args
+            .iter()
+            .position(|arg| *arg == "--token")
+            .map_or(TOKEN, |at| args[at + 1])
+            .to_string();
+        let own_token: &[&str] = if args.contains(&"--token") {
+            &[]
+        } else {
+            &["--token", TOKEN]
+        };
+        // The daemon refuses a store directory that others can write to.
+        if store.exists() {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(store, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
         let mut child =
             std::process::Command::new(env!("CARGO_BIN_EXE_context-cli"))
                 .env_remove("CONTEXT_SERVER")
@@ -181,6 +201,7 @@ impl ServerProcess {
                 .arg("--store")
                 .arg(store)
                 .args(["serve", "--http", "127.0.0.1:0"])
+                .args(own_token)
                 .args(args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
@@ -196,8 +217,14 @@ impl ServerProcess {
         Self {
             url: listening["listening"].as_str().unwrap().to_string(),
             pid: listening["pid"].as_u64().unwrap() as u32,
+            token,
             child: Some(child),
         }
+    }
+
+    /// The value of the token `default`.
+    pub fn token(&self) -> &str {
+        &self.token
     }
 
     /// Graceful shutdown (SIGINT): saves graphs and releases their locks.
