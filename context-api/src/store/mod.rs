@@ -19,6 +19,12 @@ use std::{
         Path,
         PathBuf,
     },
+    time::{
+        Duration,
+        Instant,
+        SystemTime,
+        UNIX_EPOCH,
+    },
 };
 
 use context_trace::positioned::{
@@ -36,7 +42,15 @@ use serde::{
 
 use self::file::GraphMeta;
 use crate::{
+    control::{
+        WaitHolder,
+        WaitReason,
+    },
     error::ApiError,
+    event::{
+        Event,
+        EventSink,
+    },
     types::{
         GraphSummary,
         SaveReport,
@@ -112,14 +126,112 @@ impl ServerInfo {
 }
 
 /// The graphs of one store directory.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct GraphStore {
     dir: PathBuf,
+    lock_wait: Option<Duration>,
+    wait_sink: Option<EventSink>,
 }
+
+impl std::fmt::Debug for GraphStore {
+    fn fmt(
+        &self,
+        f: &mut std::fmt::Formatter<'_>,
+    ) -> std::fmt::Result {
+        f.debug_struct("GraphStore")
+            .field("dir", &self.dir)
+            .field("lock_wait", &self.lock_wait)
+            .finish_non_exhaustive()
+    }
+}
+
+/// How often a waiting lock request tries again.
+const LOCK_POLL: Duration = Duration::from_millis(50);
 
 impl GraphStore {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into() }
+        Self {
+            dir: dir.into(),
+            lock_wait: None,
+            wait_sink: None,
+        }
+    }
+
+    /// Poll a file lock held by another process for up to `wait` instead of
+    /// failing with `Locked` at once (`--wait`); `None` fails at once.
+    pub fn with_lock_wait(
+        mut self,
+        wait: Option<Duration>,
+    ) -> Self {
+        self.lock_wait = wait;
+        self
+    }
+
+    /// Receive a `Wait` event (naming the holder pid) when a lock wait
+    /// begins and when the holder changes, and a `WaitEnd` when it ends.
+    pub fn set_wait_sink(
+        &mut self,
+        sink: EventSink,
+    ) {
+        self.wait_sink = Some(sink);
+    }
+
+    /// Run `attempt` (a non-blocking lock try) until it succeeds; with a
+    /// lock wait configured, keep polling until the deadline, reporting the
+    /// holder. Fails with `Locked` otherwise.
+    fn lock_polling(
+        &self,
+        location: &GraphLocation,
+        mut attempt: impl FnMut() -> bool,
+    ) -> Result<(), ApiError> {
+        if attempt() {
+            return Ok(());
+        }
+        let Some(wait) = self.lock_wait else {
+            return Err(self.locked(location));
+        };
+        let deadline = Instant::now() + wait;
+        let since = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        let mut reported = None;
+        let granted = loop {
+            let pid = lock_holder(&location.lock_path());
+            if reported != Some(pid) {
+                reported = Some(pid);
+                self.report(Event::Wait {
+                    request_id: None,
+                    graph: location.name.clone(),
+                    reason: WaitReason::FileLock,
+                    holder: Some(WaitHolder { pid, ..WaitHolder::default() }),
+                    position: 0,
+                    eta_ms: None,
+                    since,
+                });
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                break false;
+            }
+            std::thread::sleep(LOCK_POLL.min(deadline - now));
+            if attempt() {
+                break true;
+            }
+        };
+        self.report(Event::WaitEnd {
+            request_id: None,
+            graph: location.name.clone(),
+        });
+        if granted { Ok(()) } else { Err(self.locked(location)) }
+    }
+
+    fn report(
+        &self,
+        event: Event,
+    ) {
+        if let Some(sink) = &self.wait_sink {
+            sink(&event);
+        }
     }
 
     pub fn dir(&self) -> &Path {
@@ -220,11 +332,13 @@ impl GraphStore {
             .truncate(false)
             .write(true)
             .open(location.lock_path())?;
-        let locked = match mode {
-            OpenMode::Shared => FileExt::try_lock_shared(&lock),
-            OpenMode::Exclusive => FileExt::try_lock_exclusive(&lock),
-        };
-        locked.map_err(|_| self.locked(location))?;
+        self.lock_polling(location, || {
+            match mode {
+                OpenMode::Shared => FileExt::try_lock_shared(&lock),
+                OpenMode::Exclusive => FileExt::try_lock_exclusive(&lock),
+            }
+            .is_ok()
+        })?;
         Ok(lock)
     }
 
@@ -526,16 +640,22 @@ impl OpenGraph {
             let Some(lock) = &self.lock else {
                 return self.acquire(store).map(|_| ());
             };
-            if FileExt::try_lock_exclusive(lock).is_err() {
+            let mut lost = false;
+            let upgraded = store.lock_polling(&self.location, || {
+                if FileExt::try_lock_exclusive(lock).is_ok() {
+                    return true;
+                }
                 // A failed flock conversion drops the shared lock; take it again.
-                FileExt::try_lock_shared(lock).map_err(|_| {
-                    ApiError::Internal(format!(
-                        "lost the shared lock of graph '{}'; reopen it",
-                        self.name()
-                    ))
-                })?;
-                return Err(store.locked(&self.location));
+                lost = FileExt::try_lock_shared(lock).is_err();
+                lost
+            });
+            if lost {
+                return Err(ApiError::Internal(format!(
+                    "lost the shared lock of graph '{}'; reopen it",
+                    self.name()
+                )));
             }
+            upgraded?;
             self.mode = OpenMode::Exclusive;
         }
         Ok(())

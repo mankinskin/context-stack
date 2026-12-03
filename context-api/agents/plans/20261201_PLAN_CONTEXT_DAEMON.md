@@ -915,6 +915,30 @@ as before (`401` hint unchanged); every `ureq::Error` is an `unreachable`
 `Io` error. Timeouts (connect 10 s, health `timeout_global`), headers and
 the 1 MiB health body limit are unchanged.
 
+**D6 (`--daemon off` hardening) — done.** `session.rs` and `store/mod.rs`
+only; `host.rs` is unchanged. Both options are `SessionConfig` fields, so
+every in-process path can set them:
+- `idle_evict: Option<Duration>` (lease mode only): a graph that no command
+  used for that long is unloaded, saved first if dirty (a failed save keeps
+  it). There is no timer thread: `Session::evict_idle()` (public, returns
+  the names) runs when each command starts, and a graph's idle time counts
+  from the start and the end of its last command. A graph a command is
+  using is never evicted.
+- `lock_wait: Option<Duration>` (`--wait`): `GraphStore::with_lock_wait`
+  makes every lock attempt (open, create, delete, lease `acquire`, shared →
+  exclusive upgrade) poll every 50 ms until the deadline instead of failing
+  with `Locked` at once; a timeout still gives `Locked` with the pid. While
+  waiting it sends `Event::Wait { reason: FileLock, holder: { pid } }` (when
+  the wait begins and when the holder changes) and `WaitEnd` when it ends,
+  through the session's event sink (`set_event_sink` also sets the store's).
+- Tests: `leased_sessions_share_graphs` (unchanged), two eviction tests, and
+  two wait tests (holder pid reported and success after release; timeout
+  gives `Locked`). The lock is held through a second file handle in the
+  same process, so the reported pid is the test's own.
+- CLI flags (`--wait`, an idle option) are not wired: D4 owns the CLI
+  option parsing and `lease`/`context-mcp` configuration, and D6 may not
+  touch those files while D3 changes them.
+
 ## 11. Follow-ups
 
 - Remove the deprecated `?token=` query parameter of `/v1/ws`

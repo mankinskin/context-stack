@@ -20,6 +20,10 @@ use std::{
         },
     },
     thread,
+    time::{
+        Duration,
+        Instant,
+    },
 };
 
 /// Stack of the thread every command runs on.
@@ -90,6 +94,15 @@ pub struct SessionConfig {
     /// lock only while they run, reload a stale graph first and always
     /// save before releasing it.
     pub lease: bool,
+    /// Lease mode: unload a graph that no command used for this long (it is
+    /// saved first if dirty), checked when a command starts and by
+    /// [`Session::evict_idle`]. `None` keeps graphs for the life of the
+    /// session.
+    pub idle_evict: Option<Duration>,
+    /// Wait up to this long for a file lock held by another process,
+    /// reporting the holder pid in a `Wait` event, instead of failing with
+    /// `Locked` at once (`--wait`).
+    pub lock_wait: Option<Duration>,
     /// `Input::File` paths are allowed below this directory; `None` refuses
     /// file inputs.
     pub allow_fs: Option<PathBuf>,
@@ -107,6 +120,8 @@ impl SessionConfig {
             save: SaveMode::OnWrite,
             keep_open: false,
             lease: false,
+            idle_evict: None,
+            lock_wait: None,
             allow_fs: None,
             render_cap: None,
             allow_graph_paths: false,
@@ -126,6 +141,8 @@ struct GraphSlot {
     meta: RwLock<Arc<GraphMeta>>,
     dirty: AtomicBool,
     open: Mutex<OpenGraph>,
+    /// When a command last started or ended on this graph.
+    used: Mutex<Instant>,
 }
 
 impl GraphSlot {
@@ -136,7 +153,12 @@ impl GraphSlot {
             meta: RwLock::new(Arc::new(open.meta.clone())),
             dirty: AtomicBool::new(open.is_dirty()),
             open: Mutex::new(open),
+            used: Mutex::new(Instant::now()),
         }
+    }
+
+    fn touch(&self) {
+        *lock(&self.used) = Instant::now();
     }
 
     fn meta(&self) -> Arc<GraphMeta> {
@@ -201,7 +223,7 @@ pub struct Session {
 impl Session {
     pub fn new(config: SessionConfig) -> Self {
         Self {
-            store: GraphStore::new(config.store_dir.clone()),
+            store: GraphStore::new(config.store_dir.clone()).with_lock_wait(config.lock_wait),
             config,
             events: None,
             graphs: Mutex::new(HashMap::new()),
@@ -228,6 +250,7 @@ impl Session {
         &mut self,
         sink: EventSink,
     ) {
+        self.store.set_wait_sink(sink.clone());
         self.events = Some(sink);
     }
 
@@ -267,6 +290,7 @@ impl Session {
         observed: Option<EventSink>,
     ) -> Response {
         let Request { id, command } = request;
+        self.evict_idle();
         let graph = command.graph().map(str::to_string);
         let checked = match &graph {
             Some(graph) => self.check_graph_ref(graph),
@@ -302,7 +326,54 @@ impl Session {
             },
             Err(err) => Err(ApiError::Internal(format!("cannot start command thread: {err}"))),
         };
+        if let Some(slot) = graph.as_deref().and_then(|g| self.store.resolve(g).ok()).and_then(|l| self.open_slot(&l)) {
+            slot.touch();
+        }
         Response::from_result(id, result)
+    }
+
+    /// Lease mode with `idle_evict`: unload the graphs no command used for
+    /// that long, saving dirty ones first (a failed save keeps the graph).
+    /// Graphs a command is using stay. Returns the names unloaded.
+    pub fn evict_idle(&self) -> Vec<String> {
+        let Some(idle) = self.config.idle_evict.filter(|_| self.leased()) else {
+            return Vec::new();
+        };
+        let now = Instant::now();
+        let candidates: Vec<_> = {
+            let mut graphs = lock(&self.graphs);
+            let paths: Vec<_> = graphs
+                .iter()
+                .filter(|(_, slot)| {
+                    // Clones are only made under `graphs`: a count of one means no command uses it.
+                    Arc::strong_count(slot) == 1 && now.duration_since(*lock(&slot.used)) >= idle
+                })
+                .map(|(path, _)| path.clone())
+                .collect();
+            paths.iter().filter_map(|path| graphs.remove(path)).collect()
+        };
+        let mut evicted = Vec::new();
+        for slot in candidates {
+            let kept = {
+                let mut open = lock(&slot.open);
+                if open.is_dirty() {
+                    match self.save_open(&mut open) {
+                        Ok(_) => false,
+                        Err(_) => true,
+                    }
+                } else {
+                    false
+                }
+            };
+            if kept {
+                // Unless a load replaced it meanwhile.
+                lock(&self.graphs).entry(slot.location.path.clone()).or_insert(slot);
+            } else {
+                evicted.push(slot.location.name.clone());
+            }
+        }
+        evicted.sort();
+        evicted
     }
 
     /// Save every dirty open graph and close all graphs.
@@ -439,6 +510,7 @@ impl Session {
     ) -> Result<Arc<GraphSlot>, ApiError> {
         let location = self.store.resolve(graph)?;
         if let Some(slot) = self.open_slot(&location) {
+            slot.touch();
             if self.leased() {
                 self.refresh(&slot)?;
             } else if mode == OpenMode::Exclusive {
@@ -1251,6 +1323,129 @@ mod tests {
         run(&b, Command::Delete { graph: "g".into() }).unwrap();
         assert_eq!(run(&a, Command::Info { graph: "g".into() }).unwrap_err().kind, ErrorKind::NotFound);
         assert!(a.open_graphs().is_empty());
+    }
+
+    fn create_g(session: &Session) {
+        run(session, Command::Create { graph: "g".into(), inputs: vec![text("abcabc")], split: Split::None, overwrite: false }).unwrap();
+    }
+
+    #[test]
+    fn idle_graphs_are_evicted_and_reloaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = SessionConfig::new(dir.path());
+        config.keep_open = true;
+        config.lease = true;
+        config.idle_evict = Some(Duration::from_millis(100));
+        let session = Session::new(config);
+        create_g(&session);
+        assert_eq!(session.open_graphs(), ["g"]);
+        assert!(session.evict_idle().is_empty());
+        thread::sleep(Duration::from_millis(150));
+        assert_eq!(session.evict_idle(), ["g"]);
+        assert!(session.open_graphs().is_empty());
+        search_count(&session, "g", "abc").unwrap();
+        assert_eq!(session.open_graphs(), ["g"]);
+        // A command start evicts too, and use keeps a graph.
+        thread::sleep(Duration::from_millis(150));
+        run(&session, Command::List).unwrap();
+        assert!(session.open_graphs().is_empty());
+        search_count(&session, "g", "abc").unwrap();
+        thread::sleep(Duration::from_millis(60));
+        search_count(&session, "g", "abc").unwrap();
+        thread::sleep(Duration::from_millis(60));
+        assert!(session.evict_idle().is_empty());
+    }
+
+    #[test]
+    fn eviction_saves_dirty_graphs_and_skips_busy_or_disabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = SessionConfig::new(dir.path());
+        config.keep_open = true;
+        config.lease = true;
+        config.save = SaveMode::Manual;
+        config.idle_evict = Some(Duration::ZERO);
+        let session = Session::new(config.clone());
+        create_g(&session);
+        run(&session, read("g", vec![text("xyzxyz")])).unwrap();
+        let location = session.store().resolve("g").unwrap();
+        let busy = session.open_slot(&location).unwrap();
+        assert!(session.evict_idle().is_empty());
+        drop(busy);
+        assert_eq!(session.evict_idle(), ["g"]);
+        assert_eq!(session.store().summary("g").unwrap().input_count, 2);
+
+        config.idle_evict = None;
+        let session = Session::new(config);
+        search_count(&session, "g", "abc").unwrap();
+        assert!(session.evict_idle().is_empty());
+        assert_eq!(session.open_graphs(), ["g"]);
+    }
+
+    fn lock_file(
+        session: &Session,
+    ) -> std::fs::File {
+        use fs2::FileExt;
+        let location = session.store().resolve("g").unwrap();
+        let file = std::fs::OpenOptions::new().create(true).write(true).open(location.lock_path()).unwrap();
+        file.lock_exclusive().unwrap();
+        file
+    }
+
+    #[test]
+    fn lock_wait_reports_the_holder_and_succeeds_after_release() {
+        let dir = tempfile::tempdir().unwrap();
+        let creator = leased(dir.path());
+        create_g(&creator);
+
+        let mut config = SessionConfig::new(dir.path());
+        config.keep_open = true;
+        config.lease = true;
+        config.lock_wait = Some(Duration::from_secs(10));
+        let mut waiter = Session::new(config);
+        let (events, sink) = recorder();
+        waiter.set_event_sink(sink);
+        info(&waiter, "g");
+
+        let held = lock_file(&waiter);
+        let release = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(400));
+            fs2::FileExt::unlock(&held).unwrap();
+        });
+        run(&waiter, read("g", vec![text("xyzxyz")])).unwrap();
+        release.join().unwrap();
+        assert_eq!(info(&waiter, "g").input_count, 2);
+        let events = events.lock().unwrap();
+        let waits: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Wait { reason, holder, graph, .. } => Some((reason.clone(), holder.clone(), graph.clone())),
+                _ => None,
+            })
+            .collect();
+        assert!(!waits.is_empty());
+        for (reason, holder, graph) in waits {
+            assert_eq!(reason, crate::control::WaitReason::FileLock);
+            assert_eq!(graph, "g");
+            assert_eq!(holder.unwrap().pid, Some(std::process::id()));
+        }
+        assert!(events.iter().any(|e| matches!(e, Event::WaitEnd { .. })));
+    }
+
+    #[test]
+    fn lock_wait_times_out_with_locked() {
+        let dir = tempfile::tempdir().unwrap();
+        let creator = leased(dir.path());
+        create_g(&creator);
+        let mut config = SessionConfig::new(dir.path());
+        config.keep_open = true;
+        config.lease = true;
+        config.lock_wait = Some(Duration::from_millis(200));
+        let waiter = Session::new(config);
+        let _held = lock_file(&waiter);
+        let start = Instant::now();
+        let err = run(&waiter, read("g", vec![text("zz")])).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Locked);
+        assert!(start.elapsed() >= Duration::from_millis(200));
     }
 
     type Recorded = Arc<StdMutex<Vec<Event>>>;
