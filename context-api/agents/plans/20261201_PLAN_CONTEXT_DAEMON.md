@@ -991,8 +991,11 @@ requests are anonymous). What D3b, D4 and D5 build on:
   credentials: `?token=` on the socket's WebSocket is anonymous, and a
   secret in a control or command body is an unknown field (400).
   `shutdown` is refused with 409 `locked` (holder and hints) while a tenant
-  other than the caller holds any lease, implicit ones included; anonymous
-  callers count as nobody's lease.
+  other than the caller holds any lease, implicit ones included, or has a
+  request in progress (a lease it still waits for counts); anonymous
+  callers count as nobody's. `Host::begin_shutdown` makes this check and
+  stops admissions in one critical section of the host, so no lease is
+  granted in between; a refused shutdown leaves admissions as they were.
 - **Events:** a WebSocket opened with a tenant secret is that tenant's
   event channel (`Host::open_channel` with a sink that only `try_send`s
   into a bounded queue, 1024, overflow reported as `lagged`): it receives
@@ -1008,9 +1011,36 @@ requests are anonymous). What D3b, D4 and D5 build on:
   dropped (`close_channel`), so its tenant follows the idle rule.
 - **Timers:** a task calls `Host::reap` every quarter of the shortest of
   `lease-idle`, `exclusive-idle`, `graph-idle` and `idle-exit` (10 ms to
-  1 s); `Host::is_idle` for `idle-exit` stops the daemon like `shutdown`:
-  stop accepting, close WebSockets, `Session::shutdown` (saves), remove the
-  socket, release the lock.
+  1 s); after `idle-exit` of `Host::is_idle`, `Host::begin_idle_exit`
+  checks again that nothing is loaded or in progress while it stops
+  admissions, and the daemon exits like `shutdown`. `--save interval=…`
+  saves through `Host::save_dirty` (`Session::save_dirty`): only dirty
+  graphs, skipping one a write holds, and without counting as use, so
+  graphs still unload after `graph-idle` and the daemon still exits.
+- **Exit sequence** (idle exit, `shutdown`, a signal; `serve` uses the
+  same one, forced):
+  1. the host stops admitting: every new host call (commands, `lease`,
+     `load`, `close`) gets `DaemonUnavailable` (503, "the daemon is
+     shutting down"); a WebSocket opened now closes at once;
+  2. calls admitted before, running or queued, finish
+     (`Host::wait_drained`), and WebSocket commands and controls, which
+     run as tasks of a `TaskTracker` in `AppState`, send their replies;
+  3. the WebSockets close (each waits up to 5 s for its last replies);
+  4. `Host::unload_all` saves dirty graphs and unloads them;
+  5. the listener stops, the socket is removed and `.daemon.lock`
+     released.
+  A forced shutdown ends all leases at step 1, so no queued request waits
+  for one.
+- **Save failures at exit:** a graph that fails to save stays loaded with
+  its changes (`Session::close_all` returns the failures; `shutdown` of
+  the session returns the first). After the idle exit or an unforced
+  `shutdown`, the daemon stays up: it logs the graphs and errors, reports
+  them in `status` as `exit_error`, admits requests again, and retries
+  the exit after a backoff (from the timer tick, doubling up to 1 min);
+  a retry starts only if its condition still holds (idle, or no other
+  tenant's lease or request). A forced shutdown (or a signal) exits
+  anyway, logs the graphs it could not save, and `run_daemon` returns
+  `Error::Shutdown` naming them.
 - **Log:** one line per request (`tenant` public id or `anonymous`,
   `command`, `graph`, `bytes` of input text) and per control, failures by
   error kind only; never texts, queries, headers or secrets.
@@ -1035,6 +1065,14 @@ requests are anonymous). What D3b, D4 and D5 build on:
   the D3 row of §8, in process (`Daemon::bind`) and through the binary
   (two daemons at once, SIGKILL, the log); `tests/client.rs` of
   `context-cli` checks that the CLI uses a server only with `--server`.
+  The exit is covered by: a WebSocket write queued behind a running read
+  when `shutdown` arrives runs, replies and is saved, while a request sent
+  after it gets `daemon_unavailable`; a failed save keeps the daemon, the
+  graph and `exit_error`, and the retried exit saves once the cause is
+  gone; a forced shutdown exits naming the unsaved graph; with `--save
+  interval=20ms` graphs unload and the daemon exits; and in `host.rs`,
+  a lease request waiting when `shutdown` is checked makes it refused, and
+  after an accepted one no lease is granted.
 
 ## 11. Follow-ups
 

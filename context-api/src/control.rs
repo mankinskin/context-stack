@@ -357,6 +357,11 @@ ts_export! {
         pub tenants: Vec<TenantInfo>,
         pub tokens: Vec<TokenEntry>,
         pub graphs: Vec<GraphStatus>,
+        /// The last exit (idle exit or `shutdown`) failed to save these
+        /// graphs; they stay loaded and the daemon retries the exit later.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts-gen", ts(optional))]
+        pub exit_error: Option<ErrorResponse>,
     }
 
     /// Reply to a [`Control`].
@@ -574,6 +579,7 @@ mod tests {
                     queue: vec![],
                 },
             ],
+            exit_error: None,
         }
     }
 

@@ -376,25 +376,74 @@ impl Session {
         evicted
     }
 
-    /// Save every dirty open graph and close all graphs.
+    /// Save every dirty open graph and close all graphs. A graph that fails
+    /// to save stays open with its changes; the first error is returned.
     pub fn shutdown(&self) -> Result<(), ApiError> {
-        let slots: Vec<_> = lock(&self.graphs).drain().map(|(_, slot)| slot).collect();
-        let mut first_error = None;
+        self.close_all().into_iter().next().map_or(Ok(()), |(_, err)| Err(err))
+    }
+
+    /// Save every dirty open graph and close all graphs. Graphs that fail
+    /// to save stay open with their changes; they are returned by name with
+    /// their errors.
+    pub fn close_all(&self) -> Vec<(String, ApiError)> {
+        let slots: Vec<_> = lock(&self.graphs).values().cloned().collect();
+        let mut failed = Vec::new();
         for slot in slots {
-            let mut open = lock(&slot.open);
-            if open.is_dirty() {
-                match self.save_open(&mut open) {
-                    Ok(_) => self.emit(Event::Saved {
-                        graph: slot.location.name.clone(),
-                        generation: open.meta.generation,
-                    }),
-                    Err(err) => {
-                        first_error.get_or_insert(err);
-                    },
+            let saved = {
+                let mut open = lock(&slot.open);
+                if open.is_dirty() {
+                    let saved = self.save_open(&mut open);
+                    if saved.is_ok() {
+                        slot.publish(&open);
+                        self.emit(Event::Saved {
+                            graph: slot.location.name.clone(),
+                            generation: open.meta.generation,
+                        });
+                    }
+                    saved.map(drop)
+                } else {
+                    Ok(())
                 }
+            };
+            match saved {
+                Ok(()) => self.drop_slot(&slot),
+                Err(err) => failed.push((slot.location.name.clone(), err)),
             }
         }
-        first_error.map_or(Ok(()), Err)
+        failed
+    }
+
+    /// Save the open graphs with unsaved changes (`--save interval`),
+    /// without counting as their use. Clean graphs are skipped, and so are
+    /// graphs a mutating command holds (it saves them by its policy, or the
+    /// next call does). Returns the graphs saved or failing to save.
+    pub fn save_dirty(&self) -> Vec<(String, Result<SaveReport, ApiError>)> {
+        let slots: Vec<_> = lock(&self.graphs)
+            .values()
+            .filter(|slot| slot.dirty.load(Ordering::SeqCst))
+            .cloned()
+            .collect();
+        let mut saved = Vec::new();
+        for slot in slots {
+            let mut open = match slot.open.try_lock() {
+                Ok(open) => open,
+                Err(TryLockError::Poisoned(e)) => e.into_inner(),
+                Err(TryLockError::WouldBlock) => continue,
+            };
+            if !open.is_dirty() {
+                continue;
+            }
+            let report = self.save_open(&mut open);
+            if let Ok(report) = &report {
+                slot.publish(&open);
+                self.emit(Event::Saved {
+                    graph: slot.location.name.clone(),
+                    generation: report.generation,
+                });
+            }
+            saved.push((slot.location.name.clone(), report));
+        }
+        saved
     }
 
     /// Names of the graphs open in this session.

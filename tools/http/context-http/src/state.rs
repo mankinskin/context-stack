@@ -6,6 +6,10 @@ use std::{
     collections::HashMap,
     path::PathBuf,
     sync::{
+        atomic::{
+            AtomicBool,
+            Ordering,
+        },
         Arc,
         Mutex,
         MutexGuard,
@@ -32,7 +36,6 @@ use context_api::{
     },
     ApiError,
     Command,
-    CommandResult,
     Control,
     ControlOutcome,
     ControlReply,
@@ -48,16 +51,17 @@ use context_api::{
     Request,
     Response,
     Session,
-    WaitHolder,
     PROTOCOL_VERSION,
 };
 use tokio::{
     sync::{
         broadcast,
+        mpsc,
         watch,
     },
     task::JoinHandle,
 };
+use tokio_util::task::TaskTracker;
 
 use crate::{
     routes::error,
@@ -77,6 +81,25 @@ pub enum Scope {
     Client,
 }
 
+/// How long a shutdown waits for WebSockets to send their last replies
+/// and close.
+const WEBSOCKET_CLOSE_WAIT: Duration = Duration::from_secs(5);
+
+/// Why the daemon exits; sent once the host stopped admitting requests.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Exit {
+    /// `--idle-exit`: no loaded graphs and no requests.
+    Idle,
+    /// The `shutdown` control of `caller` (or a signal, forced).
+    Shutdown { caller: Caller, force: bool },
+}
+
+impl Exit {
+    pub(crate) fn force(self) -> bool {
+        matches!(self, Exit::Shutdown { force: true, .. })
+    }
+}
+
 /// Settings of a store daemon, beyond those of every server.
 pub(crate) struct DaemonSetup {
     pub socket: PathBuf,
@@ -92,6 +115,13 @@ struct DaemonRuntime {
     idle_exit: Mutex<Duration>,
     /// Public ids of registered tenants, for `shutdown` and the log.
     public_ids: Mutex<HashMap<TenantId, String>>,
+    /// The graphs the last failed exit could not save (`status`).
+    exit_error: Mutex<Option<ErrorResponse>>,
+    /// Exits requested by `shutdown` and the idle timer.
+    exits: mpsc::UnboundedSender<Exit>,
+    exits_rx: Mutex<Option<mpsc::UnboundedReceiver<Exit>>>,
+    /// A forced `shutdown` arrived while another one drained.
+    forced: AtomicBool,
 }
 
 /// State shared by all handlers (cheap to clone).
@@ -105,8 +135,12 @@ struct Inner {
     host: Host,
     info: DaemonInfo,
     events: broadcast::Sender<Event>,
-    /// Set once to stop: the listeners stop accepting, WebSockets close.
-    shutdown: watch::Sender<bool>,
+    /// Raised to close all WebSockets open at that moment.
+    closing: watch::Sender<u64>,
+    /// Open WebSockets.
+    connections: TaskTracker,
+    /// Commands and controls received on WebSockets, until replied.
+    requests: TaskTracker,
     daemon: Option<DaemonRuntime>,
 }
 
@@ -186,22 +220,29 @@ impl AppState {
         let runtime = daemon.map(|setup| {
             host_config.timing = setup.timing;
             host_config.max_queued_per_tenant = setup.max_queued_per_tenant;
+            let (exits, exits_rx) = mpsc::unbounded_channel();
             DaemonRuntime {
                 socket: setup.socket,
                 save: setup.save,
                 idle_exit: Mutex::new(setup.idle_exit),
                 public_ids: Mutex::new(HashMap::new()),
+                exit_error: Mutex::new(None),
+                exits,
+                exits_rx: Mutex::new(Some(exits_rx)),
+                forced: AtomicBool::new(false),
             }
         });
         let host = Host::new(config.session_config(), host_config);
-        let (shutdown, _) = watch::channel(false);
+        let (closing, _) = watch::channel(0);
         Ok(Self {
             inner: Arc::new(Inner {
                 config,
                 host,
                 info,
                 events,
-                shutdown,
+                closing,
+                connections: TaskTracker::new(),
+                requests: TaskTracker::new(),
                 daemon: runtime,
             }),
         })
@@ -235,13 +276,94 @@ impl AppState {
         self.inner.events.subscribe()
     }
 
-    pub(crate) fn shutdown_receiver(&self) -> watch::Receiver<bool> {
-        self.inner.shutdown.subscribe()
+    /// Changes when the WebSockets open at that moment are to close.
+    pub(crate) fn closing_receiver(&self) -> watch::Receiver<u64> {
+        self.inner.closing.subscribe()
     }
 
-    /// Stop serving: listeners stop accepting and WebSockets close.
-    pub(crate) fn notify_shutdown(&self) {
-        self.inner.shutdown.send_replace(true);
+    /// Open WebSockets (a shutdown waits for them to close).
+    pub(crate) fn connections(&self) -> &TaskTracker {
+        &self.inner.connections
+    }
+
+    /// Requests received on WebSockets (a shutdown waits for their
+    /// replies).
+    pub(crate) fn requests(&self) -> &TaskTracker {
+        &self.inner.requests
+    }
+
+    /// The exits the daemon's run loop handles (taken once).
+    pub(crate) fn take_exits(&self) -> Option<mpsc::UnboundedReceiver<Exit>> {
+        self.inner.daemon.as_ref().and_then(|daemon| lock(&daemon.exits_rx).take())
+    }
+
+    /// Ask the run loop to exit; the host already stopped admitting
+    /// requests.
+    pub(crate) fn request_exit(
+        &self,
+        exit: Exit,
+    ) {
+        if let Some(daemon) = &self.inner.daemon {
+            let _ = daemon.exits.send(exit);
+        }
+    }
+
+    /// Whether a forced `shutdown` arrived during another one (cleared).
+    pub(crate) fn take_forced(&self) -> bool {
+        self.inner.daemon.as_ref().is_some_and(|daemon| daemon.forced.swap(false, Ordering::SeqCst))
+    }
+
+    /// Record (and return) the error of an exit that could not save
+    /// `failed`; `status` reports it.
+    pub(crate) fn exit_failed(
+        &self,
+        failed: &[(String, ApiError)],
+    ) -> ErrorResponse {
+        let mut error = failed.first().map(|(_, err)| ErrorResponse::from(err)).unwrap_or_else(|| {
+            ErrorResponse::from(&ApiError::Internal("no graph failed".into()))
+        });
+        let causes: Vec<String> = failed.iter().map(|(graph, err)| format!("{graph}: {err}")).collect();
+        error.message = format!("saving failed, the graphs stay loaded: {}", causes.join("; "));
+        error.hints = vec![
+            "fix the cause (for example the permissions of the store directory); the daemon retries its exit".into(),
+            "`shutdown` with force exits without saving them".into(),
+        ];
+        if let Some(daemon) = &self.inner.daemon {
+            *lock(&daemon.exit_error) = Some(error.clone());
+        }
+        error
+    }
+
+    /// Close every open WebSocket once its requests have replied, waiting
+    /// for them (at most [`WEBSOCKET_CLOSE_WAIT`]). WebSockets opened while
+    /// the host drains close at once.
+    async fn close_websockets(&self) {
+        self.inner.closing.send_modify(|generation| *generation += 1);
+        let connections = &self.inner.connections;
+        connections.close();
+        if tokio::time::timeout(WEBSOCKET_CLOSE_WAIT, connections.wait()).await.is_err() {
+            tracing::warn!("websockets did not close in time");
+        }
+        connections.reopen();
+    }
+
+    /// The shutdown sequence once the host stopped admitting requests:
+    /// wait for the requests admitted before (running and queued) and for
+    /// the replies of WebSocket requests, close the WebSockets, then save
+    /// and unload all graphs. Returns the graphs that failed to save; they
+    /// stay loaded.
+    pub(crate) async fn drain_and_unload(&self) -> Vec<(String, ApiError)> {
+        let requests = &self.inner.requests;
+        requests.close();
+        requests.wait().await;
+        requests.reopen();
+        let host = self.inner.host.clone();
+        let _ = tokio::task::spawn_blocking(move || host.wait_drained()).await;
+        self.close_websockets().await;
+        let host = self.inner.host.clone();
+        tokio::task::spawn_blocking(move || host.unload_all())
+            .await
+            .unwrap_or_else(|err| vec![("*".into(), ApiError::Internal(format!("unloading failed: {err}")))])
     }
 
     /// The idle time after which a daemon without loaded graphs and running
@@ -460,56 +582,58 @@ impl AppState {
             tenants,
             tokens: Vec::new(),
             graphs,
+            exit_error: self.inner.daemon.as_ref().and_then(|daemon| lock(&daemon.exit_error).clone()),
         }
     }
 
-    /// `shutdown`: refused while other tenants hold leases, unless `force`.
+    /// `shutdown`: refused while other tenants hold leases or have requests
+    /// in progress, unless `force`. Checking them and stopping admissions
+    /// is one step of the host, so no lease is taken in between.
     async fn shutdown_control(
         &self,
         caller: Caller,
         force: bool,
     ) -> Result<ControlReply, ErrorResponse> {
-        let own = match caller {
-            Caller::Anonymous => None,
-            Caller::Tenant(_) => Some(self.caller_label(caller)),
-        };
-        let mut holders: Vec<WaitHolder> = Vec::new();
-        for lease in self.status().await.graphs.into_iter().flat_map(|graph| graph.leases) {
-            let known = holders.iter().any(|holder| holder.public_id.as_ref() == Some(&lease.public_id));
-            if Some(&lease.public_id) != own.as_ref() && !known {
-                holders.push(WaitHolder {
-                    tenant: Some(lease.name),
-                    public_id: Some(lease.public_id),
-                    ..WaitHolder::default()
-                });
-            }
-        }
-        if !holders.is_empty() && !force {
-            let names: Vec<String> = holders
-                .iter()
-                .map(|holder| {
-                    format!(
-                        "{} ({})",
-                        holder.tenant.as_deref().unwrap_or("?"),
-                        holder.public_id.as_deref().unwrap_or("?")
-                    )
+        let host = self.inner.host.clone();
+        let begun = tokio::task::spawn_blocking(move || host.begin_shutdown(caller, force))
+            .await
+            .map_err(|err| ErrorResponse::from(&ApiError::Internal(format!("shutdown task failed: {err}"))))?;
+        match begun {
+            Ok(true) => {
+                tracing::info!(force, "shutdown requested");
+                self.request_exit(Exit::Shutdown { caller, force });
+                Ok(ControlReply::ShuttingDown)
+            },
+            Ok(false) => {
+                if let (true, Some(daemon)) = (force, &self.inner.daemon) {
+                    daemon.forced.store(true, Ordering::SeqCst);
+                }
+                Ok(ControlReply::ShuttingDown)
+            },
+            Err(holders) => {
+                let names: Vec<String> = holders
+                    .iter()
+                    .map(|holder| {
+                        format!(
+                            "{} ({})",
+                            holder.tenant.as_deref().unwrap_or("?"),
+                            holder.public_id.as_deref().unwrap_or("?")
+                        )
+                    })
+                    .collect();
+                Err(ErrorResponse {
+                    kind: ErrorKind::Locked,
+                    message: format!("other tenants hold leases or run requests: {}", names.join(", ")),
+                    hint: None,
+                    hints: vec![
+                        "wait until they release their leases (`status` shows them)".into(),
+                        "or shut down with force, which ends their leases".into(),
+                    ],
+                    holder: holders.into_iter().next(),
+                    eta_ms: None,
                 })
-                .collect();
-            return Err(ErrorResponse {
-                kind: ErrorKind::Locked,
-                message: format!("other tenants hold leases: {}", names.join(", ")),
-                hint: None,
-                hints: vec![
-                    "wait until they release their leases (`status` shows them)".into(),
-                    "or shut down with force, which ends their leases".into(),
-                ],
-                holder: holders.into_iter().next(),
-                eta_ms: None,
-            });
+            },
         }
-        tracing::info!(force, "shutdown requested");
-        self.notify_shutdown();
-        Ok(ControlReply::ShuttingDown)
     }
 
     /// Names of the open graphs.
@@ -538,10 +662,12 @@ impl AppState {
         Ok(())
     }
 
-    /// Start the periodic save task of `save_interval`.
+    /// Start the periodic save task of `save_interval`. It saves dirty
+    /// graphs without counting as their use, so they still unload when
+    /// idle.
     pub(crate) fn spawn_autosave(&self) -> Option<JoinHandle<()>> {
         let period = self.inner.config.save_interval?;
-        let state = self.clone();
+        let host = self.inner.host.clone();
         Some(tokio::spawn(async move {
             let mut interval = tokio::time::interval(period);
             interval.set_missed_tick_behavior(
@@ -550,60 +676,33 @@ impl AppState {
             interval.tick().await;
             loop {
                 interval.tick().await;
-                let state = state.clone();
-                let _ = tokio::task::spawn_blocking(move || state.save_dirty())
-                    .await;
-            }
-        }))
-    }
-
-    /// Save every open graph whose `info` reports unsaved changes.
-    fn save_dirty(&self) {
-        let host = &self.inner.host;
-        let store = host.session().store();
-        for location in host.session().open_locations() {
-            // Store graphs are addressed by name, others by their path.
-            let graph = match store.resolve(&location.name) {
-                Ok(by_name) if by_name.path == location.path => location.name.clone(),
-                _ => location.path.display().to_string(),
-            };
-            let opts = ExecOptions::default();
-            let info = host.execute(Caller::Anonymous, Request::new(Command::Info {
-                graph: graph.clone(),
-            }), &opts);
-            if let Ok(CommandResult::Graph(summary)) = info.into_result() {
-                if summary.open && summary.dirty {
-                    let saved = host.execute(Caller::Anonymous, Request::new(
-                        Command::Save {
-                            graph: graph.clone(),
-                        },
-                    ), &opts);
-                    if let Err(err) = saved.into_result() {
+                let host = host.clone();
+                let saved = tokio::task::spawn_blocking(move || host.save_dirty())
+                    .await
+                    .unwrap_or_default();
+                for (graph, result) in saved {
+                    if let Err(err) = result {
                         tracing::warn!(%graph, %err, "periodic save failed");
                     }
                 }
             }
-        }
+        }))
     }
 
-    /// Save dirty graphs and release them.
+    /// Stop admitting requests, finish those admitted, close the
+    /// WebSockets, save dirty graphs and release them (a forced shutdown:
+    /// `serve`, a signal, a failed start). Graphs that fail to save stay
+    /// loaded; the error names them.
     pub(crate) async fn shutdown(&self) -> Result<(), Error> {
-        self.notify_shutdown();
-        let state = self.clone();
-        tokio::task::spawn_blocking(move || {
-            state
-                .inner
-                .host
-                .session()
-                .shutdown()
-                .map_err(|err| Error::Shutdown(ErrorResponse::from(&err)))
-        })
-        .await
-        .unwrap_or_else(|err| {
-            Err(Error::Shutdown(ErrorResponse::from(&ApiError::Internal(
-                err.to_string(),
-            ))))
-        })
+        let host = self.inner.host.clone();
+        let _ = tokio::task::spawn_blocking(move || host.begin_shutdown(Caller::Anonymous, true)).await;
+        let failed = self.drain_and_unload().await;
+        if failed.is_empty() {
+            return Ok(());
+        }
+        let graphs: Vec<&str> = failed.iter().map(|(graph, _)| graph.as_str()).collect();
+        tracing::error!(?graphs, "exiting without saving these graphs");
+        Err(Error::Shutdown(self.exit_failed(&failed)))
     }
 }
 

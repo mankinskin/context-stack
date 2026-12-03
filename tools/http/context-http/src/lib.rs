@@ -191,6 +191,12 @@ pub enum Error {
     Daemon(ErrorResponse),
 }
 
+/// The result of a server task.
+pub(crate) fn joined(result: Result<std::io::Result<()>, tokio::task::JoinError>) -> Result<(), Error> {
+    result.map_err(|err| std::io::Error::other(err.to_string()))??;
+    Ok(())
+}
+
 /// A bound server, not yet serving.
 pub struct Server {
     listener: TcpListener,
@@ -232,18 +238,29 @@ impl Server {
     ) -> Result<(), Error> {
         let Self { listener, state } = self;
         let autosave = state.spawn_autosave();
-        let notify = state.clone();
-        let served = axum::serve(listener, router(state.clone()))
-            .with_graceful_shutdown(async move {
-                shutdown.await;
-                notify.notify_shutdown();
-            })
-            .await;
+        let (stop_serving, serving) = tokio::sync::oneshot::channel::<()>();
+        let app = router(state.clone());
+        let mut server = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async move {
+                    let _ = serving.await;
+                })
+                .await
+        });
+        let served = tokio::select! {
+            _ = shutdown => None,
+            result = &mut server => Some(result),
+        };
+        let closed = state.shutdown().await;
+        let _ = stop_serving.send(());
+        let served = match served {
+            Some(result) => result,
+            None => server.await,
+        };
         if let Some(task) = autosave {
             task.abort();
         }
-        let closed = state.shutdown().await;
-        served?;
+        joined(served)?;
         closed
     }
 }

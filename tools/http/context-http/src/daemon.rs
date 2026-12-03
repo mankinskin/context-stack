@@ -12,8 +12,16 @@
 //!   references by path; clients read files and send text.
 //! - **Timers:** [`context_api::host::Host::reap`] ends idle tenants and
 //!   leases and unloads idle graphs; without loaded graphs and running
-//!   requests for `idle_exit`, the daemon saves, removes its socket and
-//!   exits. `shutdown` stops it the same way.
+//!   requests for `idle_exit`, the daemon exits. `shutdown` stops it the
+//!   same way.
+//! - **Exit:** one sequence: the host stops admitting requests (new ones
+//!   get `DaemonUnavailable`), requests admitted before finish and
+//!   WebSocket requests send their replies, the WebSockets close, dirty
+//!   graphs are saved and unloaded, then the socket is removed and the lock
+//!   released. If a graph fails to save, it stays loaded; the idle exit and
+//!   an unforced `shutdown` then keep the daemon running (admitting again,
+//!   the error in `status`) and retry later, while a forced shutdown exits
+//!   and logs the graphs it could not save.
 //! - **Log:** `<store>/.daemon.log` (mode 0600) records requests by kind,
 //!   graph, size and tenant public id, never input text, headers or
 //!   secrets.
@@ -46,7 +54,10 @@ use context_api::{
         log_path,
         socket_path_in,
     },
-    host::HostTiming,
+    host::{
+        Caller,
+        HostTiming,
+    },
     DaemonSave,
     ErrorResponse,
 };
@@ -57,6 +68,7 @@ use tokio::{
         UnixListener,
         UnixStream,
     },
+    sync::oneshot,
     time::Instant,
 };
 
@@ -67,10 +79,12 @@ use crate::{
         parse_size,
         SaveArg,
     },
+    joined,
     routes::daemon_router,
     state::{
         AppState,
         DaemonSetup,
+        Exit,
     },
     Error,
     ServerConfig,
@@ -83,6 +97,10 @@ use crate::{
 pub const DEFAULT_IDLE_EXIT: Duration = Duration::from_secs(15 * 60);
 /// Default `--max-queued`.
 pub const DEFAULT_MAX_QUEUED: usize = 4;
+/// Longest wait before an exit that failed to save is tried again.
+const EXIT_RETRY_MAX: Duration = Duration::from_secs(60);
+/// How long the listener may take to finish its connections at the end.
+const SERVER_STOP_WAIT: Duration = Duration::from_secs(5);
 
 /// Configuration of a store daemon.
 #[derive(Debug, Clone)]
@@ -400,9 +418,11 @@ impl Daemon {
         &self.state
     }
 
-    /// Serve until `shutdown` completes, a `shutdown` control or the idle
-    /// exit; then save dirty graphs, release them, remove the socket and
-    /// release the lock.
+    /// Serve until `shutdown` completes (a forced exit), a `shutdown`
+    /// control or the idle exit; then finish the admitted requests, close
+    /// the WebSockets, save and release the graphs, remove the socket and
+    /// release the lock. When saving fails, the idle exit and an unforced
+    /// `shutdown` keep serving and retry later.
     pub async fn run(
         self,
         shutdown: impl Future<Output = ()> + Send + 'static,
@@ -413,32 +433,109 @@ impl Daemon {
             socket,
             lock,
         } = self;
+        let mut exits = state.take_exits().expect("a daemon runs once");
+        let (stop_serving, serving) = oneshot::channel::<()>();
+        let router = daemon_router(state.clone());
+        let mut server = tokio::spawn(async move {
+            axum::serve(listener, router)
+                .with_graceful_shutdown(async move {
+                    let _ = serving.await;
+                })
+                .await
+        });
         let reaper = tokio::spawn(reap(state.clone()));
         let autosave = state.spawn_autosave();
-        let mut stop = state.shutdown_receiver();
-        let notify = state.clone();
-        let served = axum::serve(listener, daemon_router(state.clone()))
-            .with_graceful_shutdown(async move {
-                tokio::select! {
-                    _ = shutdown => {},
-                    _ = stop.wait_for(|stop| *stop) => {},
-                }
-                notify.notify_shutdown();
-            })
-            .await;
+        let mut shutdown = std::pin::pin!(shutdown);
+        let mut signalled = false;
+        let mut served = None;
+        let mut retry: Option<(Exit, Instant)> = None;
+        let mut delay = tick(&state);
+        let closed = loop {
+            let retry_at = retry.map_or_else(Instant::now, |(_, at)| at);
+            let exit = tokio::select! {
+                _ = &mut shutdown, if !signalled => {
+                    signalled = true;
+                    forced_exit(&state).await
+                },
+                result = &mut server, if served.is_none() => {
+                    tracing::error!("the listener stopped");
+                    served = Some(result);
+                    forced_exit(&state).await
+                },
+                Some(exit) = exits.recv() => exit,
+                _ = tokio::time::sleep_until(retry_at), if retry.is_some() => {
+                    let Some((exit, _)) = retry.take() else { continue };
+                    let host = state.host().clone();
+                    let begun = tokio::task::spawn_blocking(move || match exit {
+                        Exit::Idle => host.begin_idle_exit(),
+                        Exit::Shutdown { caller, force } => host.begin_shutdown(caller, force) == Ok(true),
+                    })
+                    .await
+                    .unwrap_or(false);
+                    if !begun {
+                        tracing::info!(?exit, "exit not retried: the daemon is in use");
+                        continue;
+                    }
+                    tracing::info!(?exit, "retrying the exit");
+                    exit
+                },
+            };
+            let force = exit.force() || state.take_forced();
+            let failed = state.drain_and_unload().await;
+            if failed.is_empty() {
+                break Ok(());
+            }
+            let graphs: Vec<&str> = failed.iter().map(|(graph, _)| graph.as_str()).collect();
+            let error = state.exit_failed(&failed);
+            if force {
+                tracing::error!(?graphs, kind = ?error.kind, "exiting without saving these graphs");
+                break Err(Error::Shutdown(error));
+            }
+            tracing::error!(
+                ?graphs,
+                kind = ?error.kind,
+                retry_in_ms = delay.as_millis() as u64,
+                "saving failed: the graphs stay loaded and the daemon keeps running"
+            );
+            state.host().end_shutdown();
+            retry = Some((exit, Instant::now() + delay));
+            delay = (delay * 2).min(EXIT_RETRY_MAX);
+        };
+        let _ = stop_serving.send(());
+        let served = match served {
+            Some(result) => result,
+            None => match tokio::time::timeout(SERVER_STOP_WAIT, &mut server).await {
+                Ok(result) => result,
+                Err(_) => {
+                    server.abort();
+                    Ok(Ok(()))
+                },
+            },
+        };
         reaper.abort();
         if let Some(task) = autosave {
             task.abort();
         }
-        let closed = state.shutdown().await;
         if let Err(err) = std::fs::remove_file(&socket) {
             tracing::warn!(%err, "cannot remove the socket");
         }
         let _ = FileExt::unlock(&lock);
         drop(lock);
         tracing::info!("daemon stopped");
-        served?;
+        joined(served)?;
         closed
+    }
+}
+
+/// Stop admitting requests for an exit without conditions (a signal, or
+/// the listener failed).
+async fn forced_exit(state: &AppState) -> Exit {
+    tracing::info!("stopping");
+    let host = state.host().clone();
+    let _ = tokio::task::spawn_blocking(move || host.begin_shutdown(Caller::Anonymous, true)).await;
+    Exit::Shutdown {
+        caller: Caller::Anonymous,
+        force: true,
     }
 }
 
@@ -468,8 +565,8 @@ fn tick(state: &AppState) -> Duration {
     .clamp(Duration::from_millis(10), Duration::from_secs(1))
 }
 
-/// End expired tenants and leases, unload idle graphs, and stop the daemon
-/// once it was idle for `idle_exit`.
+/// End expired tenants and leases, unload idle graphs, and start the exit
+/// once the daemon was idle for `idle_exit`.
 async fn reap(state: AppState) {
     let mut idle_since: Option<Instant> = None;
     loop {
@@ -500,9 +597,13 @@ async fn reap(state: AppState) {
         let since = *idle_since.get_or_insert_with(Instant::now);
         let idle_exit = state.idle_exit().unwrap_or(DEFAULT_IDLE_EXIT);
         if since.elapsed() >= idle_exit {
-            tracing::info!("idle: exiting");
-            state.notify_shutdown();
-            return;
+            idle_since = None;
+            let host = state.host().clone();
+            // Checked again with admissions stopped: a request may have come.
+            if tokio::task::spawn_blocking(move || host.begin_idle_exit()).await.unwrap_or(false) {
+                tracing::info!("idle: exiting");
+                state.request_exit(Exit::Idle);
+            }
         }
     }
 }

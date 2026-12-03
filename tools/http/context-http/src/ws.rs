@@ -25,6 +25,10 @@
 //! The server pings every connection every `keepalive` (15 s); a peer that
 //! sends nothing (not even a pong) for two intervals is dropped, and its
 //! tenant falls back to the idle rule.
+//!
+//! Commands and controls run as tasks of `AppState::requests`, so a
+//! shutdown waits for their replies before it closes the WebSockets; a
+//! WebSocket opened during a shutdown closes at once.
 
 use std::{
     collections::{
@@ -102,6 +106,9 @@ const CHANNEL_CAPACITY: usize = 1024;
 /// both the tenant channel and a subscription once.
 const RECENT_EVENTS: usize = 256;
 
+/// How long a closing WebSocket waits for replies still being sent.
+const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 const ALL_TOPICS: [Topic; 3] =
     [Topic::GraphChanged, Topic::ReadProgress, Topic::Saved];
 
@@ -161,10 +168,11 @@ pub(crate) async fn handler(
     upgrade: WebSocketUpgrade,
 ) -> HttpResponse {
     let max = state.config().max_body;
+    let connections = state.connections().clone();
     upgrade
         .max_message_size(max)
         .max_frame_size(max)
-        .on_upgrade(move |socket| run(state, caller, scope, socket))
+        .on_upgrade(move |socket| connections.track_future(run(state, caller, scope, socket)))
 }
 
 /// The connection of one WebSocket.
@@ -182,6 +190,15 @@ async fn run(
     scope: Scope,
     socket: WebSocket,
 ) {
+    // Read before the drain check: a socket that passes it was open before
+    // the shutdown, and the shutdown's later close reaches it.
+    let mut closing = state.closing_receiver();
+    let generation = *closing.borrow_and_update();
+    if state.host().is_draining() {
+        let mut socket = socket;
+        let _ = socket.send(Message::Close(None)).await;
+        return;
+    }
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = mpsc::channel::<Message>(OUTGOING_CAPACITY);
     let writer = tokio::spawn(async move {
@@ -215,7 +232,6 @@ async fn run(
     let mut ticker =
         tokio::time::interval_at(Instant::now() + keepalive, keepalive);
     let mut last_seen = Instant::now();
-    let mut shutdown = state.shutdown_receiver();
     loop {
         let message = tokio::select! {
             message = stream.next() => message,
@@ -232,7 +248,7 @@ async fn run(
                 let _ = connection.tx.try_send(Message::Ping(Default::default()));
                 continue;
             },
-            _ = shutdown.wait_for(|stop| *stop) => break,
+            _ = closing.wait_for(|current| *current != generation) => break,
         };
         last_seen = Instant::now();
         match message {
@@ -258,7 +274,7 @@ async fn run(
     // The writer ends (and closes the socket) once running requests have
     // sent their responses.
     drop(connection);
-    drop(writer);
+    let _ = tokio::time::timeout(CLOSE_WAIT, writer).await;
 }
 
 /// An open event channel of a tenant and the task forwarding its events.
@@ -406,7 +422,7 @@ impl Connection {
             };
             let (state, caller, scope) = (self.state.clone(), self.caller, self.scope);
             let tx = tx.clone();
-            tokio::spawn(async move {
+            self.state.requests().spawn(async move {
                 let response = state.control(caller, scope, request).await;
                 if let Ok(text) = serde_json::to_string(&response) {
                     send_text(&tx, text).await;
@@ -431,7 +447,7 @@ impl Connection {
             };
             let (state, caller) = (self.state.clone(), self.caller);
             let tx = tx.clone();
-            tokio::spawn(async move {
+            self.state.requests().spawn(async move {
                 let response = state.execute_as(caller, request, wait_ms).await;
                 if let Ok(text) = serde_json::to_string(&response) {
                     send_text(&tx, text).await;

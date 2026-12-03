@@ -29,6 +29,15 @@
 //! granted in the same critical section that checks that nothing runs, so
 //! no request can start between the exclusive grant and the operation.
 //!
+//! **Shutdown.** Every request enters the host as a *call* (recorded under
+//! the mutex). [`Host::begin_shutdown`] and [`Host::begin_idle_exit`] check
+//! the leases and calls of other tenants (or that nothing is loaded) and
+//! set `draining` in one critical section, so no lease or request slips in
+//! between; from then on new calls get `DaemonUnavailable`, while admitted
+//! ones, running or queued, finish ([`Host::wait_drained`]). Then
+//! [`Host::unload_all`] saves and unloads; a graph that fails to save stays
+//! loaded, and [`Host::end_shutdown`] admits requests again.
+//!
 //! **Event sinks** (`ExecOptions::on_event`, channel sinks of
 //! [`Host::open_channel`], `HostConfig::events`) run synchronously on the
 //! thread of a request, for example in the middle of a read. They must not
@@ -684,6 +693,12 @@ struct State {
     secrets: HashMap<String, TenantId>,
     graphs: HashMap<PathBuf, Graph>,
     rates: HashMap<PathBuf, Rates>,
+    /// A shutdown stops admitting requests: new calls get
+    /// `DaemonUnavailable`, while those in `calls` finish.
+    draining: bool,
+    /// Host calls in progress (admitted before any drain), by id, with
+    /// their tenant.
+    calls: HashMap<u64, Option<TenantId>>,
 }
 
 impl State {
@@ -898,6 +913,8 @@ impl Host {
                     secrets: HashMap::new(),
                     graphs: HashMap::new(),
                     rates: HashMap::new(),
+                    draining: false,
+                    calls: HashMap::new(),
                 }),
                 changed: Condvar::new(),
             }
@@ -1058,7 +1075,8 @@ impl Host {
         assert_not_in_sink();
         let id = request.id;
         self.inner
-            .execute(caller, request, opts)
+            .enter(caller.tenant())
+            .and_then(|_call| self.inner.execute(caller, request, opts))
             .unwrap_or_else(|err| Response::from_result(id, Err(err)))
     }
 
@@ -1129,6 +1147,7 @@ impl Host {
         opts: &ExecOptions,
     ) -> Result<ControlReply, ApiError> {
         assert_not_in_sink();
+        let _call = self.inner.enter(Some(tenant))?;
         self.inner.lease(tenant, graph, mode, ttl_ms, opts)
     }
 
@@ -1161,6 +1180,7 @@ impl Host {
         opts: &ExecOptions,
     ) -> Result<ControlReply, ApiError> {
         assert_not_in_sink();
+        let _call = self.inner.enter(caller.tenant())?;
         self.inner.load(caller, graph, opts)
     }
 
@@ -1181,6 +1201,7 @@ impl Host {
     ) -> Result<ControlReply, ApiError> {
         assert_not_in_sink();
         let _ = force;
+        let _call = self.inner.enter(caller.tenant())?;
         let key = self.inner.key(graph)?;
         let tenant = self.inner.begin(caller)?;
         let _active = Active(&self.inner, tenant);
@@ -1197,6 +1218,126 @@ impl Host {
     pub fn reap(&self) -> Reaped {
         assert_not_in_sink();
         self.inner.reap()
+    }
+
+    /// Save the dirty loaded graphs (`--save interval`) without counting as
+    /// their use: idle times and leases stay as they are, clean graphs are
+    /// skipped, and a graph a write is changing is left for the next call.
+    /// Nothing while the host drains.
+    pub fn save_dirty(&self) -> Vec<(String, Result<SaveReport, ApiError>)> {
+        assert_not_in_sink();
+        match self.inner.enter(None) {
+            Ok(_call) => self.inner.session.save_dirty(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// Start a shutdown: stop admitting requests (new ones get
+    /// `DaemonUnavailable`) while those already admitted, running or
+    /// queued, go on. Unless `force`, it is refused while a tenant other
+    /// than `caller` holds a lease or has a request in progress; the
+    /// result names them, and requests are admitted as before. `force`
+    /// ends all leases, so no queued request waits for one. `Ok(false)`:
+    /// a shutdown already drains the host.
+    pub fn begin_shutdown(
+        &self,
+        caller: Caller,
+        force: bool,
+    ) -> Result<bool, Vec<WaitHolder>> {
+        assert_not_in_sink();
+        let mut state = self.inner.lock();
+        let now = self.inner.clock.now();
+        self.inner.sweep(&mut state, now);
+        if state.draining {
+            return Ok(false);
+        }
+        if !force {
+            let me = caller.tenant();
+            let others: HashSet<TenantId> = state
+                .graphs
+                .values()
+                .flat_map(|graph| graph.leases.keys().copied())
+                .chain(state.calls.values().filter_map(|tenant| *tenant))
+                .filter(|tenant| Some(*tenant) != me && state.tenants.contains_key(tenant))
+                .collect();
+            if !others.is_empty() {
+                let mut holders: Vec<WaitHolder> =
+                    others.into_iter().map(|tenant| holder_of(&state.tenants, Some(tenant), None)).collect();
+                holders.sort_by(|a, b| a.public_id.cmp(&b.public_id));
+                return Err(holders);
+            }
+        }
+        state.draining = true;
+        if force {
+            for graph in state.graphs.values_mut() {
+                graph.leases.clear();
+            }
+        }
+        drop(state);
+        self.inner.changed.notify_all();
+        Ok(true)
+    }
+
+    /// Start the idle exit as [`Self::begin_shutdown`] does, if no graph is
+    /// loaded and no request is in progress; `false` (and admitting as
+    /// before) otherwise.
+    pub fn begin_idle_exit(&self) -> bool {
+        assert_not_in_sink();
+        {
+            let mut state = self.inner.lock();
+            let now = self.inner.clock.now();
+            self.inner.sweep(&mut state, now);
+            let busy = state.graphs.values().any(|graph| {
+                graph.loaded || !graph.running.is_empty() || !graph.queue.is_empty() || graph.loading.is_some()
+            });
+            if state.draining || busy || !state.calls.is_empty() {
+                return false;
+            }
+            state.draining = true;
+        }
+        // No call runs, so none can load a graph now.
+        if self.inner.session.open_graphs().is_empty() {
+            return true;
+        }
+        self.end_shutdown();
+        false
+    }
+
+    /// Wait until every request admitted before the drain has finished.
+    pub fn wait_drained(&self) {
+        assert_not_in_sink();
+        let mut state = self.inner.lock();
+        while !state.calls.is_empty() {
+            state = self.inner.changed.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    /// The end of a shutdown, once drained: save the dirty graphs and
+    /// unload all of them. Graphs that fail to save stay loaded with their
+    /// changes and are returned with their errors.
+    pub fn unload_all(&self) -> Vec<(String, ApiError)> {
+        assert_not_in_sink();
+        let failed = self.inner.session.close_all();
+        let open: HashSet<PathBuf> =
+            self.inner.session.open_locations().into_iter().map(|location| location.path).collect();
+        let mut state = self.inner.lock();
+        for graph in state.graphs.values_mut() {
+            graph.loaded = open.contains(&graph.key.location.path);
+        }
+        drop(state);
+        self.inner.changed.notify_all();
+        failed
+    }
+
+    /// Admit requests again after a shutdown that did not complete.
+    pub fn end_shutdown(&self) {
+        self.inner.lock().draining = false;
+        self.inner.changed.notify_all();
+    }
+
+    /// Whether a shutdown drains the host.
+    pub fn is_draining(&self) -> bool {
+        self.inner.lock().draining
     }
 
     /// Whether no graph is loaded and no request runs (`--idle-exit`).
@@ -1252,6 +1393,17 @@ impl Backend for HostBackend {
             on_event: Some(on_event),
         };
         self.host.execute(self.caller, request, &opts)
+    }
+}
+
+/// A host call admitted while not draining; dropping it lets a drain
+/// go on.
+struct Call<'a>(&'a Inner, u64);
+
+impl Drop for Call<'_> {
+    fn drop(&mut self) {
+        self.0.lock().calls.remove(&self.1);
+        self.0.changed.notify_all();
     }
 }
 
@@ -1380,6 +1532,28 @@ impl Drop for Admission<'_> {
 impl Inner {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Admit a host call of `tenant`; `DaemonUnavailable` while a shutdown
+    /// drains the host.
+    fn enter(
+        &self,
+        tenant: Option<TenantId>,
+    ) -> Result<Call<'_>, ApiError> {
+        let mut state = self.lock();
+        if state.draining {
+            return Err(ApiError::DaemonUnavailable {
+                store: self.session.store().dir().display().to_string(),
+                reason: "the daemon is shutting down".into(),
+                hints: vec![
+                    "send the request again once the daemon has exited; a client in mode `start` starts a new one"
+                        .into(),
+                ],
+            });
+        }
+        let id = state.next_id();
+        state.calls.insert(id, tenant);
+        Ok(Call(self, id))
     }
 
     fn key(
@@ -3038,6 +3212,49 @@ mod tests {
             });
             assert!(ended(&events.events()));
         }
+    }
+
+    /// A shutdown checks the leases and requests of other tenants and stops
+    /// admitting requests in one step: a lease request already waiting
+    /// counts, and once the shutdown began no lease is granted.
+    #[test]
+    fn shutdown_checks_holders_and_stops_admitting_in_one_step() {
+        let f = fixture();
+        f.create("g");
+        let (a, _) = f.tenant("a");
+        let (b, b_registration) = f.tenant("b");
+        f.lease(a, LeaseMode::Exclusive);
+        let events = Recorder::default();
+        let opts = ExecOptions {
+            wait_ms: Some(10_000),
+            ..events.opts()
+        };
+        thread::scope(|s| {
+            let lease = s.spawn(|| f.host.lease(b, "g", LeaseMode::Shared, None, &opts));
+            events.wait_for(|e| waits(e).iter().any(|w| w.0 == WaitReason::ExclusiveLease));
+            // B holds no lease yet, but its request is in progress.
+            let holders = f.host.begin_shutdown(Caller::Tenant(a), false).unwrap_err();
+            assert_eq!(holders.len(), 1, "{holders:?}");
+            assert_eq!(holders[0].public_id.as_deref(), Some(b_registration.public_id.as_str()));
+            assert!(!f.host.is_draining(), "a refused shutdown admits as before");
+            f.host.release(a, "g").unwrap();
+            assert!(lease.join().unwrap().is_ok());
+        });
+        assert!(f.host.begin_shutdown(Caller::Tenant(a), false).is_err(), "B holds a lease");
+        f.host.release(b, "g").unwrap();
+
+        assert_eq!(f.host.begin_shutdown(Caller::Tenant(a), false), Ok(true));
+        assert_eq!(f.host.begin_shutdown(Caller::Tenant(a), true), Ok(false), "already draining");
+        let err = f.host.lease(b, "g", LeaseMode::Shared, None, &ExecOptions::default()).unwrap_err();
+        assert!(matches!(err, ApiError::DaemonUnavailable { .. }), "{err:?}");
+        let err = f.run(Caller::Tenant(b), search("g")).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::DaemonUnavailable);
+        assert!(f.leases("g").is_empty());
+        f.host.wait_drained();
+
+        f.host.end_shutdown();
+        f.lease(b, LeaseMode::Shared);
+        assert_eq!(f.leases("g").len(), 1);
     }
 
     /// §8 D2: an exclusive lease expires after `exclusive-idle`; a forced
