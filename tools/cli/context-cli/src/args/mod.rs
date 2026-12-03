@@ -63,7 +63,8 @@ pub struct Cli {
 
     /// Use the store's daemon: off (in process), auto (the daemon if it
     /// runs, else in process), connect (the daemon, which must run), start
-    /// (the daemon, started if needed). `--daemon` on the command line wins
+    /// (the daemon, started if needed). The default is `auto`, except for
+    /// `mcp`, which uses `start`. `--daemon` on the command line wins
     /// over CONTEXT_SERVER; `--server` and `--daemon` exclude each other.
     #[arg(
         long,
@@ -309,7 +310,8 @@ pub struct ShellArgs {
 #[cfg(feature = "mcp")]
 #[derive(Debug, Args)]
 pub struct McpArgs {
-    /// Allow `files` inputs below DIR (local mode).
+    /// Allow `files` inputs below DIR (this process reads them, in every
+    /// mode).
     #[arg(long, value_name = "DIR")]
     pub allow_fs: Option<PathBuf>,
     /// Maximum size of one tool result, e.g. 32768, 64KiB, 1MiB.
