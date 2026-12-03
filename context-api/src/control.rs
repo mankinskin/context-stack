@@ -4,9 +4,12 @@
 //! they register tenants, take leases, and manage the daemon. They are
 //! additive, and the data model does not change.
 //!
-//! Compatibility (protocol [`PROTOCOL_VERSION`]): receivers ignore unknown
-//! fields, and unknown events, error kinds, replies, wait reasons and tenant
-//! kinds deserialize to their `Unknown` variant.
+//! Compatibility (protocol [`PROTOCOL_VERSION`]): strict for requests a
+//! daemon executes ([`Control`] and [`crate::Command`] reject unknown fields,
+//! so an option is never silently dropped), tolerant for what peers receive
+//! (replies, events and error responses ignore unknown fields, and unknown
+//! events, error kinds, replies, wait reasons and tenant kinds deserialize
+//! to their `Unknown` variant).
 //!
 //! JSON shapes:
 //! - request: `{"id": 1, "control": "lease", "graph": "g", "mode": "exclusive"}`
@@ -27,6 +30,30 @@ use crate::{
 /// Version of the wire protocol. Raised only for a breaking change;
 /// additive changes keep it.
 pub const PROTOCOL_VERSION: u32 = 1;
+
+/// A credential (tenant secret or token value). Debug output hides it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(transparent)]
+pub struct Secret(String);
+
+impl Secret {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(
+        &self,
+        f: &mut std::fmt::Formatter<'_>,
+    ) -> std::fmt::Result {
+        f.write_str("***")
+    }
+}
 
 ts_export! {
     /// What kind of client a tenant is.
@@ -129,6 +156,7 @@ ts_export! {
     /// A control request of the daemon.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
     #[serde(tag = "control", rename_all = "snake_case")]
+    #[serde(deny_unknown_fields)]
     pub enum Control {
         /// Register a tenant.
         Hello {
@@ -167,7 +195,9 @@ ts_export! {
             #[serde(default)]
             force: bool,
         },
-        Status,
+        // Empty struct variant: `deny_unknown_fields` is not enforced on unit
+        // variants.
+        Status {},
         /// Stop the daemon; refused while others hold leases unless `force`.
         Shutdown {
             #[serde(default)]
@@ -197,9 +227,13 @@ ts_export! {
         TokenIssue {
             name: String,
             permissions: Vec<TokenPermission>,
+            /// The token value to use; absent: the daemon generates one.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[cfg_attr(feature = "ts-gen", ts(as = "Option<String>", optional))]
+            token: Option<Secret>,
         },
         TokenRevoke { name: String },
-        TokenList,
+        TokenList {},
     }
 
     /// Identity of a running daemon.
@@ -331,7 +365,8 @@ ts_export! {
     pub enum ControlReply {
         Hello {
             /// Credential of the tenant: only in `Authorization` headers.
-            tenant_secret: String,
+            #[cfg_attr(feature = "ts-gen", ts(type = "string"))]
+            tenant_secret: Secret,
             public_id: String,
             daemon: DaemonInfo,
         },
@@ -363,7 +398,11 @@ ts_export! {
         Listening { addr: String },
         Unlistened { addr: String },
         /// The token value is returned once; only its hash is kept.
-        TokenIssued { name: String, token: String },
+        TokenIssued {
+            name: String,
+            #[cfg_attr(feature = "ts-gen", ts(type = "string"))]
+            token: Secret,
+        },
         TokenRevoked { name: String },
         Tokens { tokens: Vec<TokenEntry> },
         /// A reply this version does not know (a newer daemon).
@@ -566,7 +605,7 @@ mod tests {
                 wait_ms: Some(1),
                 force: true,
             },
-            Control::Status,
+            Control::Status {},
             Control::Shutdown { force: true },
             Control::Configure {
                 graph_idle_ms: Some(1),
@@ -592,18 +631,24 @@ mod tests {
                     TokenPermission::Write,
                     TokenPermission::Delete,
                 ],
+                token: None,
+            },
+            Control::TokenIssue {
+                name: "default".into(),
+                permissions: vec![TokenPermission::Query],
+                token: Some(Secret::new("t0ken-in")),
             },
             Control::TokenRevoke {
                 name: "viewer".into(),
             },
-            Control::TokenList,
+            Control::TokenList {},
         ]
     }
 
     fn replies() -> Vec<ControlReply> {
         vec![
             ControlReply::Hello {
-                tenant_secret: "s3cret".into(),
+                tenant_secret: Secret::new("s3cret"),
                 public_id: "a1b2".into(),
                 daemon: daemon(),
             },
@@ -633,7 +678,7 @@ mod tests {
             },
             ControlReply::TokenIssued {
                 name: "viewer".into(),
-                token: "t0ken".into(),
+                token: Secret::new("t0ken"),
             },
             ControlReply::TokenRevoked {
                 name: "viewer".into(),
@@ -771,17 +816,61 @@ mod tests {
     }
 
     #[test]
+    fn control_requests_reject_unknown_fields() {
+        for value in [
+            json!({"control": "release", "graph": "g", "future": 1}),
+            json!({"id": 2, "control": "status", "future": true}),
+        ] {
+            assert!(serde_json::from_value::<ControlRequest>(value.clone()).is_err(), "{value}");
+        }
+        assert!(
+            serde_json::from_value::<Control>(
+                json!({"control": "release", "graph": "g", "future": 1})
+            )
+            .is_err()
+        );
+        let ok: ControlRequest =
+            serde_json::from_value(json!({"id": 2, "control": "status"})).unwrap();
+        assert_eq!(ok.control, Control::Status {});
+    }
+
+    #[test]
+    fn secrets_are_hidden_from_debug() {
+        let hello = ControlReply::Hello {
+            tenant_secret: Secret::new("s3cret-value"),
+            public_id: "a1b2".into(),
+            daemon: daemon(),
+        };
+        let issued = ControlReply::TokenIssued {
+            name: "n".into(),
+            token: Secret::new("t0ken-value"),
+        };
+        let issue = Control::TokenIssue {
+            name: "n".into(),
+            permissions: vec![],
+            token: Some(Secret::new("u5er-value")),
+        };
+        for text in [
+            format!("{hello:?}"),
+            format!("{:?}", ControlResponse { id: None, outcome: ControlOutcome::Ok(hello.clone()) }),
+            format!("{issued:?}"),
+            format!("{:?}", ControlResponse { id: None, outcome: ControlOutcome::Ok(issued) }),
+            format!("{issue:?}"),
+            format!("{:?}", ControlRequest { id: None, control: issue.clone() }),
+        ] {
+            assert!(text.contains("***"), "{text}");
+            for secret in ["s3cret-value", "t0ken-value", "u5er-value"] {
+                assert!(!text.contains(secret), "{text}");
+            }
+        }
+        assert_eq!(
+            serde_json::to_value(&hello).unwrap()["tenant_secret"],
+            json!("s3cret-value")
+        );
+    }
+
+    #[test]
     fn unknown_fields_are_ignored() {
-        let control: Control = serde_json::from_value(json!({
-            "control": "release", "graph": "g", "future": {"x": 1}
-        }))
-        .unwrap();
-        assert_eq!(control, Control::Release { graph: "g".into() });
-        let request: ControlRequest = serde_json::from_value(json!({
-            "id": 2, "control": "status", "future": true
-        }))
-        .unwrap();
-        assert_eq!(request.control, Control::Status);
         let reply: ControlReply = serde_json::from_value(json!({
             "reply": "released", "graph": "g", "future": 1
         }))

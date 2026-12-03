@@ -62,6 +62,7 @@ pub use self::{
         ListenerInfo,
         PROTOCOL_VERSION,
         QueueEntry,
+        Secret,
         TenantInfo,
         TenantKind,
         TokenEntry,

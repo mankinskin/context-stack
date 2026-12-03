@@ -20,8 +20,12 @@ ttl_ms: number | null, } | { "control": "release", graph: string, } | { "control
 /**
  * Take over an exclusive lease that is past its idle time.
  */
-force: boolean, } | { "control": "status" } | { "control": "shutdown", force: boolean, } | { "control": "configure", graph_idle_ms: number | null, idle_exit_ms: number | null, save?: DaemonSave, } | { "control": "listen", addr: string, 
+force: boolean, } | { "control": "status", } | { "control": "shutdown", force: boolean, } | { "control": "configure", graph_idle_ms: number | null, idle_exit_ms: number | null, save?: DaemonSave, } | { "control": "listen", addr: string, 
 /**
  * Allowed CORS origins (default: no CORS).
  */
-cors: Array<string>, } | { "control": "unlisten", addr: string, } | { "control": "token_issue", name: string, permissions: Array<TokenPermission>, } | { "control": "token_revoke", name: string, } | { "control": "token_list" });
+cors: Array<string>, } | { "control": "unlisten", addr: string, } | { "control": "token_issue", name: string, permissions: Array<TokenPermission>, 
+/**
+ * The token value to use; absent: the daemon generates one.
+ */
+token?: string, } | { "control": "token_revoke", name: string, } | { "control": "token_list", });
