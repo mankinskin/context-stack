@@ -377,6 +377,10 @@ impl Daemon {
     pub async fn bind(config: DaemonConfig) -> Result<Self, Error> {
         create_store(&config.store_dir)?;
         let store = config.store_dir.canonicalize()?;
+        // Before the lock file: a store whose socket path cannot work
+        // leaves no `.daemon.lock` behind.
+        let socket = socket_path_in(&store, config.runtime_dir.as_deref())
+            .map_err(|err| Error::Daemon(ErrorResponse::from(&err)))?;
         let lock_file = lock_path(&store);
         let lock = OpenOptions::new()
             .create(true)
@@ -388,8 +392,6 @@ impl Daemon {
         if lock.try_lock_exclusive().is_err() {
             return Err(Error::AlreadyRunning(store, lock_file));
         }
-        let socket = socket_path_in(&store, config.runtime_dir.as_deref())
-            .map_err(|err| Error::Daemon(ErrorResponse::from(&err)))?;
         let dir = socket.parent().unwrap_or(&store);
         if dir != store {
             create_store(dir)?;

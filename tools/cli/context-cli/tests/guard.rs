@@ -2,8 +2,8 @@
 //! their backend through `context_api::connect`. A front end's source under
 //! `tools/*/src` that constructs a `Session`, a `RemoteBackend` or a socket
 //! client itself fails this test, so routing, hints and the socket checks
-//! cannot be bypassed. Test modules (`#[cfg(test)]` to the end of a file)
-//! are not front-end code.
+//! cannot be bypassed. Test modules (`#[cfg(test)] mod tests`) are not
+//! front-end code; other `#[cfg(test)]` items do not hide what follows.
 
 use std::path::{
     Path,
@@ -49,14 +49,70 @@ fn sources(
     }
 }
 
-/// The source without its test module.
-fn front_end_code(text: &str) -> &str {
-    let end = ["\n#[cfg(test)]", "\n#[cfg(all(test"]
-        .iter()
-        .filter_map(|marker| text.find(marker))
-        .min()
-        .unwrap_or(text.len());
-    &text[..end]
+/// The source without its test modules: a `#[cfg(test)]` (or
+/// `#[cfg(all(test, …))]`) attribute followed by `mod tests { … }` or
+/// `mod tests;`. Other items under `#[cfg(test)]` (a type alias, a test
+/// hook) are not test modules, so the code after them is scanned.
+fn front_end_code(text: &str) -> String {
+    let mut code = String::with_capacity(text.len());
+    let mut rest = text;
+    loop {
+        let Some(start) = ["#[cfg(test)]", "#[cfg(all(test"].iter().filter_map(|marker| rest.find(marker)).min()
+        else {
+            code.push_str(rest);
+            return code;
+        };
+        let attribute_end = start + rest[start..].find(']').map_or(rest.len() - start, |end| end + 1);
+        let item = rest[attribute_end..].trim_start();
+        if let Some(after) = item.strip_prefix("mod tests;") {
+            code.push_str(&rest[..start]);
+            rest = after;
+        } else if let Some(body) = item.strip_prefix("mod tests").map(str::trim_start).filter(|body| body.starts_with('{')) {
+            code.push_str(&rest[..start]);
+            rest = &body[block_len(body)..];
+        } else {
+            code.push_str(&rest[..attribute_end]);
+            rest = &rest[attribute_end..];
+        }
+    }
+}
+
+/// The length of the braced block at the start of `text` (all of `text`
+/// if it does not close).
+fn block_len(text: &str) -> usize {
+    let mut depth = 0usize;
+    for (at, c) in text.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return at + 1;
+                }
+            },
+            _ => {},
+        }
+    }
+    text.len()
+}
+
+#[test]
+fn only_test_modules_are_skipped() {
+    let text = "use a::Session;\n\
+        #[cfg(test)]\n\
+        type Clock = Fake;\n\
+        fn open() { Session::new(config) }\n\
+        #[cfg(test)]\n\
+        mod tests {\n    fn t() { if x { Session::with_y() } }\n}\n\
+        #[cfg(all(test, unix))]\n\
+        mod tests;\n\
+        fn after() { RemoteBackend::new(url) }\n";
+    let code = front_end_code(text);
+    assert!(code.contains("Session::new(config)"), "{code}");
+    assert!(code.contains("type Clock = Fake;"), "{code}");
+    assert!(code.contains("RemoteBackend::new(url)"), "{code}");
+    assert!(!code.contains("Session::with_y"), "{code}");
+    assert!(!code.contains("mod tests"), "{code}");
 }
 
 #[test]
@@ -84,8 +140,9 @@ fn front_ends_connect_only_through_connect() {
     for file in &files {
         let text = std::fs::read_to_string(file).unwrap();
         let relative = file.strip_prefix(&tools).unwrap().to_string_lossy().into_owned();
+        let code = front_end_code(&text);
         for pattern in FORBIDDEN {
-            if !front_end_code(&text).contains(pattern) {
+            if !code.contains(pattern) {
                 continue;
             }
             match ALLOWED.iter().find(|(path, allowed, _)| relative == *path && pattern == *allowed) {

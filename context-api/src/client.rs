@@ -31,6 +31,7 @@ use std::{
     },
     sync::{
         Arc,
+        Condvar,
         Mutex,
         MutexGuard,
         atomic::{
@@ -178,7 +179,7 @@ enum Endpoint {
 
 /// Builds an agent that returns non-2xx replies as responses and ignores
 /// proxy environment variables; on a socket it connects through
-/// [`unix::Connector`].
+/// [`unix::Connector`], a fresh connection per request.
 fn build_agent(
     endpoint: &Endpoint,
     config: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>,
@@ -187,8 +188,11 @@ fn build_agent(
     match endpoint {
         Endpoint::Tcp => config.build().into(),
         #[cfg(unix)]
+        // No pooled connections on the socket: a connection is cheap, and a
+        // kept one may have been closed by the daemon (a restart, a refused
+        // request), which would make a sent request's outcome uncertain.
         Endpoint::Unix { socket, uid } => ureq::Agent::with_parts(
-            config.build(),
+            config.max_idle_connections(0).max_idle_connections_per_host(0).build(),
             unix::Connector {
                 socket: socket.clone(),
                 uid: *uid,
@@ -205,6 +209,91 @@ struct Registration {
     secret: Secret,
 }
 
+/// The registration shared by the clones of a [`RemoteBackend`].
+///
+/// A request chooses its credential only while no `hello` is under way, so
+/// a renewal never lets a request of a registered client go out without
+/// one: the old secret stays until the new one is there, and concurrent
+/// callers wait for the renewal.
+#[derive(Default)]
+struct TenantState {
+    registration: Option<Registration>,
+    /// Register as this tenant before the first request (lazy start).
+    pending: Option<(String, TenantKind)>,
+    /// A `hello` is under way.
+    renewing: bool,
+    /// Counts registrations, so a rejected request knows whether its
+    /// secret was renewed meanwhile.
+    generation: u64,
+}
+
+#[derive(Default)]
+struct Tenant {
+    state: Mutex<TenantState>,
+    changed: Condvar,
+}
+
+impl Tenant {
+    /// The state once no `hello` is under way.
+    fn settled(&self) -> MutexGuard<'_, TenantState> {
+        let mut state = lock(&self.state);
+        while state.renewing {
+            state = self.changed.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+        state
+    }
+}
+
+/// Ends a renewal whose `hello` panicked, so waiting callers go on.
+struct Renewing<'a>(&'a Tenant);
+
+impl Drop for Renewing<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.state).renewing = false;
+        self.0.changed.notify_all();
+    }
+}
+
+/// The credential a request was sent with.
+struct Credential {
+    value: Option<String>,
+    /// The registration whose secret `value` is.
+    generation: Option<u64>,
+}
+
+/// When [`RemoteBackend::hello`] sends a `hello`.
+#[derive(Clone, Copy)]
+enum Renew {
+    /// Always (an explicit `register`).
+    Always,
+    /// Unless registered (the first use of a lazy registration).
+    IfUnregistered,
+    /// Unless the registration `generation` was renewed meanwhile (after
+    /// an `UnknownTenant` rejection of its secret).
+    IfStill(u64),
+}
+
+/// Whether a failed HTTP request was certainly not sent (it failed while
+/// connecting), so it did not run.
+fn not_sent(err: &ureq::Error) -> bool {
+    match err {
+        ureq::Error::HostNotFound
+        | ureq::Error::ConnectionFailed
+        | ureq::Error::BadUri(_)
+        | ureq::Error::Http(_) => true,
+        ureq::Error::Timeout(timeout) =>
+            matches!(timeout, ureq::Timeout::Resolve | ureq::Timeout::Connect),
+        ureq::Error::Io(err) => matches!(
+            err.kind(),
+            io::ErrorKind::ConnectionRefused
+                | io::ErrorKind::NotFound
+                | io::ErrorKind::PermissionDenied
+                | io::ErrorKind::AddrNotAvailable
+        ),
+        _ => false,
+    }
+}
+
 /// A [`Backend`] executing requests on a context server over HTTP, or on
 /// the store daemon over its socket. Clones share the tenant registration.
 #[derive(Clone)]
@@ -218,7 +307,7 @@ pub struct RemoteBackend {
     agent: ureq::Agent,
     /// `?wait_ms=` of graph commands.
     wait_ms: Option<u64>,
-    tenant: Arc<Mutex<Option<Registration>>>,
+    tenant: Arc<Tenant>,
     /// The daemon's identity, for version hints.
     peer: Option<DaemonInfo>,
     notes: Arc<Mutex<Vec<String>>>,
@@ -286,7 +375,7 @@ impl RemoteBackend {
             token: token.filter(|token| !token.is_empty()),
             agent,
             wait_ms: None,
-            tenant: Arc::new(Mutex::new(None)),
+            tenant: Arc::new(Tenant::default()),
             peer: None,
             notes: Arc::new(Mutex::new(Vec::new())),
         }
@@ -329,40 +418,128 @@ impl RemoteBackend {
         std::mem::take(&mut *lock(&self.notes))
     }
 
-    /// The bearer credential: the tenant secret once registered, else the
-    /// token.
-    fn credential(&self) -> Option<String> {
-        lock(&self.tenant)
+    /// The bearer credential of the next request: the tenant secret once
+    /// registered, else the token. Waits while a `hello` is under way, and
+    /// registers first if a lazy registration is pending.
+    fn credential(&self) -> Result<Credential, ErrorResponse> {
+        loop {
+            let state = self.tenant.settled();
+            if let Some(registration) = &state.registration {
+                return Ok(Credential {
+                    value: Some(registration.secret.expose().to_string()),
+                    generation: Some(state.generation),
+                });
+            }
+            let Some((name, kind)) = state.pending.clone() else {
+                return Ok(Credential {
+                    value: self.token.clone(),
+                    generation: None,
+                });
+            };
+            drop(state);
+            self.hello(&name, kind, Renew::IfUnregistered)?;
+        }
+    }
+
+    /// Send a request with the current credential. If the daemon rejects
+    /// the tenant's secret (`UnknownTenant`, before the request ran), send
+    /// `hello` once more (or wait for a concurrent one) and resend; other
+    /// failures are not retried.
+    fn send<T>(
+        &self,
+        mut attempt: impl FnMut(Option<&str>) -> Result<T, ErrorResponse>,
+    ) -> Result<T, ErrorResponse> {
+        let credential = self.credential()?;
+        let result = attempt(credential.value.as_deref());
+        let generation = match (&result, credential.generation) {
+            (Err(err), Some(generation)) if err.kind == ErrorKind::UnknownTenant => generation,
+            _ => return result,
+        };
+        let Some((name, kind)) = lock(&self.tenant.state)
+            .registration
             .as_ref()
-            .map(|tenant| tenant.secret.expose().to_string())
-            .or_else(|| self.token.clone())
+            .map(|tenant| (tenant.name.clone(), tenant.kind))
+        else {
+            return result;
+        };
+        match self.hello(&name, kind, Renew::IfStill(generation)) {
+            Ok(renewed) => {
+                if renewed.is_some() {
+                    lock(&self.notes).push(
+                        "the daemon restarted or ended this client's registration; registered again (pinned leases were lost)".into(),
+                    );
+                }
+                let credential = self.credential()?;
+                attempt(credential.value.as_deref())
+            },
+            Err(_) => result,
+        }
+    }
+
+    /// [`Self::send`] for requests answered by a [`Response`].
+    fn send_request(
+        &self,
+        id: Option<u64>,
+        mut attempt: impl FnMut(Option<&str>) -> Response,
+    ) -> Response {
+        let result = self.send(|credential| {
+            let response = attempt(credential);
+            match &response.outcome {
+                Outcome::Error(error) if error.kind == ErrorKind::UnknownTenant => Err(error.clone()),
+                _ => Ok(response),
+            }
+        });
+        result.unwrap_or_else(|error| error_reply(id, error))
     }
 
     fn post(
         &self,
         agent: &ureq::Agent,
         path: &str,
+        credential: Option<&str>,
     ) -> ureq::RequestBuilder<ureq::typestate::WithBody> {
-        self.authorize(agent.post(format!("{}{path}", self.base)))
+        Self::authorize(agent.post(format!("{}{path}", self.base)), credential)
     }
 
     fn get(
         &self,
         agent: &ureq::Agent,
         path: &str,
+        credential: Option<&str>,
     ) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
-        self.authorize(agent.get(format!("{}{path}", self.base)))
+        Self::authorize(agent.get(format!("{}{path}", self.base)), credential)
     }
 
     fn authorize<B>(
-        &self,
         request: ureq::RequestBuilder<B>,
+        credential: Option<&str>,
     ) -> ureq::RequestBuilder<B> {
-        match self.credential() {
+        match credential {
             Some(credential) =>
                 request.header("Authorization", format!("Bearer {credential}")),
             None => request,
         }
+    }
+
+    /// A transport failure. A request that may change state and was
+    /// (perhaps) sent has an uncertain outcome: it is not retried, and the
+    /// error says so.
+    fn failed(
+        &self,
+        err: impl std::fmt::Display,
+        sent: bool,
+        write: bool,
+    ) -> ErrorResponse {
+        let mut error = self.unreachable(err);
+        if sent && write {
+            error.message.push_str(
+                "; the request was sent, so its outcome is uncertain (it may or may not have run) and it was not retried",
+            );
+            error.hint = Some(
+                "check the graph (or `context-cli daemon status`) before running the request again".into(),
+            );
+        }
+        error
     }
 
     fn unreachable(
@@ -420,8 +597,9 @@ impl RemoteBackend {
         &self,
         id: Option<u64>,
         result: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+        write: bool,
     ) -> Response {
-        let (status, body) = match self.read_reply(result) {
+        let (status, body) = match self.read_reply(result, write) {
             Ok(reply) => reply,
             Err(err) => return error_reply(id, err),
         };
@@ -443,19 +621,24 @@ impl RemoteBackend {
         }
     }
 
-    /// The status and body of a reply.
+    /// The status and body of a reply; `write`: the request may change
+    /// state (see [`Self::failed`]).
     fn read_reply(
         &self,
         result: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+        write: bool,
     ) -> Result<(u16, String), ErrorResponse> {
-        let response = result.map_err(|err| self.unreachable(err))?;
+        let response = result.map_err(|err| {
+            let sent = !not_sent(&err);
+            self.failed(err, sent, write)
+        })?;
         let status = response.status().as_u16();
         let mut body = String::new();
         response
             .into_body()
             .into_reader()
             .read_to_string(&mut body)
-            .map_err(|err| self.unreachable(err))?;
+            .map_err(|err| self.failed(err, true, write))?;
         Ok((status, body))
     }
 
@@ -477,38 +660,6 @@ impl RemoteBackend {
         )
     }
 
-    /// Whether `error` says that the daemon no longer knows this client's
-    /// tenant, and a new `hello` succeeded (the request can be sent again:
-    /// it was refused before it ran).
-    fn renewed(
-        &self,
-        error: Option<&ErrorResponse>,
-    ) -> bool {
-        if error.is_none_or(|error| error.kind != ErrorKind::UnknownTenant) {
-            return false;
-        }
-        let Some((name, kind)) = lock(&self.tenant)
-            .as_ref()
-            .map(|tenant| (tenant.name.clone(), tenant.kind))
-        else {
-            return false;
-        };
-        if self.hello(&name, kind).is_err() {
-            return false;
-        }
-        lock(&self.notes).push(
-            "the daemon restarted or ended this client's registration; registered again (pinned leases were lost)".into(),
-        );
-        true
-    }
-
-    fn error_of(response: &Response) -> Option<&ErrorResponse> {
-        match &response.outcome {
-            Outcome::Error(error) => Some(error),
-            Outcome::Ok(_) => None,
-        }
-    }
-
     /// Register as a tenant (`hello`): requests carry its secret from now
     /// on, and a daemon that no longer knows it gets a new `hello`.
     pub fn register(
@@ -516,45 +667,98 @@ impl RemoteBackend {
         name: &str,
         kind: TenantKind,
     ) -> Result<DaemonInfo, ErrorResponse> {
-        self.hello(name, kind)
+        self.hello(name, kind, Renew::Always)
+            .map(|daemon| daemon.expect("an unconditional hello registers"))
+    }
+
+    /// Register as `name` before the first request that needs a credential
+    /// (or at [`Self::ensure_registered`]), not now: a long-lived client
+    /// starts without a round trip.
+    pub fn register_lazily(
+        &self,
+        name: &str,
+        kind: TenantKind,
+    ) {
+        let mut state = lock(&self.tenant.state);
+        if state.registration.is_none() {
+            state.pending = Some((name.to_string(), kind));
+        }
+    }
+
+    /// Register as `name` unless registered (also completes a lazy
+    /// registration).
+    pub fn ensure_registered(
+        &self,
+        name: &str,
+        kind: TenantKind,
+    ) -> Result<(), ErrorResponse> {
+        self.hello(name, kind, Renew::IfUnregistered).map(drop)
     }
 
     /// Whether this client registered as a tenant.
     pub fn is_registered(&self) -> bool {
-        lock(&self.tenant).is_some()
+        lock(&self.tenant.state).registration.is_some()
     }
 
+    /// Send `hello` as `renew` says; `Ok(None)` if it was not needed (a
+    /// concurrent caller registered). While it runs, requests wait for it
+    /// and the old registration stays.
     fn hello(
         &self,
         name: &str,
         kind: TenantKind,
-    ) -> Result<DaemonInfo, ErrorResponse> {
+        renew: Renew,
+    ) -> Result<Option<DaemonInfo>, ErrorResponse> {
+        {
+            let mut state = self.tenant.settled();
+            let needed = match renew {
+                Renew::Always => true,
+                Renew::IfUnregistered => state.registration.is_none(),
+                Renew::IfStill(generation) => state.generation == generation,
+            };
+            if !needed {
+                return Ok(None);
+            }
+            state.renewing = true;
+        }
+        let renewing = Renewing(&self.tenant);
         // `hello` carries the token (or nothing), never an old secret.
-        *lock(&self.tenant) = None;
-        let reply = self.control_once(Control::Hello {
-            name: name.to_string(),
-            kind,
-            pid: std::process::id(),
-            protocol: PROTOCOL_VERSION,
-        })?;
-        let ControlReply::Hello {
-            tenant_secret,
-            daemon,
-            ..
-        } = reply
-        else {
-            return Err(error(
+        let reply = self.control_once(
+            Control::Hello {
+                name: name.to_string(),
+                kind,
+                pid: std::process::id(),
+                protocol: PROTOCOL_VERSION,
+            },
+            self.token.as_deref(),
+        );
+        // The new registration replaces the old one in the same critical
+        // section that ends the renewal.
+        std::mem::forget(renewing);
+        let mut state = lock(&self.tenant.state);
+        state.renewing = false;
+        self.tenant.changed.notify_all();
+        match reply? {
+            ControlReply::Hello {
+                tenant_secret,
+                daemon,
+                ..
+            } => {
+                state.registration = Some(Registration {
+                    name: name.to_string(),
+                    kind,
+                    secret: tenant_secret,
+                });
+                state.pending = None;
+                state.generation += 1;
+                Ok(Some(daemon))
+            },
+            reply => Err(error(
                 ErrorKind::Io,
                 format!("unexpected reply to hello from {}: {reply:?}", self.url),
                 None,
-            ));
-        };
-        *lock(&self.tenant) = Some(Registration {
-            name: name.to_string(),
-            kind,
-            secret: tenant_secret,
-        });
-        Ok(daemon)
+            )),
+        }
     }
 
     /// Run a control of the daemon (as the registered tenant, else
@@ -563,25 +767,26 @@ impl RemoteBackend {
         &self,
         control: Control,
     ) -> Result<ControlReply, ErrorResponse> {
-        let hello = matches!(control, Control::Hello { .. });
-        match self.control_once(control.clone()) {
-            Err(err) if !hello && self.renewed(Some(&err)) => self.control_once(control),
-            result => result,
+        if matches!(control, Control::Hello { .. }) {
+            return self.control_once(control, self.token.as_deref());
         }
+        self.send(|credential| self.control_once(control.clone(), credential))
     }
 
     fn control_once(
         &self,
         control: Control,
+        credential: Option<&str>,
     ) -> Result<ControlReply, ErrorResponse> {
+        let write = !matches!(control, Control::Status {} | Control::Hello { .. } | Control::TokenList {});
         let body = serde_json::to_string(&ControlRequest::new(control)).map_err(|err| {
             error(ErrorKind::Internal, format!("cannot encode the control: {err}"), None)
         })?;
         let result = self
-            .post(&self.agent, "/v1/execute")
+            .post(&self.agent, "/v1/execute", credential)
             .header("Content-Type", "application/json")
             .send(&body);
-        let (status, body) = self.read_reply(result)?;
+        let (status, body) = self.read_reply(result, write)?;
         let response = serde_json::from_str::<ControlResponse>(&body)
             .map_err(|err| self.foreign(status, &body, err))?;
         response.into_result().map_err(|mut err| {
@@ -602,11 +807,9 @@ impl RemoteBackend {
         create: bool,
         id: Option<u64>,
     ) -> Response {
-        let response = self.read_text_once(graph, label, text, split, create, id);
-        if self.renewed(Self::error_of(&response)) {
-            return self.read_text_once(graph, label, text, split, create, id);
-        }
-        response
+        self.send_request(id, |credential| {
+            self.read_text_once(graph, label, text, split, create, id, credential)
+        })
     }
 
     fn read_text_once(
@@ -617,6 +820,7 @@ impl RemoteBackend {
         split: Split,
         create: bool,
         id: Option<u64>,
+        credential: Option<&str>,
     ) -> Response {
         let split = match split {
             Split::None => "none",
@@ -627,6 +831,7 @@ impl RemoteBackend {
             .post(
                 &self.agent,
                 &format!("/v1/graphs/{}/read", encode_segment(graph)),
+                credential,
             )
             .header("Content-Type", "text/plain; charset=utf-8")
             .query("split", split)
@@ -637,7 +842,7 @@ impl RemoteBackend {
         if let Some(id) = id {
             request = request.query("id", &id.to_string());
         }
-        self.reply(id, request.send(text))
+        self.reply(id, request.send(text), true)
     }
 
     /// `GET /v1/health` with the default timeouts.
@@ -655,7 +860,7 @@ impl RemoteBackend {
             ureq::Agent::config_builder().timeout_global(Some(timeout)),
         );
         let response = self
-            .get(&agent, "/v1/health")
+            .get(&agent, "/v1/health", self.token.as_deref())
             .call()
             .map_err(|err| self.unreachable(err))?;
         let mut body = String::new();
@@ -690,25 +895,11 @@ impl RemoteBackend {
 
     /// A WebSocket without subscriptions.
     pub fn events(&self) -> Result<EventStream, ErrorResponse> {
-        let credential = self.credential();
-        let stream = match &self.endpoint {
-            Endpoint::Tcp => EventStream::connect(&self.url, credential.as_deref()),
+        self.send(|credential| match &self.endpoint {
+            Endpoint::Tcp => EventStream::connect(&self.url, credential),
             #[cfg(unix)]
-            Endpoint::Unix { socket, uid } =>
-                EventStream::connect_unix(socket, *uid, credential.as_deref()),
-        };
-        match stream {
-            Err(err) if self.renewed(Some(&err)) => {
-                let credential = self.credential();
-                match &self.endpoint {
-                    Endpoint::Tcp => EventStream::connect(&self.url, credential.as_deref()),
-                    #[cfg(unix)]
-                    Endpoint::Unix { socket, uid } =>
-                        EventStream::connect_unix(socket, *uid, credential.as_deref()),
-                }
-            },
-            result => result,
-        }
+            Endpoint::Unix { socket, uid } => EventStream::connect_unix(socket, *uid, credential),
+        })
     }
 
     /// Subscribe and call `on_event` for every event on a background
@@ -760,16 +951,18 @@ impl RemoteBackend {
         &self,
         id: Option<u64>,
         body: &str,
+        write: bool,
+        credential: Option<&str>,
     ) -> Response {
         let path = match self.wait_ms {
             Some(wait_ms) => format!("/v1/execute?wait_ms={wait_ms}"),
             None => "/v1/execute".into(),
         };
         let result = self
-            .post(&self.agent, &path)
+            .post(&self.agent, &path, credential)
             .header("Content-Type", "application/json")
             .send(body);
-        self.reply(id, result)
+        self.reply(id, result, write)
     }
 }
 
@@ -791,11 +984,8 @@ impl Backend for RemoteBackend {
                     ),
                 ),
         };
-        let response = self.execute_once(id, &body);
-        if self.renewed(Self::error_of(&response)) {
-            return self.execute_once(id, &body);
-        }
-        response
+        let write = request.command.is_mutation();
+        self.send_request(id, |credential| self.execute_once(id, &body, write, credential))
     }
 
     /// Runs the request under a fresh wire id (a caller's id may be shared
@@ -1152,9 +1342,12 @@ impl Iterator for EventStream {
 }
 
 /// A background subscription started by [`RemoteBackend::watch`]; stops
-/// (and closes its WebSocket) when dropped.
+/// (and closes its WebSocket) when dropped. If the connection breaks (the
+/// daemon stopped), the watcher ends and [`EventWatcher::disconnected`]
+/// reports why; its owner reconnects (`Connection::reconnect`).
 pub struct EventWatcher {
     stop: Arc<AtomicBool>,
+    lost: Arc<Mutex<Option<ErrorResponse>>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -1165,12 +1358,18 @@ impl EventWatcher {
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
+        let lost = Arc::new(Mutex::new(None));
+        let report = lost.clone();
         let thread = std::thread::spawn(move || {
             while !stopped.load(Ordering::SeqCst) {
                 match stream.recv_timeout(Some(WATCH_POLL)) {
                     Ok(Some(event)) => on_event(event),
                     Ok(None) => {},
-                    Err(_) => return,
+                    Err(err) => {
+                        tracing::warn!("event channel to {} lost: {}", stream.url, err.message);
+                        *lock(&report) = Some(err);
+                        return;
+                    },
                 }
             }
             // Deliver what already arrived (events sent before the reply
@@ -1185,8 +1384,16 @@ impl EventWatcher {
         });
         Self {
             stop,
+            lost,
             thread: Some(thread),
         }
+    }
+
+    /// Why the event channel ended, once the connection broke (`None`
+    /// while it is open). Events of that channel no longer arrive, and a
+    /// tenant's pinned leases may lapse.
+    pub fn disconnected(&self) -> Option<ErrorResponse> {
+        lock(&self.lost).clone()
     }
 }
 
@@ -1470,8 +1677,192 @@ pub mod unix {
     }
 }
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use std::io::{
+        BufRead,
+        BufReader,
+    };
+
     use super::*;
+    use crate::control::ControlOutcome;
+
+    /// A request the mock server received.
+    #[derive(Debug, Clone)]
+    pub(crate) struct Seen {
+        pub auth: Option<String>,
+        pub body: String,
+    }
+
+    impl Seen {
+        pub fn is_hello(&self) -> bool {
+            self.body.contains(r#""control":"hello""#)
+        }
+    }
+
+    /// What the mock server does with a request.
+    pub(crate) enum Reply {
+        /// HTTP 200 with this JSON body.
+        Json(String),
+        /// Close the connection without an answer.
+        Hang,
+    }
+
+    /// An HTTP server on `127.0.0.1` answering every request (one thread
+    /// per connection) with `handler`; returns its URL and what it saw.
+    pub(crate) fn mock_server(
+        handler: impl Fn(&Seen) -> Reply + Send + Sync + 'static,
+    ) -> (String, Arc<Mutex<Vec<Seen>>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let handler = Arc::new(handler);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { return };
+                let (log, handler) = (log.clone(), handler.clone());
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let (mut length, mut auth) = (0, None);
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        let lower = line.to_ascii_lowercase();
+                        if let Some(value) = lower.strip_prefix("content-length:") {
+                            length = value.trim().parse().unwrap();
+                        }
+                        if lower.starts_with("authorization:") {
+                            auth = Some(line["authorization:".len()..].trim().to_string());
+                        }
+                        if line == "\r\n" {
+                            break;
+                        }
+                    }
+                    let mut body = vec![0; length];
+                    reader.read_exact(&mut body).unwrap();
+                    let request = Seen {
+                        auth,
+                        body: String::from_utf8_lossy(&body).into_owned(),
+                    };
+                    lock(&log).push(request.clone());
+                    if let Reply::Json(body) = handler(&request) {
+                        let _ = write!(
+                            &stream,
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                    }
+                });
+            }
+        });
+        (url, seen)
+    }
+
+    pub(crate) fn hello_reply(secret: &str) -> String {
+        serde_json::to_string(&ControlResponse {
+            id: None,
+            outcome: ControlOutcome::Ok(ControlReply::Hello {
+                tenant_secret: Secret::new(secret),
+                public_id: "p".into(),
+                daemon: DaemonInfo {
+                    version: "0".into(),
+                    build_id: "b".into(),
+                    protocol: PROTOCOL_VERSION,
+                    pid: 1,
+                    started_at: 0,
+                },
+            }),
+        })
+        .unwrap()
+    }
+
+    pub(crate) fn error_body(kind: &str) -> String {
+        format!(r#"{{"error":{{"kind":"{kind}","message":"{kind}"}}}}"#)
+    }
+
+    fn error_kind(response: &Response) -> Option<ErrorKind> {
+        match &response.outcome {
+            Outcome::Error(error) => Some(error.kind),
+            Outcome::Ok(_) => None,
+        }
+    }
+
+    /// While one request renews the registration (its secret was rejected
+    /// with `UnknownTenant`), concurrent requests wait for the new secret:
+    /// none goes out without a credential, and one `hello` serves all.
+    #[test]
+    fn concurrent_requests_during_a_re_hello_all_carry_a_credential() {
+        let valid = Arc::new(Mutex::new(String::new()));
+        let hellos = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (url, seen) = {
+            let (valid, hellos) = (valid.clone(), hellos.clone());
+            mock_server(move |request| {
+                if request.is_hello() {
+                    let n = hellos.fetch_add(1, Ordering::SeqCst) + 1;
+                    if n > 1 {
+                        // A slow renewal: other requests arrive meanwhile.
+                        std::thread::sleep(Duration::from_millis(400));
+                    }
+                    let secret = format!("s{n}");
+                    *lock(&valid) = format!("Bearer {secret}");
+                    return Reply::Json(hello_reply(&secret));
+                }
+                if request.auth.as_deref() == Some(lock(&valid).as_str()) {
+                    Reply::Json(error_body("not_found"))
+                } else {
+                    Reply::Json(error_body("unknown_tenant"))
+                }
+            })
+        };
+        let backend = RemoteBackend::new(url, None);
+        backend.register("t", TenantKind::Shell).unwrap();
+        // The daemon restarted: it no longer knows `s1`.
+        lock(&valid).clear();
+        let list = |backend: RemoteBackend| std::thread::spawn(move || backend.execute(Request::new(crate::Command::List)));
+        let first = list(backend.clone());
+        while hellos.load(Ordering::SeqCst) < 2 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let others: Vec<_> = (0..4).map(|_| list(backend.clone())).collect();
+        for thread in std::iter::once(first).chain(others) {
+            let response = thread.join().unwrap();
+            assert_eq!(error_kind(&response), Some(ErrorKind::NotFound), "{response:?}");
+        }
+        let seen = lock(&seen).clone();
+        for request in seen.iter().filter(|request| !request.is_hello()) {
+            let auth = request.auth.as_deref().unwrap_or_default();
+            assert!(auth == "Bearer s1" || auth == "Bearer s2", "sent without the tenant secret: {request:?}");
+        }
+        assert_eq!(hellos.load(Ordering::SeqCst), 2);
+        assert_eq!(backend.take_notes().len(), 1);
+    }
+
+    /// A write whose connection broke after it was sent is not resent,
+    /// and its error says that its outcome is uncertain; a refused request
+    /// is resent after a new `hello`.
+    #[test]
+    fn a_write_lost_in_transport_is_uncertain_and_not_retried() {
+        let (url, seen) = mock_server(|request| {
+            if request.is_hello() { Reply::Json(hello_reply("s")) } else { Reply::Hang }
+        });
+        let backend = RemoteBackend::new(url, None);
+        backend.register("t", TenantKind::Shell).unwrap();
+        let response = backend.execute(Request::new(crate::Command::Delete { graph: "g".into() }));
+        let Outcome::Error(error) = response.outcome else {
+            panic!("expected an error")
+        };
+        assert_eq!(error.kind, ErrorKind::Io);
+        assert!(error.message.contains("outcome is uncertain"), "{error:?}");
+        let query = backend.execute(Request::new(crate::Command::List));
+        let Outcome::Error(error) = query.outcome else {
+            panic!("expected an error")
+        };
+        assert!(!error.message.contains("uncertain"), "{error:?}");
+        let sent = lock(&seen).iter().filter(|request| !request.is_hello()).count();
+        assert_eq!(sent, 2, "each request was sent once");
+    }
 
     #[test]
     fn encodes_segments() {
@@ -1483,10 +1874,6 @@ mod tests {
     /// unknown fields); the client explains that as a version mismatch.
     #[test]
     fn an_unknown_field_rejection_gives_a_version_hint() {
-        use std::io::{
-            BufRead,
-            BufReader,
-        };
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let server = std::thread::spawn(move || {

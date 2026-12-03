@@ -1180,7 +1180,8 @@ Decisions:
   save`), plus `context-cli/tests/client.rs` (`daemon token …`).
 
 **D4 (one connection path) — done.** Files: `context-api/src/{connect,client,daemon,host,session,lib}.rs`,
-`context-http/src/{daemon,state}.rs` (test hooks),
+`context-http/src/{daemon,state}.rs` (test hooks; review fixes: `daemon.rs`
+socket path before the lock, `routes.rs` body read before `unknown_tenant`),
 `context-cli/src/{args,backend,daemon,main,mcp,output,progress,runtime,shell,tokens}.rs`
 (`runtime.rs` is the former `daemon.rs`), tests `context-cli/tests/{daemon,guard}.rs`.
 What D5 builds on:
@@ -1202,15 +1203,50 @@ What D5 builds on:
   DaemonInfo}`, `Server {url}`), `backend() -> Arc<dyn Backend>`, `remote()`
   (the `RemoteBackend`, for streamed reads), `control(Control)`,
   `register()`, `watch(Option<graph>, topics, on_event)`, `take_notes()`,
-  `load_hint()`, `close()` (an in-process session saves).
+  `load_hint()`, `close()` (an in-process session saves), and for D5's
+  long-lived front ends `open_channel(on_event)`, `channel_lost()` and
+  `reconnect()` (below).
 - **Lifetime.** `OneShot`: in process `keep_open: false`, save on write; on
   the daemon anonymous requests (no `hello`). `LongLived`: in process lease
   mode (`keep_open`, `lease`, `idle_evict`); on the daemon the client
-  registers at `connect` and every request carries the tenant secret. On
-  `UnknownTenant` (also a 404 at the WebSocket handshake) it sends `hello`
-  once more and resends the request, which the daemon refused before it
-  ran; `take_notes` then says "registered again (pinned leases were lost)".
-  MCP (D5) uses `LongLived` with kind `mcp`.
+  registers at `connect`, on an explicit `--server` with its first request
+  (`RemoteBackend::register_lazily`: starting stays without a round trip),
+  and every request carries the tenant secret. MCP (D5) uses `LongLived`
+  with kind `mcp`.
+- **Re-`hello` and retry policy (decision).** A request is resent only when
+  it is known not to have run:
+  - on `UnknownTenant` (also a 404 at the WebSocket handshake), which the
+    daemon answers before the request runs, the client sends `hello` once
+    more and resends the request; `take_notes` then says "registered again
+    (pinned leases were lost)";
+  - the renewal is serialized with the choice of credential: the old secret
+    stays until the new registration is there, concurrent requests wait for
+    the running `hello` and then use the new secret, and one `hello` serves
+    them all (a registration generation tells whether a rejected secret was
+    renewed meanwhile). A registered client never sends a request without
+    its secret; `hello` itself carries only the token;
+  - a transport failure is never retried. If it happened after the request
+    was (perhaps) sent — anything but a failure to connect — a request that
+    may change state (a mutating command, a streamed read, a control other
+    than `status`) fails with `Io` whose message says that its outcome is
+    uncertain (it may or may not have run) and that it was not retried;
+    the caller decides after checking the graph;
+  - so that "not sent" is known, the socket client keeps no idle
+    connections (each request opens a fresh, checked connection), and the
+    daemon reads a request's body before it answers `unknown_tenant`
+    (`routes.rs` `identify`): closing the connection while the client still
+    sent the body made the client see a broken pipe instead of the
+    rejection.
+- **Reconnect (decision, for D5).** A `Connection` keeps its route; a
+  long-lived front end recovers at a request boundary (an MCP tool call):
+  `channel_lost()` reports that the event channel opened by
+  `open_channel(on_event)` broke (the watcher stores the error, logs it and
+  ends; `EventWatcher::disconnected()` gives it for channels from `watch`),
+  and `reconnect(&mut self)` routes anew by the mode (`start` starts the
+  daemon again, `connect`/`auto` use a running one, `auto` runs in process
+  only if none runs now, `off` opens a new session after the old one
+  saved), registers again (a note says the pinned leases were lost) and
+  reopens the event channel with the same handler. It resends nothing.
 - **Events and waits.** A request's own events (`read_progress`, `wait`,
   `wait_end`) come through `Backend::execute_observed(request, sink)`: on the
   daemon or a server the client watches a WebSocket (topics `read_progress`
@@ -1247,10 +1283,18 @@ What D5 builds on:
   a socket owned by the expected uid (lstat), and the peer runs as that uid
   (`SO_PEERCRED` / `getpeereid`). A mismatch fails `connect` with
   `DaemonUnavailable` at once.
-- **"Running" and probing.** A shared try-lock on `.daemon.lock`; the lock is
-  checked before the socket, so a free lock means no daemon and a socket left
-  there is never connected to. Lock held but no answer: wait up to the start
-  timeout, then `DaemonUnavailable` with the log tail.
+- **"Running" and probing (decision).** A shared try-lock on
+  `.daemon.lock`; the lock is checked before the socket path is derived, so
+  a free lock means no daemon (even where no socket path can exist: a long
+  store path without `XDG_RUNTIME_DIR`), and a socket left there is never
+  connected to. Lock held but no answer: wait up to the start timeout, then
+  `DaemonUnavailable` with the log tail. Once the lock was seen held, a
+  lock that becomes free during the wait means that daemon stopped: modes
+  `auto` and `connect` fail with `DaemonUnavailable` ("held … and stopped
+  before it answered", with hints), never a run in process; mode `start`
+  starts a new one. `context-http`'s `Daemon::bind` likewise derives the
+  socket path before it creates `.daemon.lock`, so a start that cannot have
+  a socket leaves no lock file.
 - **Start.** Create the store (0700) if missing, take
   `.daemon.start.lock` (polled up to the start timeout), probe again, choose
   the host (the caller if `self_hosts`, else `context-http` in the caller's
@@ -1309,15 +1353,22 @@ What D5 builds on:
     session.
   - `context-cli mcp` keeps its in-process and `--server` modes until D5.
   - The guard (`tests/guard.rs`) scans `tools/*/*/src` without test modules
+    (a `#[cfg(test)]` attribute followed by `mod tests { … }` or `mod
+    tests;`; other `#[cfg(test)]` items do not hide the code after them)
     for `Session::new(`, `RemoteBackend::{new,unix}`, `UnixStream::connect(`,
     `EventStream::connect`, `Agent::with_parts(`; it allows the daemon
     crate's own client (`context-http/src/admin.rs`, `serve` attaching) and
     `context-mcp/src/lib.rs`'s `Session` until D5, and fails on a stale
     exception.
 - Tests: `context-cli/tests/daemon.rs` covers every bullet of the D4 row of
-  §8 (plus re-registration after a daemon restart and `--wait` in process);
-  `tests/guard.rs`; unit tests of the wait text and line mode
-  (`progress.rs`) and of the version hint (`client.rs`). Updated tests use
+  §8 (plus re-registration after a daemon restart, `--wait` in process, a
+  daemon that stops while `auto` waits for it, a free lock on a long store
+  path, and a lost event channel followed by `reconnect`);
+  `tests/guard.rs` (with a unit test of the test-module stripping); unit
+  tests of the wait text and line mode (`progress.rs`), of the version
+  hint, of concurrent requests during a re-`hello` and of an uncertain
+  write (`client.rs`, against a mock HTTP server), and of the lazy
+  registration on a server (`connect.rs`). Updated tests use
   `--daemon off` where they used `--local`, and an in-process command that
   meets `serve`'s lock now needs `--daemon off` (under `auto` it uses the
   daemon).

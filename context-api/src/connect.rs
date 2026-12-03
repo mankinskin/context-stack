@@ -10,10 +10,18 @@
 //! | `connect` | the daemon                | `DaemonUnavailable`             |
 //! | `start`   | the daemon                | start it, then use it           |
 //!
-//! "Running" means that `<store>/.daemon.lock` is held. Lock held but the
-//! socket does not answer: the daemon is starting or broken, and the client
-//! waits up to the start timeout, then fails. `server` (`--server URL`)
-//! bypasses all of this.
+//! "Running" means that `<store>/.daemon.lock` is held (checked before the
+//! socket path is derived). Lock held but the socket does not answer: the
+//! daemon is starting or broken, and the client waits up to the start
+//! timeout, then fails; a lock that becomes free meanwhile means that the
+//! daemon stopped, which is an error too (mode `start` starts a new one).
+//! `server` (`--server URL`) bypasses all of this.
+//!
+//! **Reconnecting:** a [`Connection`] keeps its route. A long-lived front
+//! end checks [`Connection::channel_lost`] (or a request's `Io` error) at a
+//! request boundary and calls [`Connection::reconnect`], which routes anew,
+//! registers again and reopens the event channel; requests are resent only
+//! when they cannot have run (see [`crate::client`]).
 //!
 //! **Starting** (mode `start`): under `<store>/.daemon.start.lock` the client
 //! probes again, then spawns `<host> daemon run --store <store>` (the caller's
@@ -251,6 +259,16 @@ pub struct Connection {
     remote: Option<RemoteBackend>,
     options: ConnectOptions,
     notes: Mutex<Vec<String>>,
+    /// The handler of the tenant's event channel ([`Connection::open_channel`]),
+    /// kept to reopen the channel after [`Connection::reconnect`].
+    channel_handler: Mutex<Option<ChannelHandler>>,
+    channel: Mutex<Option<EventWatcher>>,
+}
+
+type ChannelHandler = Arc<Mutex<Box<dyn FnMut(Event) + Send>>>;
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl fmt::Debug for Connection {
@@ -263,6 +281,26 @@ impl fmt::Debug for Connection {
 }
 
 impl Connection {
+    fn new(
+        route: Route,
+        backend: Arc<dyn Backend>,
+        session: Option<Arc<Session>>,
+        remote: Option<RemoteBackend>,
+        options: ConnectOptions,
+        notes: Vec<String>,
+    ) -> Self {
+        Self {
+            route,
+            backend,
+            session,
+            remote,
+            options,
+            notes: Mutex::new(notes),
+            channel_handler: Mutex::new(None),
+            channel: Mutex::new(None),
+        }
+    }
+
     pub fn route(&self) -> &Route {
         &self.route
     }
@@ -301,15 +339,86 @@ impl Connection {
     }
 
     /// Register as a tenant if this connection is not registered yet
-    /// (long-lived connections register in [`connect`]); needed for pinned
-    /// and exclusive leases. Nothing to do in process.
+    /// (long-lived connections register in [`connect`] on the daemon, and
+    /// with their first request on a server); needed for pinned and
+    /// exclusive leases. Nothing to do in process.
     pub fn register(&self) -> Result<(), ErrorResponse> {
         match &self.remote {
-            Some(remote) if !remote.is_registered() => remote
-                .register(&self.options.tenant_name, self.options.tenant_kind)
-                .map(drop),
-            _ => Ok(()),
+            Some(remote) => remote.ensure_registered(&self.options.tenant_name, self.options.tenant_kind),
+            None => Ok(()),
         }
+    }
+
+    /// Open this tenant's event channel (registering first) and call
+    /// `on_event` for its events on a background thread: its requests'
+    /// events, those of the graphs it leases; its pinned leases last while
+    /// the channel is open. The connection keeps the channel, and
+    /// [`Connection::reconnect`] reopens it. In process there is no
+    /// channel, but the handler is kept for a reconnect that reaches a
+    /// daemon.
+    pub fn open_channel(
+        &self,
+        on_event: impl FnMut(Event) + Send + 'static,
+    ) -> Result<(), ErrorResponse> {
+        let handler: ChannelHandler = Arc::new(Mutex::new(Box::new(on_event)));
+        *lock(&self.channel_handler) = Some(handler.clone());
+        self.reopen_channel(handler)
+    }
+
+    fn reopen_channel(
+        &self,
+        handler: ChannelHandler,
+    ) -> Result<(), ErrorResponse> {
+        let mut channel = lock(&self.channel);
+        *channel = None;
+        if let Some(remote) = &self.remote {
+            self.register()?;
+            *channel = Some(remote.watch_channel(move |event| (lock(&handler))(event))?);
+        }
+        Ok(())
+    }
+
+    /// Why the event channel of [`Connection::open_channel`] broke (the
+    /// daemon stopped or restarted); `None` while it is open or when none
+    /// was opened. The owner then calls [`Connection::reconnect`].
+    pub fn channel_lost(&self) -> Option<ErrorResponse> {
+        lock(&self.channel).as_ref().and_then(EventWatcher::disconnected)
+    }
+
+    /// Connect again, for a long-lived front end at a request boundary
+    /// (an MCP tool call) after the daemon went away (a request failed
+    /// with `Io`, or [`Connection::channel_lost`]). Routes anew by the
+    /// mode (§5.7): `start` starts the daemon again, `connect` and `auto`
+    /// use a running one (`auto` runs in process only if none runs now),
+    /// `off` opens a new session (the old one saves first), a server is
+    /// reached again. A long-lived client registers again (`hello`; pinned
+    /// leases are lost, which a note says) and the event channel is
+    /// reopened. On an error the connection stays as it was, apart from a
+    /// closed in-process session; the call can be repeated.
+    ///
+    /// No request is resent here: a request that failed in transport after
+    /// it was sent may have run (the error says its outcome is uncertain),
+    /// so only the caller can decide to run it again.
+    pub fn reconnect(&mut self) -> Result<(), ErrorResponse> {
+        *lock(&self.channel) = None;
+        if let Some(session) = &self.session {
+            session.shutdown().map_err(response)?;
+        }
+        let fresh = connect(self.options.clone())?;
+        let mut notes = self.take_notes();
+        notes.extend(fresh.take_notes());
+        if self.remote.as_ref().is_some_and(RemoteBackend::is_registered) {
+            notes.push("reconnected; this client's registration was renewed (pinned leases were lost)".into());
+        }
+        self.route = fresh.route;
+        self.backend = fresh.backend;
+        self.session = fresh.session;
+        self.remote = fresh.remote;
+        *lock(&self.notes) = notes;
+        if let Some(handler) = lock(&self.channel_handler).clone() {
+            self.reopen_channel(handler)?;
+        }
+        Ok(())
     }
 
     /// Receive `topics` of `graph` (none: no subscription) on a background
@@ -389,14 +498,12 @@ pub fn parse_duration(text: &str) -> Result<Duration, String> {
 pub fn connect(options: ConnectOptions) -> Result<Connection, ErrorResponse> {
     if let Some(url) = options.server.clone().filter(|url| !url.is_empty()) {
         let remote = RemoteBackend::new(url.clone(), options.token.clone()).with_wait(options.wait);
-        return Ok(Connection {
-            route: Route::Server { url },
-            backend: Arc::new(remote.clone()),
-            session: None,
-            remote: Some(remote),
-            options,
-            notes: Mutex::new(Vec::new()),
-        });
+        if options.lifetime == Lifetime::LongLived {
+            // `hello` with the first request: starting stays without a
+            // round trip.
+            remote.register_lazily(&options.tenant_name, options.tenant_kind);
+        }
+        return Ok(Connection::new(Route::Server { url }, Arc::new(remote.clone()), None, Some(remote), options, Vec::new()));
     }
     match options.daemon {
         DaemonMode::Off => Ok(in_process(options)),
@@ -468,14 +575,7 @@ fn in_process(options: ConnectOptions) -> Connection {
         store: options.store.clone(),
         program: options.program.clone(),
     });
-    Connection {
-        route: Route::InProcess,
-        backend,
-        session: Some(session),
-        remote: None,
-        options,
-        notes: Mutex::new(Vec::new()),
-    }
+    Connection::new(Route::InProcess, backend, Some(session), None, options, Vec::new())
 }
 
 /// The in-process backend: the session, with instructions on graphs the
@@ -561,10 +661,7 @@ mod daemon {
             Child,
             Stdio,
         },
-        sync::{
-            Arc,
-            Mutex,
-        },
+        sync::Arc,
         time::{
             Duration,
             Instant,
@@ -621,6 +718,9 @@ mod daemon {
     enum Probe {
         Absent,
         Running(PathBuf, Health),
+        /// The lock was held, then became free before the socket answered:
+        /// a daemon existed and stopped. Never a reason to run in process.
+        Stopped(Option<String>),
     }
 
     /// Reports a wait for the daemon (starting, or not answering yet) as
@@ -745,7 +845,8 @@ mod daemon {
                 drop(wait);
                 attach(options, socket, health, false)
             },
-            Probe::Absent => match options.daemon {
+            Probe::Stopped(last) if options.daemon != DaemonMode::Start => Err(stopped(&options, last)),
+            Probe::Absent | Probe::Stopped(_) => match options.daemon {
                 DaemonMode::Auto | DaemonMode::Off => Ok(in_process(options)),
                 DaemonMode::Connect => Err(unavailable(
                     &options,
@@ -763,6 +864,25 @@ mod daemon {
                 },
             },
         }
+    }
+
+    /// `DaemonUnavailable`: a daemon held the lock and stopped while this
+    /// client connected (§5.7: a connection error, not a fallback).
+    fn stopped(
+        options: &ConnectOptions,
+        last: Option<String>,
+    ) -> ErrorResponse {
+        unavailable(
+            options,
+            format!(
+                "the daemon held {} and stopped before it answered",
+                lock_path(&options.store).display()
+            ),
+            last.into_iter()
+                .chain([format!("to start it again: {} daemon start, or use --daemon start", options.program)])
+                .collect(),
+            true,
+        )
     }
 
     /// Whether the daemon answers on `socket`: `Ok(None)` if it does not
@@ -796,7 +916,8 @@ mod daemon {
     }
 
     /// Find a running daemon; wait (up to `deadline`) while its lock is held
-    /// but its socket does not answer.
+    /// but its socket does not answer. The lock is checked first: the
+    /// socket path is derived (and may fail) only for a held lock.
     fn probe(
         options: &ConnectOptions,
         deadline: Instant,
@@ -807,15 +928,16 @@ mod daemon {
                 unavailable(options, format!("cannot check {}: {err}", lock_path(&options.store).display()), Vec::new(), false)
             })
         };
-        if !lock_path(&options.store).exists() {
+        // Lock free: no daemon, and a socket left there is stale.
+        if !running(options)? {
             return Ok(Probe::Absent);
         }
         let socket = socket_path(&options.store).map_err(response)?;
         let mut last = None;
         loop {
-            // Lock free: no daemon, and a socket left there is stale.
+            // The lock was held: if it is free now, that daemon stopped.
             if !running(options)? {
-                return Ok(Probe::Absent);
+                return Ok(Probe::Stopped(last));
             }
             if let Some(health) = answer(options, &socket, &mut last)? {
                 return Ok(Probe::Running(socket, health));
@@ -1137,13 +1259,48 @@ mod daemon {
         if options.lifetime == Lifetime::LongLived && daemon.protocol == PROTOCOL_VERSION {
             remote.register(&options.tenant_name, options.tenant_kind)?;
         }
-        Ok(Connection {
-            route: Route::Daemon { socket, daemon },
-            backend: Arc::new(remote.clone()),
-            session: None,
-            remote: Some(remote),
+        Ok(Connection::new(
+            Route::Daemon { socket, daemon },
+            Arc::new(remote.clone()),
+            None,
+            Some(remote),
             options,
-            notes: Mutex::new(notes),
-        })
+            notes,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Command,
+        client::tests::{
+            Reply,
+            error_body,
+            hello_reply,
+            mock_server,
+        },
+    };
+
+    /// A long-lived connection to an explicit server registers lazily:
+    /// nothing at `connect`, `hello` before its first request, which then
+    /// carries the tenant secret.
+    #[test]
+    fn a_long_lived_server_connection_registers_with_its_first_request() {
+        let (url, seen) = mock_server(|request| {
+            Reply::Json(if request.is_hello() { hello_reply("s") } else { error_body("not_found") })
+        });
+        let mut options = ConnectOptions::new("unused-store", "test", TenantKind::Shell);
+        options.server = Some(url);
+        options.lifetime = Lifetime::LongLived;
+        let connection = connect(options).unwrap();
+        assert!(lock(&seen).is_empty(), "connect sends nothing");
+        connection.backend().execute(Request::new(Command::List));
+        let seen = lock(&seen).clone();
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        assert!(seen[0].is_hello() && seen[0].auth.is_none(), "{seen:?}");
+        assert_eq!(seen[1].auth.as_deref(), Some("Bearer s"), "{seen:?}");
+        assert!(connection.remote().unwrap().is_registered());
     }
 }

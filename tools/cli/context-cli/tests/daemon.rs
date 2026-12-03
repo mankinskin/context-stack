@@ -329,6 +329,107 @@ fn auto_after_the_daemon_exited_runs_in_process() {
         .stderr(predicate::str::contains(LOADED));
 }
 
+/// A daemon whose lock was held when the client looked, and that stopped
+/// before its socket answered, is a connection error under `auto`: the
+/// client saw a daemon, so it never runs in process (§5.7).
+#[test]
+fn auto_fails_when_the_daemon_it_saw_stops_before_answering() {
+    use std::io::{
+        BufRead,
+        BufReader,
+    };
+    let store = Store::new();
+    let lock = fs::File::create(store.path().join(LOCK_FILE)).unwrap();
+    lock.lock_exclusive().unwrap();
+    let mut child = std::process::Command::new(BIN)
+        .env_remove("CONTEXT_DAEMON")
+        .env_remove("CONTEXT_SERVER")
+        .arg("--store")
+        .arg(store.path())
+        .args(["--daemon-timeout", "30s", "read", "g", "--create", "-t", "xyz"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stderr = BufReader::new(child.stderr.take().unwrap());
+    let mut text = String::new();
+    // The client waits for the socket: it has seen the lock held.
+    while !text.contains("waiting for the daemon") {
+        assert!(stderr.read_line(&mut text).unwrap() > 0, "{text}");
+    }
+    drop(lock);
+    stderr.read_to_string(&mut text).unwrap();
+    assert_eq!(child.wait().unwrap().code(), Some(1), "{text}");
+    assert!(text.contains("error: daemon unavailable for store"), "{text}");
+    assert!(text.contains("stopped before it answered"), "{text}");
+    assert!(text.contains("hint: to run without a daemon"), "{text}");
+    assert!(!store.graph_path("g").exists(), "nothing ran in process");
+}
+
+/// The lock is checked before the socket path is derived: a free lock on a
+/// store whose socket path is too long (and no `XDG_RUNTIME_DIR`) means no
+/// daemon, so `auto` runs in process. A daemon that cannot have a socket
+/// there fails before it creates its lock file.
+#[test]
+fn auto_with_a_free_lock_on_a_long_store_path_runs_in_process() {
+    let store = Store::new();
+    let long = store.path().join("s".repeat(110));
+    fs::create_dir(&long).unwrap();
+    cli(&long)
+        .env_remove("XDG_RUNTIME_DIR")
+        .args(["daemon", "run"])
+        .timeout(Duration::from_secs(30))
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("XDG_RUNTIME_DIR is not set"));
+    assert!(!long.join(LOCK_FILE).exists(), "a failed start leaves no lock file");
+    fs::write(long.join(LOCK_FILE), "").unwrap();
+    cli(&long)
+        .env_remove("XDG_RUNTIME_DIR")
+        .args(["read", "g", "--create", "-t", "xyz"])
+        .assert()
+        .success();
+    assert!(long.join("g.ctx").exists(), "it ran in process");
+}
+
+/// A long-lived connection (MCP, D5) learns that its event channel broke
+/// when the daemon stops, and `reconnect` reaches the new daemon, registers
+/// again and reopens the channel.
+#[test]
+fn a_long_lived_connection_reports_a_lost_channel_and_reconnects() {
+    let store = Store::new();
+    let _stop = Stopper(store.path().into());
+    create(store.path());
+    cli(store.path()).args(["--daemon", "start", "-q", "list"]).assert().success();
+    let first = daemon_pid(store.path()).unwrap();
+    let mut options = ConnectOptions::new(store.path(), "test", TenantKind::Shell);
+    options.daemon = DaemonMode::Connect;
+    options.lifetime = Lifetime::LongLived;
+    let mut connection = context_api::connect(options).unwrap();
+    connection.open_channel(|_| {}).unwrap();
+    assert!(connection.channel_lost().is_none());
+    cli(store.path()).args(["-q", "daemon", "stop", "--force"]).assert().success();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while connection.channel_lost().is_none() {
+        assert!(Instant::now() < deadline, "the lost channel was not reported");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    cli(store.path()).args(["--daemon", "start", "-q", "list"]).assert().success();
+    let second = daemon_pid(store.path()).unwrap();
+    assert_ne!(first, second);
+    connection.reconnect().unwrap();
+    let context_api::connect::Route::Daemon { daemon, .. } = connection.route() else {
+        panic!("{:?}", connection.route())
+    };
+    assert_eq!(daemon.pid, second);
+    assert!(connection.channel_lost().is_none());
+    let response = connection.backend().execute(Request::new(Command::Info { graph: "g".into() }));
+    assert!(response.is_ok(), "{response:?}");
+    assert!(connection.take_notes().iter().any(|note| note.contains("registered") || note.contains("registration")));
+    let tenants = &status(store.path())["status"]["tenants"];
+    assert_eq!(tenants[0]["name"], "test", "{tenants}");
+}
+
 #[test]
 fn auto_with_a_silent_or_incompatible_daemon_fails_and_runs_nothing() {
     let store = Store::new();

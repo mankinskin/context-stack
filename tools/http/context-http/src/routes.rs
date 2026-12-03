@@ -363,6 +363,10 @@ async fn identify(
         Some(secret) => match state.host().authenticate(secret) {
             Ok(tenant) => Caller::Tenant(tenant),
             Err(err) => {
+                // Read the body first: a connection closed while the client
+                // still sends it loses this reply (the client sees a broken
+                // pipe instead of `unknown_tenant` and cannot register again).
+                let _ = axum::body::to_bytes(request.into_body(), crate::DEFAULT_MAX_BODY).await;
                 let error = ErrorResponse::from(&err);
                 return error_reply(status_for(error.kind), error);
             },
