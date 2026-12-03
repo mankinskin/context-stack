@@ -14,6 +14,8 @@ use std::{
         Arc,
         Mutex,
         MutexGuard,
+        OnceLock,
+        Weak,
     },
     time::{
         Duration,
@@ -30,6 +32,7 @@ use context_api::{
         Host,
         HostConfig,
         HostTiming,
+        Registration,
         TenantId,
     },
     types::{
@@ -56,6 +59,7 @@ use context_api::{
     SaveMode,
     Secret,
     Session,
+    TenantKind,
     TokenPermission,
     PROTOCOL_VERSION,
 };
@@ -74,6 +78,7 @@ use tokio_util::{
 };
 
 use crate::{
+    mcp::Mcp,
     args::{
         parse_addr,
         SaveArg,
@@ -138,6 +143,11 @@ impl Access {
 
     pub fn scope(&self) -> Scope {
         self.scope
+    }
+
+    /// The token behind the request (none on the socket).
+    pub(crate) fn grant(&self) -> Option<&Arc<Grant>> {
+        self.grant.as_ref()
     }
 
     /// Resolves when the request's token is revoked or its listener stops
@@ -327,6 +337,17 @@ struct Inner {
     /// Commands and controls received on WebSockets, until replied.
     requests: TaskTracker,
     daemon: DaemonRuntime,
+    mcp: OnceLock<Mcp>,
+}
+
+/// An [`AppState`] that does not keep the daemon's state alive.
+#[derive(Clone)]
+pub(crate) struct WeakState(Weak<Inner>);
+
+impl WeakState {
+    pub(crate) fn upgrade(&self) -> Option<AppState> {
+        self.0.upgrade().map(|inner| AppState { inner })
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -415,12 +436,29 @@ impl AppState {
                 connections: TaskTracker::new(),
                 requests: TaskTracker::new(),
                 daemon,
+                mcp: OnceLock::new(),
             }),
         })
     }
 
     pub fn config(&self) -> &ServerConfig {
         &self.inner.config
+    }
+
+    pub(crate) fn downgrade(&self) -> WeakState {
+        WeakState(Arc::downgrade(&self.inner))
+    }
+
+    /// The MCP endpoint `/v1/mcp` (built at its first request).
+    pub(crate) fn mcp(&self) -> &Mcp {
+        self.inner.mcp.get_or_init(|| Mcp::new(self))
+    }
+
+    /// Forget the MCP sessions whose tenant ended.
+    pub(crate) async fn sweep_mcp_sessions(&self) {
+        if let Some(mcp) = self.inner.mcp.get() {
+            mcp.sweep().await;
+        }
     }
 
     pub fn host(&self) -> &Host {
@@ -521,6 +559,9 @@ impl AppState {
         let host = self.inner.host.clone();
         let _ = tokio::task::spawn_blocking(move || host.wait_drained()).await;
         self.close_websockets().await;
+        if let Some(mcp) = self.inner.mcp.get() {
+            mcp.end_all().await;
+        }
         let host = self.inner.host.clone();
         tokio::task::spawn_blocking(move || host.unload_all())
             .await
@@ -574,6 +615,30 @@ impl AppState {
         wait_ms: Option<u64>,
     ) -> Response {
         let id = request.id;
+        let state = self.clone();
+        let access = access.clone();
+        let opts = ExecOptions {
+            wait_ms,
+            on_event: None,
+        };
+        tokio::task::spawn_blocking(move || state.execute_blocking(caller, &access, request, &opts))
+            .await
+            .unwrap_or_else(|err| {
+                Response::from_result(id, Err(ApiError::Internal(format!("execution task failed: {err}"))))
+            })
+    }
+
+    /// [`Self::execute_as`] on the calling thread, which may block: the
+    /// permission checks, the log line and the host call, shared with the
+    /// tools of `/v1/mcp`.
+    pub(crate) fn execute_blocking(
+        &self,
+        caller: Caller,
+        access: &Access,
+        request: Request,
+        opts: &ExecOptions,
+    ) -> Response {
+        let id = request.id;
         if access.scope == Scope::Client && is_log_command(&request.command) {
             tracing::info!(
                 tenant = %self.caller_label(caller),
@@ -608,21 +673,7 @@ impl AppState {
             bytes = input_bytes(&request.command),
             "request"
         );
-        let host = self.inner.host.clone();
-        let opts = ExecOptions {
-            wait_ms,
-            on_event: None,
-        };
-        let mut response = tokio::task::spawn_blocking(move || host.execute(caller, request, &opts))
-            .await
-            .unwrap_or_else(|err| {
-                Response::from_result(
-                    id,
-                    Err(ApiError::Internal(format!(
-                        "execution task failed: {err}"
-                    ))),
-                )
-            });
+        let mut response = self.inner.host.execute(caller, request, opts);
         if let context_api::Outcome::Error(error) = &mut response.outcome {
             tracing::info!(tenant = %label, command, kind = ?error.kind, "request failed");
             self.add_log_tail(access, error);
@@ -692,16 +743,7 @@ impl AppState {
                 pid,
                 protocol,
             } => {
-                let registration = host.hello(&name, kind, pid, protocol).map_err(api)?;
-                lock(&daemon.tenants).insert(registration.tenant, TenantMeta {
-                    public_id: registration.public_id.clone(),
-                    grant: access.grant.clone(),
-                });
-                if access.check(None).is_err() {
-                    // The token was revoked while the tenant registered.
-                    self.end_tenants(vec![registration.tenant]).await;
-                    return Err(error(ErrorKind::Forbidden, "the token was revoked"));
-                }
+                let registration = self.register(&name, kind, pid, protocol, access)?;
                 tracing::info!(tenant = %registration.public_id, %name, ?kind, pid, "tenant registered");
                 Ok(ControlReply::Hello {
                     tenant_secret: registration.secret,
@@ -800,6 +842,34 @@ impl AppState {
                     .into_result()
             },
         }
+    }
+
+    /// Register a tenant that holds the token of `access` (`hello`, and the
+    /// sessions of `/v1/mcp`): revoking the token ends it.
+    pub(crate) fn register(
+        &self,
+        name: &str,
+        kind: TenantKind,
+        pid: u32,
+        protocol: u32,
+        access: &Access,
+    ) -> Result<Registration, ErrorResponse> {
+        let registration = self
+            .inner
+            .host
+            .hello(name, kind, pid, protocol)
+            .map_err(|err| ErrorResponse::from(&err))?;
+        lock(&self.inner.daemon.tenants).insert(registration.tenant, TenantMeta {
+            public_id: registration.public_id.clone(),
+            grant: access.grant.clone(),
+        });
+        if access.check(None).is_err() {
+            // The token was revoked while the tenant registered.
+            self.inner.host.end_tenant(registration.tenant);
+            lock(&self.inner.daemon.tenants).remove(&registration.tenant);
+            return Err(error(ErrorKind::Forbidden, "the token was revoked"));
+        }
+        Ok(registration)
     }
 
     /// End tenants (and their leases) now.

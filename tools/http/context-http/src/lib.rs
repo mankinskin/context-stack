@@ -35,6 +35,7 @@ mod args;
 mod attach;
 #[cfg(unix)]
 mod daemon;
+mod mcp;
 mod routes;
 mod state;
 mod tokens;

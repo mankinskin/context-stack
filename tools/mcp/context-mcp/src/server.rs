@@ -182,6 +182,20 @@ impl ContextServer {
         }
     }
 
+    /// The same tools and policies over another backend, without building
+    /// the tool router again (a host that serves many sessions).
+    pub fn for_backend(
+        &self,
+        backend: Arc<dyn Backend>,
+    ) -> Self {
+        Self {
+            backend,
+            controls: None,
+            config: self.config.clone(),
+            tool_router: self.tool_router.clone(),
+        }
+    }
+
     /// The controls behind `context_daemon`, `context_open_graph` and
     /// `context_close_graph`.
     pub fn with_controls(
@@ -189,6 +203,22 @@ impl ContextServer {
         controls: Arc<dyn Controls>,
     ) -> Self {
         self.controls = Some(controls);
+        self
+    }
+
+    /// Stop offering the `files` parameter in the tool schemas, for a host
+    /// that never reads client-supplied paths (the daemon's `/v1/mcp`).
+    /// Files passed anyway are refused, as without `allow_fs`.
+    pub fn without_files(mut self) -> Self {
+        for route in self.tool_router.map.values_mut() {
+            let mut schema = (*route.attr.input_schema).clone();
+            if let Some(properties) =
+                schema.get_mut("properties").and_then(|p| p.as_object_mut())
+            {
+                properties.remove("files");
+            }
+            route.attr.input_schema = Arc::new(schema);
+        }
         self
     }
 

@@ -620,6 +620,7 @@ async fn reap(state: AppState) {
             tracing::info!(tenants = ?reaped.tenants, "tenants ended");
             state.forget_tenants(&reaped.tenants);
         }
+        state.sweep_mcp_sessions().await;
         if !reaped.unloaded.is_empty() {
             tracing::info!(graphs = ?reaped.unloaded, "idle graphs unloaded");
         }

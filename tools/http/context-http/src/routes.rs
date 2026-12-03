@@ -47,6 +47,7 @@ use axum::{
         Response as HttpResponse,
     },
     routing::{
+        any,
         delete,
         get,
         post,
@@ -106,6 +107,7 @@ use tower_http::{
 };
 
 use crate::{
+    mcp,
     state::{
         Access,
         AppState,
@@ -140,6 +142,7 @@ fn api_routes() -> Router<AppState> {
     Router::new()
         .route("/v1/execute", post(execute))
         .route("/v1/ws", get(ws::handler))
+        .route("/v1/mcp", any(mcp::route))
         .route("/v1/graphs", get(list))
         .route("/v1/graphs/{graph}", get(info))
         .route("/v1/graphs/{graph}/search", get(search))
@@ -260,7 +263,7 @@ pub(crate) fn error(
     }
 }
 
-fn error_reply(
+pub(crate) fn error_reply(
     status: StatusCode,
     error: ErrorResponse,
 ) -> HttpResponse {

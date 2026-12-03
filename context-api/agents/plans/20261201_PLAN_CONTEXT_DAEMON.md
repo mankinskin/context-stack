@@ -661,6 +661,7 @@ into them.
 | Token comparison | the existing `constant_time_eq` (`routes.rs:206`), on the token hashes | — |
 | Browser attacks on loopback (DNS rebinding, cross-site requests) | the existing origin and host guard (`routes.rs:236`) on every public listener, including `/v1/mcp` | D3b, D7 |
 | One tenant acting as another | the tenant secret is random (128 bits), sent only in the `Authorization` header, and bound to the connection's scope and token; `status` shows names and short public ids, never the secret; lease operations check the caller's tenant | D1, D3 |
+| An MCP session used with another client's token | a session belongs to the token that created it (the tenant is bound to it, §5.2): a request for that session id with another token gets `404` like an unknown session, `DELETE` included; a revoked token ends its sessions and closes their streams | D7 |
 | Client scope over admin operations | `shutdown`, `configure`, `listen`, `unlisten`, `token` and the log tail only through the socket; `delete` on public listeners (REST and `/v1/mcp`) only with the token's `delete` permission | D3b, D7 |
 | Trace-log commands read and delete files | decision: trace-log commands are admin-scope only, and log file names are single `.log` components inside the log directory | D3b |
 | Denial of service by a tenant | exclusive leases expire (`exclusive-idle`); at most N queued writes per tenant (default 4); the existing `--max-body` and `render_cap` stay daemon-wide limits | D2, D3 |
@@ -1435,6 +1436,77 @@ What D7 and DOC rely on:
   `McpConfig { daemon: Off }`). They need `context-http` next to the binary
   (built on demand by the test if absent). Unloaded graphs disappear from
   the daemon's `status`.
+
+**D7 (MCP over HTTP) — done.** Files: `context-http/src/{mcp,routes,state,daemon,lib}.rs`
+(`mcp.rs` is new), `context-http/Cargo.toml` (adds `context-mcp` and `rmcp`
+with the streamable-HTTP server transport; `cargo tree -p context-mcp -e
+normal` has no `context-http`), `context-mcp/src/server.rs`, test
+`context-http/tests/mcp_http.rs`. What DOC relies on:
+- **Route.** `/v1/mcp` (any method) is in the shared route table, so the
+  socket (admin scope, `identify`) and every public listener (`auth` with a
+  client token, then the origin and host guard) serve it. rmcp's own host
+  check is off (the listener's guard decides); its body limit is `--max-body`
+  and its SSE keep-alive is the daemon's keep-alive.
+- **Sessions are tenants.** `initialize` registers a tenant of kind
+  `mcp-http` through the same `AppState::register` as `hello` (bound to the
+  request's token; name `mcp-http:<token name>`, on the socket `mcp-http`,
+  pid 0); the `Mcp-Session-Id` is the tenant secret. The `Authorization`
+  header carries the client token on every request, never the session id.
+  `Sessions` is the rmcp session manager over rmcp's local session workers
+  with their own keep-alive off, so only the host's tenant rule ends a
+  session (§5.2): the `GET` stream is the tenant's event channel
+  (`Host::open_channel`, closed when the stream is dropped), every request
+  counts as activity, `DELETE` ends the tenant and releases its leases
+  before it answers `202`, and an ended session (`DELETE`, idle, revoked
+  token, daemon exit) is `404` for `POST`, `GET` and `DELETE`, after which
+  `initialize` starts a new one. The reaper tick also removes sessions whose
+  tenant ended, so their workers and streams stop; a revoked token or a
+  stopped listener also cuts the streams of its requests; the exit sequence
+  ends all sessions after the WebSockets close. A session id with another
+  token than its creator's is `404` (§5.10).
+- **Tools.** `ContextServer::for_backend` (new, on a template built once) is
+  built per rmcp `get_service` call over the session's backend: commands go
+  through `AppState::execute_blocking` (the code of `execute_as`, now shared:
+  token permission, trace-log refusal, log line), so `delete` and overwrites
+  need the token's `delete` permission, writes `write`, and on the socket
+  every command runs. `McpConfig` is the daemon's: `allow_delete` on (the
+  tool is listed; the token decides), `allow_fs` off, the stdio defaults for
+  `--max-output`, the daemon's `--render-cap`. `ContextServer::without_files`
+  (new) removes the `files` property from every tool schema; a `files`
+  argument sent anyway is refused (`forbidden`). The tool list otherwise
+  equals the stdio server's (same descriptions).
+  `context_open_graph`/`context_close_graph` are controls of the session's
+  tenant within the token's permissions (`lease`, `release`, `close`);
+  `context_daemon` reports `status` (as the token may see it) and answers
+  `start` the same way; `stop` is refused (use the socket).
+- **Events.** Read progress and waits reach the client as
+  `notifications/progress` of its call (a progress token is needed, as with
+  stdio), delivered by rmcp on that call's stream. The `GET` stream is the
+  tenant's liveness: the host's other events for the tenant (`graph_changed`,
+  `saved`, `graph_busy`) are not forwarded as MCP messages, since the plan
+  defines no MCP form for them (not invented); the stream carries rmcp's
+  priming event and keep-alives.
+- **Protocol versions.** `initialize` always creates a session (rmcp serves
+  it statefully). A client that negotiates only the stateless 2026-07-28
+  protocol has no session: its requests run as anonymous callers with the
+  token's permissions (an implicit lease per request).
+- **Choices where the plan was open.** Tenant name and pid as above (the
+  client's `clientInfo` is not available when the tenant is registered, and
+  `Host` cannot rename); the session is created before the handshake, and a
+  session without `initialize` ends by rmcp's 60 s init timeout.
+- Tests: `tests/mcp_http.rs`, one per D7 bullet of §8: initialize, list and
+  `context_search` with rmcp's client over the socket and over a listener
+  with a token; missing, unknown and revoked tokens and foreign `Origin`
+  values; the tool list against a stdio `ContextServer` (equal after
+  removing `files`) and `files` refused; `delete` and overwrite without the
+  `delete` permission, writes without `write`; a read through `/v1/mcp` seen
+  by a stdio-mode tenant (`DaemonMode::Connect`) without a reload, with
+  progress notifications at the rmcp client; `DELETE` releasing the leases
+  at once and 404 afterwards; the idle session ending after a shortened
+  `lease-idle` (404, then a new `initialize` works); an open `GET` stream
+  keeping session and pinned lease alive for four `lease-idle` periods, and
+  the session ending after the stream closes; the daemon exiting with a
+  stream open.
 
 ## 11. Follow-ups
 
