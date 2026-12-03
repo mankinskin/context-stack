@@ -340,6 +340,9 @@ fn error_response(
             kind,
             message,
             hint,
+            hints: Vec::new(),
+            holder: None,
+            eta_ms: None,
         }),
     }
 }

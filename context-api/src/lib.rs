@@ -20,6 +20,7 @@ mod base64;
 #[cfg(feature = "client")]
 pub mod client;
 pub mod command;
+pub mod control;
 pub mod error;
 pub mod event;
 mod ops;
@@ -44,6 +45,29 @@ pub use self::{
         Outcome,
         Request,
         Response,
+    },
+    control::{
+        Control,
+        ControlOutcome,
+        ControlReply,
+        ControlRequest,
+        ControlResponse,
+        DaemonInfo,
+        DaemonSave,
+        DaemonSettings,
+        DaemonStatus,
+        GraphStatus,
+        LeaseInfo,
+        LeaseMode,
+        ListenerInfo,
+        PROTOCOL_VERSION,
+        QueueEntry,
+        TenantInfo,
+        TenantKind,
+        TokenEntry,
+        TokenPermission,
+        WaitHolder,
+        WaitReason,
     },
     error::{
         ApiError,

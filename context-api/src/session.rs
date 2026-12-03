@@ -486,6 +486,8 @@ impl Session {
             if Arc::strong_count(slot) > 1 {
                 return Err(ApiError::Busy {
                     graph: location.name.clone(),
+                    holder: None,
+                    eta_ms: None,
                 });
             }
             graphs.remove(&location.path);

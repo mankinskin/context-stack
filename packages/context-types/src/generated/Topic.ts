@@ -3,4 +3,4 @@
 /**
  * Event topics a client can subscribe to.
  */
-export type Topic = "graph_changed" | "read_progress" | "saved";
+export type Topic = "graph_changed" | "read_progress" | "saved" | "wait";

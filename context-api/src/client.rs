@@ -84,6 +84,9 @@ fn error(
         kind,
         message: message.into(),
         hint,
+        hints: Vec::new(),
+        holder: None,
+        eta_ms: None,
     }
 }
 

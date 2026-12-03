@@ -235,6 +235,8 @@ impl GraphStore {
         ApiError::Locked {
             graph: location.name.clone(),
             holder: self.server(location).map(|info| info.url),
+            pid: None,
+            eta_ms: None,
         }
     }
 

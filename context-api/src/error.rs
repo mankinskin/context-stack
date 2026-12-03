@@ -12,7 +12,10 @@ use serde::{
     Serialize,
 };
 
-use crate::ts_export;
+use crate::{
+    control::WaitHolder,
+    ts_export,
+};
 
 /// Errors of every command.
 #[derive(Debug, thiserror::Error)]
@@ -24,13 +27,48 @@ pub enum ApiError {
     GraphExists { graph: String },
 
     /// Another process holds the graph's lock; `holder` is the server URL
-    /// from the graph's discovery file, if one is running.
+    /// from the graph's discovery file, if one is running, `pid` the
+    /// holding process if the kernel names it. `eta_ms` is absent when the
+    /// wait cannot be estimated.
     #[error("graph '{graph}' is locked by another process{}", holder.as_ref().map(|h| format!(" (server {h})")).unwrap_or_default())]
-    Locked { graph: String, holder: Option<String> },
+    Locked {
+        graph: String,
+        holder: Option<String>,
+        pid: Option<u32>,
+        eta_ms: Option<u64>,
+    },
 
-    /// Another command of this session uses the graph.
+    /// Another command or tenant uses the graph.
     #[error("graph '{graph}' is in use by another command; retry when it finishes")]
-    Busy { graph: String },
+    Busy {
+        graph: String,
+        holder: Option<WaitHolder>,
+        eta_ms: Option<u64>,
+    },
+
+    /// The graph is being closed (daemon); the next request loads it again.
+    #[error("graph '{graph}' is being closed; retry to load it again")]
+    Closed { graph: String, eta_ms: Option<u64> },
+
+    /// The requested store daemon cannot be reached or started.
+    #[error("daemon unavailable for store {store}: {reason}")]
+    DaemonUnavailable {
+        store: String,
+        reason: String,
+        hints: Vec<String>,
+    },
+
+    /// The daemon speaks another protocol version than the client.
+    #[error("daemon incompatible: daemon {daemon}, client {client}")]
+    DaemonIncompatible {
+        daemon: String,
+        client: String,
+        hints: Vec<String>,
+    },
+
+    /// The tenant secret is unknown or its tenant has ended.
+    #[error("unknown tenant: it has ended or never registered")]
+    UnknownTenant,
 
     /// A row-model workspace directory from before the positioned stack.
     #[error("'{graph}' is a legacy workspace; re-create the graph from its source text with `context-cli create`")]
@@ -94,6 +132,14 @@ ts_export! {
         Io,
         Unsupported,
         Internal,
+        /// The graph is being closed by the daemon.
+        Closed,
+        DaemonUnavailable,
+        DaemonIncompatible,
+        UnknownTenant,
+        /// A kind this version does not know (a newer peer).
+        #[serde(other)]
+        Unknown,
     }
 }
 
@@ -116,6 +162,10 @@ impl ApiError {
             ApiError::Log(_) => ErrorKind::Io,
             ApiError::Unsupported(_) => ErrorKind::Unsupported,
             ApiError::Internal(_) => ErrorKind::Internal,
+            ApiError::Closed { .. } => ErrorKind::Closed,
+            ApiError::DaemonUnavailable { .. } => ErrorKind::DaemonUnavailable,
+            ApiError::DaemonIncompatible { .. } => ErrorKind::DaemonIncompatible,
+            ApiError::UnknownTenant => ErrorKind::UnknownTenant,
         }
     }
 
@@ -131,6 +181,39 @@ impl ApiError {
                 "render a subgraph with --root \"<text>\" [--depth N], or pass --force"
                     .into(),
             ),
+            _ => self.hints().into_iter().next(),
+        }
+    }
+
+    /// All instructions for the user (empty if there are none).
+    pub fn hints(&self) -> Vec<String> {
+        match self {
+            ApiError::DaemonUnavailable { hints, .. }
+            | ApiError::DaemonIncompatible { hints, .. } => hints.clone(),
+            ApiError::UnknownTenant =>
+                vec!["register again with `hello`".into()],
+            _ => Vec::new(),
+        }
+    }
+
+    /// The estimated wait in milliseconds, if known.
+    pub fn eta_ms(&self) -> Option<u64> {
+        match self {
+            ApiError::Locked { eta_ms, .. }
+            | ApiError::Busy { eta_ms, .. }
+            | ApiError::Closed { eta_ms, .. } => *eta_ms,
+            _ => None,
+        }
+    }
+
+    /// Who the request waits for, if known.
+    pub fn holder(&self) -> Option<WaitHolder> {
+        match self {
+            ApiError::Busy { holder, .. } => holder.clone(),
+            ApiError::Locked { pid: Some(pid), .. } => Some(WaitHolder {
+                pid: Some(*pid),
+                ..WaitHolder::default()
+            }),
             _ => None,
         }
     }
@@ -144,6 +227,18 @@ ts_export! {
         pub message: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub hint: Option<String>,
+        /// All instructions; `hint` is the first. Absent from older peers.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "ts-gen", ts(as = "Option<Vec<String>>", optional))]
+        pub hints: Vec<String>,
+        /// Who the request waits for (`Busy`, `Locked`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts-gen", ts(optional))]
+        pub holder: Option<WaitHolder>,
+        /// Estimated wait in milliseconds; absent when unknown.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts-gen", ts(type = "number | null"))]
+        pub eta_ms: Option<u64>,
     }
 }
 
@@ -153,6 +248,9 @@ impl From<&ApiError> for ErrorResponse {
             kind: err.kind(),
             message: err.to_string(),
             hint: err.hint(),
+            hints: err.hints(),
+            holder: err.holder(),
+            eta_ms: err.eta_ms(),
         }
     }
 }
@@ -163,8 +261,14 @@ impl fmt::Display for ErrorResponse {
         f: &mut fmt::Formatter<'_>,
     ) -> fmt::Result {
         write!(f, "{}", self.message)?;
-        if let Some(hint) = &self.hint {
-            write!(f, "\nhint: {hint}")?;
+        if self.hints.is_empty() {
+            if let Some(hint) = &self.hint {
+                write!(f, "\nhint: {hint}")?;
+            }
+        } else {
+            for hint in &self.hints {
+                write!(f, "\nhint: {hint}")?;
+            }
         }
         Ok(())
     }

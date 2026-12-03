@@ -83,12 +83,19 @@ use crate::{
 pub fn status_for(kind: ErrorKind) -> StatusCode {
     match kind {
         ErrorKind::NotFound => StatusCode::NOT_FOUND,
-        ErrorKind::AlreadyExists | ErrorKind::Locked => StatusCode::CONFLICT,
+        ErrorKind::AlreadyExists | ErrorKind::Locked | ErrorKind::Closed =>
+            StatusCode::CONFLICT,
+        ErrorKind::UnknownTenant => StatusCode::NOT_FOUND,
+        ErrorKind::DaemonUnavailable | ErrorKind::DaemonIncompatible =>
+            StatusCode::SERVICE_UNAVAILABLE,
         ErrorKind::InvalidInput => StatusCode::BAD_REQUEST,
         ErrorKind::Forbidden => StatusCode::FORBIDDEN,
         ErrorKind::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
         ErrorKind::Unsupported => StatusCode::NOT_IMPLEMENTED,
-        ErrorKind::Corrupt | ErrorKind::Io | ErrorKind::Internal =>
+        ErrorKind::Corrupt
+        | ErrorKind::Io
+        | ErrorKind::Internal
+        | ErrorKind::Unknown =>
             StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
@@ -160,6 +167,9 @@ pub(crate) fn error(
         kind,
         message: message.into(),
         hint: None,
+        hints: Vec::new(),
+        holder: None,
+        eta_ms: None,
     }
 }
 

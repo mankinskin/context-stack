@@ -167,6 +167,11 @@ impl Shared {
                 }
             },
             Event::Lagged { .. } => {},
+            // Wait rendering comes with the daemon connection.
+            Event::Wait { .. }
+            | Event::WaitEnd { .. }
+            | Event::GraphBusy { .. }
+            | Event::Unknown => return,
         }
         drop(own);
         if self.events.load(Ordering::SeqCst) {
@@ -199,6 +204,10 @@ fn event_line(event: &Event) -> String {
         } => format!(
             "[event] read_progress {graph}: input {input}, {chars}/{total} chars"
         ),
+        Event::Wait { graph, .. } => format!("[event] wait {graph}"),
+        Event::WaitEnd { graph, .. } => format!("[event] wait_end {graph}"),
+        Event::GraphBusy { graph, .. } => format!("[event] graph_busy {graph}"),
+        Event::Unknown => "[event] unknown".into(),
     }
 }
 

@@ -5,7 +5,13 @@ use serde::{
     Serialize,
 };
 
-use crate::ts_export;
+use crate::{
+    control::{
+        WaitHolder,
+        WaitReason,
+    },
+    ts_export,
+};
 
 ts_export! {
     /// Event topics a client can subscribe to.
@@ -15,6 +21,8 @@ ts_export! {
         GraphChanged,
         ReadProgress,
         Saved,
+        /// `wait`, `wait_end` and `graph_busy`.
+        Wait,
     }
 
     /// Phase of a running read reported by [`Event::ReadProgress`].
@@ -83,6 +91,46 @@ ts_export! {
             #[cfg_attr(feature = "ts-gen", ts(type = "number"))]
             skipped: u64,
         },
+        /// The request waits for a lock; repeated when the estimate changes
+        /// by more than 10 %, at most once per second.
+        Wait {
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[cfg_attr(feature = "ts-gen", ts(type = "number | null"))]
+            request_id: Option<u64>,
+            graph: String,
+            reason: WaitReason,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[cfg_attr(feature = "ts-gen", ts(optional))]
+            holder: Option<WaitHolder>,
+            /// Writers ahead of this request in the graph's queue.
+            position: usize,
+            /// Estimated wait in milliseconds; absent when unknown.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[cfg_attr(feature = "ts-gen", ts(type = "number | null"))]
+            eta_ms: Option<u64>,
+            /// When the wait began (Unix milliseconds).
+            #[cfg_attr(feature = "ts-gen", ts(type = "number"))]
+            since: u64,
+        },
+        /// The wait of `request_id` ended (granted, failed or abandoned).
+        WaitEnd {
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[cfg_attr(feature = "ts-gen", ts(type = "number | null"))]
+            request_id: Option<u64>,
+            graph: String,
+        },
+        /// Sent to all tenants leasing the graph when a write or an
+        /// exclusive lease starts.
+        GraphBusy {
+            graph: String,
+            holder: WaitHolder,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[cfg_attr(feature = "ts-gen", ts(type = "number | null"))]
+            eta_ms: Option<u64>,
+        },
+        /// An event this version does not know (a newer peer); ignore it.
+        #[serde(other)]
+        Unknown,
     }
 }
 
@@ -92,7 +140,9 @@ impl Event {
             Event::ReadProgress { .. } => Some(Topic::ReadProgress),
             Event::GraphChanged { .. } => Some(Topic::GraphChanged),
             Event::Saved { .. } => Some(Topic::Saved),
-            Event::Lagged { .. } => None,
+            Event::Wait { .. } | Event::WaitEnd { .. } | Event::GraphBusy { .. } =>
+                Some(Topic::Wait),
+            Event::Lagged { .. } | Event::Unknown => None,
         }
     }
 
@@ -100,8 +150,11 @@ impl Event {
         match self {
             Event::ReadProgress { graph, .. }
             | Event::GraphChanged { graph, .. }
-            | Event::Saved { graph, .. } => Some(graph),
-            Event::Lagged { .. } => None,
+            | Event::Saved { graph, .. }
+            | Event::Wait { graph, .. }
+            | Event::WaitEnd { graph, .. }
+            | Event::GraphBusy { graph, .. } => Some(graph),
+            Event::Lagged { .. } | Event::Unknown => None,
         }
     }
 }

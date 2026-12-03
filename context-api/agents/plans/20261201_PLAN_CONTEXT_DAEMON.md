@@ -802,7 +802,29 @@ Any step that fails is reported with the output of
 
 ## 10. Results
 
-(to be filled during implementation)
+**D1 (protocol types) — done.** `context-api/src/control.rs` holds
+`PROTOCOL_VERSION`, `Control`/`ControlReply` (tags `control`/`reply`),
+`ControlRequest`/`ControlResponse`, tenant, lease, token, status and
+`WaitHolder`/`WaitReason` types. `Event` gains `Wait`, `WaitEnd`,
+`GraphBusy` and `Unknown`; `ErrorKind` gains `Closed`, `DaemonUnavailable`,
+`DaemonIncompatible`, `UnknownTenant` and `Unknown` (all `#[serde(other)]`).
+`ApiError` gains `Closed`, `DaemonUnavailable`, `DaemonIncompatible`,
+`UnknownTenant`, and `holder`/`eta_ms`/`pid` fields on `Busy`/`Locked`;
+`ErrorResponse` gains optional `hints`, `holder`, `eta_ms` (old wire shapes
+unchanged). Choices where the plan was open:
+- A `lease` control is always pinned (§5.3), so `LeaseMode` has only
+  `shared|exclusive`; `ttl_ms` is its optional ttl and the reply has
+  `pinned` and `capped`.
+- Durations are `*_ms`, times `since`/`started_at` are Unix milliseconds;
+  `configure` uses `graph_idle_ms`, `idle_exit_ms`, `save`
+  (`on_read|interval|manual`); `listen.cors` is a list of origins.
+- `Busy` keeps `ErrorKind::Locked` on the wire; `since` of a holder is not
+  in errors, only in `wait` events and queue entries.
+- Wire-additive TS changes: one-line unions (`ErrorKind`, `Topic`, `Event`)
+  and `ErrorResponse` gain members.
+- Tenant secrets and token values are plain strings; D3 must keep them out of
+  logs. `context-http` maps the new kinds to 409/404/503, the CLI shell
+  ignores the new events until D4.
 
 ## 11. Follow-ups
 

@@ -40,6 +40,9 @@ impl CliError {
                 kind,
                 message: message.into(),
                 hint: None,
+                hints: Vec::new(),
+                holder: None,
+                eta_ms: None,
             },
             exit: exit_code(kind),
         }
