@@ -187,6 +187,72 @@ fn test_delete_log_not_found() {
 }
 
 #[test]
+fn test_log_commands_reject_file_names_that_are_not_plain_log_names() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("logs");
+    fs::create_dir(&dir).unwrap();
+    let victim = tmp.path().join("victim.log");
+    fs::write(&victim, SAMPLE_LOG).unwrap();
+    write_test_log(&dir, "ok.log", SAMPLE_LOG);
+    write_test_log(&dir, "notes.txt", SAMPLE_LOG);
+    let absolute = victim.to_str().unwrap().to_string();
+
+    for name in [
+        absolute.as_str(),
+        "../victim.log",
+        "sub/../ok.log",
+        "sub/ok.log",
+        "..\\victim.log",
+        "./ok.log",
+        "..",
+        ".",
+        ".log",
+        "notes.txt",
+        "ok",
+        "",
+    ] {
+        assert!(
+            matches!(get_log(&dir, name, None, 10, 0), Err(LogError::InvalidFilename { .. })),
+            "get_log {name:?}"
+        );
+        assert!(
+            matches!(query_log(&dir, name, ".", 10), Err(LogError::InvalidFilename { .. })),
+            "query_log {name:?}"
+        );
+        assert!(
+            matches!(analyze_log(&dir, name), Err(LogError::InvalidFilename { .. })),
+            "analyze_log {name:?}"
+        );
+        assert!(
+            matches!(delete_log(&dir, name), Err(LogError::InvalidFilename { .. })),
+            "delete_log {name:?}"
+        );
+    }
+    assert!(victim.exists(), "nothing outside the log directory was deleted");
+    assert!(dir.join("notes.txt").exists());
+
+    assert_eq!(get_log(&dir, "ok.log", None, 10, 0).unwrap().1, 3);
+    delete_log(&dir, "ok.log").unwrap();
+    assert!(!dir.join("ok.log").exists());
+    assert!(matches!(delete_log(&dir, "ok.log"), Err(LogError::FileNotFound { .. })));
+}
+
+#[cfg(unix)]
+#[test]
+fn test_log_file_symlink_out_of_the_log_directory_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("logs");
+    fs::create_dir(&dir).unwrap();
+    let victim = tmp.path().join("victim.log");
+    fs::write(&victim, SAMPLE_LOG).unwrap();
+    std::os::unix::fs::symlink(&victim, dir.join("link.log")).unwrap();
+
+    assert!(matches!(get_log(&dir, "link.log", None, 10, 0), Err(LogError::InvalidFilename { .. })));
+    assert!(matches!(delete_log(&dir, "link.log"), Err(LogError::InvalidFilename { .. })));
+    assert!(victim.exists());
+}
+
+#[test]
 fn test_delete_logs_all() {
     let tmp = TempDir::new().unwrap();
     write_test_log(tmp.path(), "a.log", "{}");

@@ -662,6 +662,7 @@ into them.
 | Browser attacks on loopback (DNS rebinding, cross-site requests) | the existing origin and host guard (`routes.rs:236`) on every public listener, including `/v1/mcp` | D3b, D7 |
 | One tenant acting as another | the tenant secret is random (128 bits), sent only in the `Authorization` header, and bound to the connection's scope and token; `status` shows names and short public ids, never the secret; lease operations check the caller's tenant | D1, D3 |
 | Client scope over admin operations | `shutdown`, `configure`, `listen`, `unlisten`, `token` and the log tail only through the socket; `delete` on public listeners (REST and `/v1/mcp`) only with the token's `delete` permission | D3b, D7 |
+| Trace-log commands read and delete files | decision: trace-log commands are admin-scope only, and log file names are single `.log` components inside the log directory | D3b |
 | Denial of service by a tenant | exclusive leases expire (`exclusive-idle`); at most N queued writes per tenant (default 4); the existing `--max-body` and `render_cap` stay daemon-wide limits | D2, D3 |
 | Information about other tenants | events and `status` reveal tenant names, request kinds, input lengths and estimates, never input text; public clients see only graphs they lease | D3 |
 | Log contents | `.daemon.log` (mode 0600) records requests by kind, graph and size, never input text or tokens; error hints include its tail only for socket clients | D3, D4 |
@@ -1090,6 +1091,7 @@ Decisions:
   /v1/daemon/tokens`, `DELETE /v1/daemon/tokens/{name}`. A loopback listener
   also answers only loopback `Host` names (DNS rebinding) besides the origin
   check, now that a token is always required.
+- **Trace logs.** Decision: trace-log commands are admin-scope only (403 on every public listener, any token), and log file names are single `.log` components inside the log directory (no separators, `.` or `..`, checked again after canonicalizing).
 - **Idle exit.** A daemon with at least one public listener never exits when
   idle (`serve` is a listener of the daemon, so it never exits idle); after
   the last `unlisten` the normal `idle-exit` applies again. The check is

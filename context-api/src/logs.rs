@@ -11,7 +11,11 @@ mod tests;
 use std::{
     collections::HashMap,
     fs,
-    path::Path,
+    path::{
+        Component,
+        Path,
+        PathBuf,
+    },
 };
 
 use crate::{
@@ -33,6 +37,52 @@ pub use cleanup::{
     delete_log,
     delete_logs,
 };
+
+/// Check that `filename` is a single plain `*.log` path component.
+fn validate_filename(filename: &str) -> Result<(), LogError> {
+    let invalid = |reason: &str| LogError::InvalidFilename {
+        filename: filename.to_string(),
+        reason: reason.to_string(),
+    };
+    if filename.is_empty() {
+        return Err(invalid("it is empty"));
+    }
+    if filename.contains(['/', '\\', '\0']) {
+        return Err(invalid("it must be a file name, not a path"));
+    }
+    let mut components = Path::new(filename).components();
+    match (components.next(), components.next()) {
+        (Some(Component::Normal(_)), None) => {},
+        _ => return Err(invalid("it must be a plain file name")),
+    }
+    if !filename.ends_with(".log") || filename == ".log" {
+        return Err(invalid("it must end in '.log'"));
+    }
+    Ok(())
+}
+
+/// The path of the log file `filename` in `log_dir`, for reading or
+/// deleting. Every log command that names a file goes through here: the
+/// name is validated, and the resolved path must stay inside the log
+/// directory (symlinks included).
+pub(crate) fn resolve_log_file(
+    log_dir: &Path,
+    filename: &str,
+) -> Result<PathBuf, LogError> {
+    validate_filename(filename)?;
+    let not_found = || LogError::FileNotFound {
+        filename: filename.to_string(),
+    };
+    let canonical_dir = fs::canonicalize(log_dir).map_err(|_| not_found())?;
+    let path = fs::canonicalize(log_dir.join(filename)).map_err(|_| not_found())?;
+    if !path.starts_with(&canonical_dir) {
+        return Err(LogError::InvalidFilename {
+            filename: filename.to_string(),
+            reason: "it resolves outside the log directory".to_string(),
+        });
+    }
+    Ok(path)
+}
 
 /// List log files in a directory, optionally filtering by pattern.
 pub fn list_logs(
@@ -140,12 +190,7 @@ pub fn get_log(
     limit: usize,
     offset: usize,
 ) -> Result<(Vec<LogEntryInfo>, usize), LogError> {
-    let path = log_dir.join(filename);
-    if !path.exists() {
-        return Err(LogError::FileNotFound {
-            filename: filename.to_string(),
-        });
-    }
+    let path = resolve_log_file(log_dir, filename)?;
 
     let content = fs::read_to_string(&path).map_err(LogError::IoError)?;
     let parser = LogParser::new();
@@ -178,12 +223,7 @@ pub fn query_log(
     query: &str,
     limit: usize,
 ) -> Result<(Vec<LogEntryInfo>, usize), LogError> {
-    let path = log_dir.join(filename);
-    if !path.exists() {
-        return Err(LogError::FileNotFound {
-            filename: filename.to_string(),
-        });
-    }
+    let path = resolve_log_file(log_dir, filename)?;
 
     let content = fs::read_to_string(&path).map_err(LogError::IoError)?;
     let parser = LogParser::new();
@@ -215,12 +255,7 @@ pub fn analyze_log(
     log_dir: &Path,
     filename: &str,
 ) -> Result<LogAnalysis, LogError> {
-    let path = log_dir.join(filename);
-    if !path.exists() {
-        return Err(LogError::FileNotFound {
-            filename: filename.to_string(),
-        });
-    }
+    let path = resolve_log_file(log_dir, filename)?;
 
     let content = fs::read_to_string(&path).map_err(LogError::IoError)?;
     let parser = LogParser::new();

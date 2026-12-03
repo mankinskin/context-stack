@@ -1261,6 +1261,26 @@ async fn client_tokens_cannot_use_admin_controls() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn client_tokens_cannot_use_trace_log_commands() {
+    let daemon = TestDaemon::start_with(|_| {}).await;
+    let addr = listen(&daemon.sock).await;
+    let token = issue(&daemon.sock, "all", &["query", "write", "delete"]).await;
+    let victim = daemon.dir.path().join("victim.log");
+    std::fs::write(&victim, "keep").unwrap();
+    for request in [
+        json!({ "command": "get_log", "graph": "g", "filename": victim.to_str().unwrap() }),
+        json!({ "command": "get_log", "graph": "g", "filename": "a.log" }),
+        json!({ "command": "delete_log", "graph": "g", "filename": victim.to_str().unwrap() }),
+        json!({ "command": "delete_log", "graph": "g", "filename": "a.log" }),
+    ] {
+        let (code, reply) = post(&addr, "/v1/execute", Some(&token), request).await;
+        assert_eq!((code, error_kind(&reply)), (403, "forbidden"), "{reply}");
+    }
+    assert!(victim.exists());
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn per_client_tokens_work_independently_and_revocation_ends_tenants() {
     let daemon = TestDaemon::start_with(|_| {}).await;
     let sock = daemon.sock.clone();

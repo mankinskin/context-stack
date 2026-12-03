@@ -158,7 +158,8 @@ impl ApiError {
             ApiError::Corrupt { .. } => ErrorKind::Corrupt,
             ApiError::Io(_) => ErrorKind::Io,
             ApiError::Log(LogError::FileNotFound { .. }) => ErrorKind::NotFound,
-            ApiError::Log(LogError::QueryError(_)) => ErrorKind::InvalidInput,
+            ApiError::Log(LogError::QueryError(_) | LogError::InvalidFilename { .. }) =>
+                ErrorKind::InvalidInput,
             ApiError::Log(_) => ErrorKind::Io,
             ApiError::Unsupported(_) => ErrorKind::Unsupported,
             ApiError::Internal(_) => ErrorKind::Internal,
@@ -279,6 +280,9 @@ impl fmt::Display for ErrorResponse {
 pub enum LogError {
     #[error("log file not found: '{filename}'")]
     FileNotFound { filename: String },
+
+    #[error("invalid log file name '{filename}': {reason}")]
+    InvalidFilename { filename: String, reason: String },
 
     #[error("log I/O error: {0}")]
     IoError(#[from] std::io::Error),

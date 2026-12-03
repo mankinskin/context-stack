@@ -3,6 +3,7 @@ use std::{
     path::Path,
 };
 
+use super::resolve_log_file;
 use crate::{
     error::LogError,
     types::logs::LogDeleteResult,
@@ -13,12 +14,7 @@ pub fn delete_log(
     log_dir: &Path,
     filename: &str,
 ) -> Result<(), LogError> {
-    let path = log_dir.join(filename);
-    if !path.exists() {
-        return Err(LogError::FileNotFound {
-            filename: filename.to_string(),
-        });
-    }
+    let path = resolve_log_file(log_dir, filename)?;
     fs::remove_file(&path).map_err(LogError::IoError)?;
     Ok(())
 }

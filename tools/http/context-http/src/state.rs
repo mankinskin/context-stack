@@ -174,6 +174,15 @@ impl Access {
     }
 }
 
+/// Whether `command` is one of the trace-log commands, which read and
+/// delete files in the daemon's store and are admin-scope only.
+fn is_log_command(command: &Command) -> bool {
+    matches!(
+        command.name(),
+        "list_logs" | "get_log" | "query_log" | "analyze_log" | "search_logs" | "delete_log" | "delete_logs"
+    )
+}
+
 /// The permission a client token needs for a graph command.
 fn command_permission(command: &Command) -> TokenPermission {
     match command {
@@ -579,6 +588,20 @@ impl AppState {
         wait_ms: Option<u64>,
     ) -> Response {
         let id = request.id;
+        if access.scope == Scope::Client && is_log_command(&request.command) {
+            tracing::info!(
+                tenant = %self.caller_label(caller),
+                command = request.command.name(),
+                "request refused: trace-log commands are served on the store socket only"
+            );
+            return Response {
+                id,
+                outcome: context_api::Outcome::Error(error(
+                    ErrorKind::Forbidden,
+                    "trace-log commands are served on the store socket only (not on public listeners)",
+                )),
+            };
+        }
         if let Err(error) = access.check(Some(command_permission(&request.command))) {
             tracing::info!(
                 tenant = %self.caller_label(caller),
