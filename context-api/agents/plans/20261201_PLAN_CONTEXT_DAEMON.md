@@ -1,6 +1,6 @@
 # Plan: multi-tenant graph daemon and usable transports
 
-**Date:** 2026-12-01 · **Status:** 📋 ready ·
+**Date:** 2026-12-01 · **Status:** ✅ done (2026-12-03, §10); the manual VS Code check (§9) is pending ·
 **Builds on:** [20261202_PLAN_TRANSPORT_SCOPE](20261202_PLAN_TRANSPORT_SCOPE.md)
 (done: transport-side graph algorithms removed, shell fixed) ·
 **Scope:** transports only: `context-api` (session, store, client,
@@ -1523,6 +1523,18 @@ normal` has no `context-http`), `context-mcp/src/server.rs`, test
   session id is refused as a bearer credential on `/v1/execute` and `/v1/mcp`,
   and without the token it gives no access.
 
+**DOC — done.** The READMEs of `context-api`, `context-cli`, `context-http`
+and `context-mcp`, and `04_CLIENT_SHELL.md` and `05_MCP.md`, describe the
+store daemon and its lifetime, the `--daemon` modes (CLI default `auto`,
+`context-mcp` and `context-cli mcp` `start`), the daemon hosts, the error
+hints, `context-cli daemon start|stop|status|run`, per-client tokens and their
+`query`/`write`/`delete` permissions, `/v1/mcp` (sessions, `GET`, `DELETE`,
+`404`, no `files`), the `.mcp.json` setup and the `?token=` deprecation
+(removed in the next release). `PROTOCOL_VERSION` stays 1. Every flag, route
+and tool name was checked against the binaries' `--help`, the route table and
+the tool definitions. The `context-mcp` README's lock statement (P6) is
+replaced by the lease and file-lock behaviour.
+
 ## 11. Follow-ups
 
 - Remove the server URL of `ApiError::Locked`'s `holder`, which nothing
@@ -1531,3 +1543,11 @@ normal` has no `context-http`), `context-mcp/src/server.rs`, test
 - Remove the deprecated `?token=` query parameter of `/v1/ws`
   (`routes.rs:293`) in the release after this plan ships (§5.6, §5.10).
 - Windows named pipes for the daemon modes (§5.1).
+- `context-cli mcp --help` prints `--daemon` `[default: auto]`, but the mode
+  is `start` unless `--daemon` or `CONTEXT_DAEMON` is given (`args/mod.rs`,
+  `mcp.rs`). Make the clap default and the code agree.
+- The root `README.md` still shows `context-cli search notes "brown fox" --view
+  occurrences` (removed view) and describes `serve` as the server that later
+  commands use; it is outside §7's list.
+- `context-cli mcp --allow-fs` help says "(local mode)", but proxy mode reads
+  `files` under it too (the context-cli README's MCP section).

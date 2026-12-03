@@ -86,8 +86,13 @@ daemon with the admin scope.
 - Credentials travel in `Authorization: Bearer <credential>` (a token, or the
   tenant secret of `hello` afterwards) or, on `/v1/ws` from a browser, in
   `Sec-WebSocket-Protocol: context.v1, context.bearer.<credential>`. The
-  deprecated `?token=` of `/v1/ws` still authenticates, logs a warning (never
-  the value) and will be removed.
+  deprecated `?token=` of `/v1/ws` on a public listener still authenticates a
+  client token and logs a warning (never the value); it is removed in the next
+  release. The socket and the other routes ignore it.
+- An MCP session of `/v1/mcp` is a tenant bound to the token that created it:
+  the `Authorization` header carries the token on every request. The
+  `Mcp-Session-Id` header only selects the session. It is not a credential,
+  and sent as a bearer credential it is refused.
 
 ## Routes
 
@@ -98,6 +103,7 @@ All routes are under `/v1`. Unless noted, the body is the `Response` JSON
 |---|---|
 | `POST /v1/execute` | body `Request` (`{"id":1,"command":"info","graph":"g"}`) → `Response`; every command, including the log commands |
 | `GET /v1/ws` | WebSocket, see below |
+| `POST`, `GET`, `DELETE /v1/mcp` | MCP over streamable HTTP, see [MCP over HTTP](#mcp-over-http-v1mcp) |
 | `GET /v1/health` | `{"status":"ok","version":..,"build_id":..,"protocol":1,"pid":..,"started_at":..,"graphs_open":[..]}` (no auth) |
 | `GET /v1/graphs` | `list` |
 | `GET /v1/graphs/{g}` | `info` |
@@ -144,7 +150,7 @@ curl -s -H "Authorization: Bearer $CONTEXT_TOKEN" $URL/v1/graphs
 
 Text frames, one JSON message per frame. Authentication: the
 `Authorization: Bearer` header, or the subprotocol `context.bearer.<credential>`
-(browsers); `?token=` is deprecated.
+(browsers); `?token=` is deprecated and will be removed in the next release.
 
 ```jsonc
 // client → server
@@ -193,17 +199,25 @@ websocat ws://127.0.0.1:7878/v1/ws
   `Host`: writes of a graph queue in its FIFO writer queue, queries run
   concurrently and see committed reader steps. Algorithm panics are caught
   by the session (error response, unsaved changes dropped).
-- The server holds the exclusive lock of every open graph. A one-shot CLI
-  command on a served graph fails with `locked`; no discovery file is
-  written, so clients reach a server only through an explicit URL (or the
-  store daemon's socket).
+- The daemon holds the exclusive file lock of every loaded graph. A CLI
+  command on such a graph with `--daemon off` fails with `locked` and hints;
+  with the default `--daemon auto` it uses the daemon instead. No discovery
+  file is written: clients reach a server through an explicit URL or the
+  store daemon's socket.
 
 ## Store daemon
 
 ```bash
-context-http daemon run --store ./.context-engine     # logs to <store>/.daemon.log
+context-cli daemon start --store ./.context-engine   # starts it unless it runs
+context-cli daemon status                            # clients, leases, loaded graphs, queues
+context-cli daemon stop                              # refused while others hold leases (--force)
+context-http daemon run --store ./.context-engine    # the same daemon, in the foreground
 curl -s --unix-socket .context-engine/.daemon.sock http://localhost/v1/status | jq
 ```
+
+`context-cli daemon start` spawns `daemon run` of the host binary (`context-cli`
+or `context-http`, see the CLI README); `context-http daemon run` runs it in the
+foreground. Its logs go to `<store>/.daemon.log`.
 
 - One daemon per store: it holds an exclusive flock on
   `<store>/.daemon.lock` for its whole life; a second one exits with
@@ -237,6 +251,44 @@ curl -s --unix-socket .context-engine/.daemon.sock http://localhost/v1/status | 
   command, graph, input size and tenant public id, never input text,
   headers or secrets.
 
+## MCP over HTTP (`/v1/mcp`)
+
+`/v1/mcp` serves the `context-mcp` tools over MCP's streamable HTTP transport.
+It is on the daemon's router, so the socket (admin scope) and every public
+listener serve it; on a listener the client token of `Authorization` decides
+what a call may do.
+
+```json
+{"mcpServers": {"context": {"type": "http", "url": "http://127.0.0.1:7878/v1/mcp",
+  "headers": {"Authorization": "Bearer <client token>"}}}}
+```
+
+- **Sessions.** `initialize` starts a session. It is a tenant of kind
+  `mcp-http` bound to the token, and the response's `Mcp-Session-Id` names it
+  on later requests. The session ends with the tenant's lifetime rule: a
+  `DELETE` ends it at once and releases its leases; a session with no request
+  and no open `GET` stream ends after `--lease-idle` (10 min); a revoked token
+  or the daemon's exit ends it too. An ended session answers `404` to `POST`,
+  `GET` and `DELETE`; a new `initialize` starts a new one.
+- **Event stream.** `GET /v1/mcp` with `Mcp-Session-Id` opens the session's
+  stream. While it is open the session counts as connected, so its pinned
+  leases (`context_open_graph`) last. Read progress and waits reach the client
+  as `notifications/progress` of the call that caused them; the other daemon
+  events are not forwarded.
+- **Tools.** The same tools and descriptions as the stdio server, without the
+  `files` parameter: a `files` argument is refused as `forbidden`, and graphs
+  are read from text only. `context_delete_graph` is listed, and the token
+  decides: searches and other queries need `query`, `context_read` and
+  `context_create_graph` need `write`, and `delete` (and overwriting) needs
+  `delete`. A call without the permission returns an error result.
+- **Tokens and origins.** A missing or unknown token gets `401`, a revoked
+  token `403`, a `Mcp-Session-Id` sent as a credential is refused, and a
+  foreign `Origin` is refused. Tokens are issued with
+  `context-cli daemon token issue NAME --permissions query,write,delete`.
+- **Clients without sessions.** A client that negotiates only the stateless
+  2026-07-28 protocol has no session: each of its requests runs as an
+  anonymous caller with the token's permissions.
+
 ## Tests
 
 ```bash
@@ -250,4 +302,5 @@ Each test starts `serve` (the daemon with a public listener and the token
 `concurrent_read`, `save_policies`, `auth_and_fs`; `lock_and_discovery` tests
 the store daemon (in process and as `context-http daemon run`), the server's
 graph locks, public listeners, per-client tokens and `serve` attaching to a
-running daemon.
+running daemon; `mcp_http` tests `/v1/mcp` (sessions, streams, tokens, the
+tool list against the stdio server).

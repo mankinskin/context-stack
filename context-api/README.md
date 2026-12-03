@@ -108,6 +108,10 @@ The render gate defaults to 64 vertices and 4 096 label characters;
 - `Limits` ignores unknown fields, so old clients sending
   `limits.max_visited`, `context_width` or `max_depth` keep working.
 - `label_width` accepts a number (as before) or `"full"`.
+- The control protocol (`context_api::control`) has `PROTOCOL_VERSION` 1, which
+  `/v1/health` reports. Requests reject unknown fields; replies, events and
+  errors ignore them and map unknown event and error variants to `Unknown`.
+  The version changes only for breaking changes.
 
 ## Storage
 
@@ -115,8 +119,15 @@ The render gate defaults to 64 vertices and 4 096 label characters;
 <store>/notes.ctx              graph file: magic, version, JSON metadata
                                (input log, counts), bincode graph, crc32
 <store>/notes.ctx.lock         advisory lock (exclusive while a writer has it open)
-<store>/notes.ctx.server.json  present while a server holds the graph
+<store>/.daemon.lock           held for the whole life of the store daemon ("running")
+<store>/.daemon.sock           the daemon's socket, mode 0600 (under $XDG_RUNTIME_DIR/context-engine/
+                               for store paths too long for a socket address)
+<store>/.daemon.start.lock     held while a client starts the daemon
+<store>/.daemon.log            the daemon's log, mode 0600: no input text, tokens or secrets
 ```
+
+- There is no discovery file: a client finds the daemon through its socket
+  (derived from the store) or through an explicit server URL.
 
 - Graphs are addressed by name (`<store>/<name>.ctx`) or, where allowed
   (`SessionConfig::allow_graph_paths`, or below `allow_fs`), by a path
@@ -130,14 +141,14 @@ The render gate defaults to 64 vertices and 4 096 label characters;
 
 ## Sessions
 
-`SessionConfig` selects the behaviour of a transport:
+`SessionConfig` selects the behaviour of a front end:
 
-| Field | One-shot CLI | Server / shell / MCP |
-|---|---|---|
-| `keep_open` | false: open, run, close per command | true: graphs stay open (exclusive lock) |
-| `save` | `OnWrite` | `OnWrite` or `Manual` (save on `save`, `close`, `shutdown`) |
-| `allow_fs` | `None` (the CLI reads files itself) | directory for `file` inputs and path graph refs |
-| `render_cap` | — | hard vertex cap of `render` and `export` for remote clients |
+| Field | One-shot CLI (`--daemon off`) | Shell and MCP in process (lease mode) | Store daemon (`Host`) |
+|---|---|---|---|
+| `keep_open` | false: open, run, close per command | true: graphs stay loaded | true: loaded graphs hold an exclusive file lock |
+| `save` | `OnWrite` | every write saves | the daemon's `--save` policy (default `on-read`) |
+| `allow_fs` | `None` (the CLI reads files itself) | the MCP server's `--allow-fs` | `None`: the daemon reads no files |
+| `render_cap` | — | the front end's `--render-cap` | `--render-cap` (default 2000) |
 
 `Session::execute` takes `&self`: mutations of a graph are serialized by a
 per-graph writer slot, queries run concurrently. Every command runs on a
@@ -146,12 +157,33 @@ an algorithm panic drops the graph's unsaved state and returns an
 `internal` error. Events (`read_progress`, `graph_changed`, `saved`) go to
 an `EventSink`.
 
+## Store daemon and `connect`
+
+The store daemon ([context-http](../tools/http/context-http/README.md#store-daemon))
+keeps one `Session` in a `context_api::host::Host`: tenants (each registered
+by `hello` and identified by a secret the daemon issues), leases (shared or
+exclusive, implicit or pinned), writer queues with an optional `wait_ms`, and
+idle unloads. Every front end reaches it through `context_api::connect`
+(feature `client`):
+
+- `ConnectOptions` names the store, the `connect::DaemonMode` (`off`, `auto`,
+  `connect` or `start`), an explicit `server` with its `token`, the tenant
+  kind and the `Lifetime` (`OneShot` or `LongLived`). A daemon is running
+  while `<store>/.daemon.lock` is held (`connect::daemon_running`).
+- The `Connection` gives the `Backend` (in process, on the daemon or on a
+  server) and, on the daemon, `control`, `open_channel`, `reconnect` and the
+  events of the tenant.
+- A failing daemon is an `ErrorResponse` with hints; no mode falls back to
+  an in-process run after it.
+- `context_api::daemon::{socket_path, lock_path, log_path}` derive the paths
+  of a store.
+
 ## Features
 
 | Feature | Default | Purpose |
 |---|---|---|
 | `logs` | on | trace capture and log queries (`<graph>.ctx.logs/`) |
-| `client` | off | `client::RemoteBackend` (HTTP), server discovery, WebSocket event streams |
+| `client` | off | `client::RemoteBackend` (HTTP over TCP or the daemon's Unix socket), `connect` (the daemon modes), WebSocket event streams |
 | `ts-gen` | off | TypeScript bindings in `packages/context-types/src/generated/` (`cargo test -p context-api --features ts-gen --lib export_bindings`) |
 
 ## Tests
