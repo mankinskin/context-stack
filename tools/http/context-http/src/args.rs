@@ -1,5 +1,6 @@
 //! Command-line flags of the server, shared by the `context-http` binary
-//! and `context-cli serve`.
+//! and `context-cli serve`, and their parsers (also used by
+//! [`crate::DaemonArgs`]).
 
 use std::{
     net::{
@@ -101,6 +102,7 @@ impl ServeArgs {
             render_cap: Some(self.render_cap),
             cors_origins: self.cors_origins,
             static_dir: self.static_dir,
+            keepalive: crate::DEFAULT_KEEPALIVE,
         }
     }
 }
@@ -138,7 +140,7 @@ pub fn parse_save(text: &str) -> Result<SaveArg, String> {
     }
 }
 
-fn parse_duration(text: &str) -> Result<Duration, String> {
+pub(crate) fn parse_duration(text: &str) -> Result<Duration, String> {
     let split = text
         .find(|c: char| !c.is_ascii_digit())
         .unwrap_or(text.len());

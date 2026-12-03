@@ -1,19 +1,29 @@
 //! context-http — HTTP and WebSocket server of the context API.
 //!
-//! The server keeps graphs open in one [`context_api::Session`] and executes
-//! the same [`context_api::Request`]s as the CLI:
+//! The server keeps graphs open in one [`context_api::host::Host`] (a
+//! [`context_api::Session`] with tenants, leases and writer queues) and
+//! executes the same [`context_api::Request`]s as the CLI:
 //!
 //! - `POST /v1/execute` — any request, body and reply are the stage-1
-//!   envelope (`{id, command, ...}` → `{id, ok}` / `{id, error}`);
-//! - `GET /v1/ws` — WebSocket: pipelined requests and event subscriptions;
-//! - REST convenience routes under `/v1/graphs/...`.
+//!   envelope (`{id, command, ...}` → `{id, ok}` / `{id, error}`), or a
+//!   control (`{id, control, ...}`);
+//! - `GET /v1/ws` — WebSocket: pipelined requests, event subscriptions and
+//!   tenant event channels;
+//! - REST convenience routes under `/v1/graphs/...`, and the control
+//!   routes `/v1/hello`, `/v1/leases`, `/v1/graphs/{g}/close`,
+//!   `/v1/status`, `/v1/daemon/{shutdown,configure}`.
 //!
 //! [`serve`] is the entry point of the `context-http` binary and of
-//! `context-cli serve` (via [`ServeArgs`]).
+//! `context-cli serve` (via [`ServeArgs`]); [`run_daemon`] runs the store
+//! daemon on its Unix socket (`context-http daemon run`, via
+//! [`DaemonArgs`]).
 //!
-//! Plan: `context-api/agents/plans/20261126_PLAN_CONTEXT_TOOLS/03_SERVER.md`.
+//! Plans: `context-api/agents/plans/20261126_PLAN_CONTEXT_TOOLS/03_SERVER.md`,
+//! `context-api/agents/plans/20261201_PLAN_CONTEXT_DAEMON.md`.
 
 mod args;
+#[cfg(unix)]
+mod daemon;
 mod routes;
 mod state;
 mod ws;
@@ -33,16 +43,28 @@ use context_api::{
 };
 use tokio::net::TcpListener;
 
+#[cfg(unix)]
+pub use self::daemon::{
+    open_log,
+    run_daemon,
+    Daemon,
+    DaemonArgs,
+    DaemonConfig,
+};
 pub use self::{
     args::{
         SaveArg,
         ServeArgs,
     },
     routes::{
+        daemon_router,
         router,
         status_for,
     },
-    state::AppState,
+    state::{
+        AppState,
+        Scope,
+    },
 };
 
 /// Default listen address.
@@ -53,6 +75,8 @@ pub const DEFAULT_MAX_BODY: usize = 64 * 1024 * 1024;
 pub const DEFAULT_RENDER_CAP: usize = 2000;
 /// Capacity of the event broadcast channel.
 pub const EVENT_CAPACITY: usize = 1024;
+/// Interval of WebSocket keep-alive pings.
+pub const DEFAULT_KEEPALIVE: Duration = Duration::from_secs(15);
 
 /// Configuration of a server.
 #[derive(Debug, Clone)]
@@ -81,6 +105,8 @@ pub struct ServerConfig {
     /// Frontend served for paths outside `/v1` (SPA fallback to
     /// `index.html`).
     pub static_dir: Option<PathBuf>,
+    /// WebSocket ping interval; a peer silent for two intervals is dropped.
+    pub keepalive: Duration,
 }
 
 impl ServerConfig {
@@ -97,6 +123,7 @@ impl ServerConfig {
             render_cap: Some(DEFAULT_RENDER_CAP),
             cors_origins: Vec::new(),
             static_dir: None,
+            keepalive: DEFAULT_KEEPALIVE,
         }
     }
 
@@ -110,6 +137,9 @@ impl ServerConfig {
         }
         if self.token.as_deref() == Some("") {
             return Err(Error::Config("the token must not be empty".into()));
+        }
+        if self.keepalive.is_zero() {
+            return Err(Error::Config("the keep-alive interval must be positive".into()));
         }
         if self
             .save_interval
@@ -155,6 +185,10 @@ pub enum Error {
     Preload { graph: String, error: ErrorResponse },
     #[error("saving graphs on shutdown failed: {0}")]
     Shutdown(ErrorResponse),
+    #[error("a daemon already runs for store {0} (it holds {1})")]
+    AlreadyRunning(PathBuf, PathBuf),
+    #[error("{0}")]
+    Daemon(ErrorResponse),
 }
 
 /// A bound server, not yet serving.
@@ -168,8 +202,6 @@ impl Server {
     pub async fn bind(config: ServerConfig) -> Result<Self, Error> {
         let state = AppState::new(config)?;
         let listener = TcpListener::bind(state.config().addr).await?;
-        let addr = listener.local_addr()?;
-        state.set_url(format!("http://{addr}"));
         if let Err(err) = state.preload().await {
             let _ = state.shutdown().await;
             return Err(err);
@@ -192,8 +224,8 @@ impl Server {
         &self.state
     }
 
-    /// Serve until `shutdown` completes, then save dirty graphs, release
-    /// them and remove the discovery files.
+    /// Serve until `shutdown` completes, then save dirty graphs and release
+    /// them.
     pub async fn run(
         self,
         shutdown: impl Future<Output = ()> + Send + 'static,

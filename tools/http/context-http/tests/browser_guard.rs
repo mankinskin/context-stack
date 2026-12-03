@@ -1,5 +1,4 @@
-//! Browser protection (Origin and Host checks) and discovery of graphs
-//! opened by path.
+//! Browser protection (Origin and Host checks) and graphs opened by path.
 
 mod common;
 
@@ -60,28 +59,31 @@ async fn foreign_origins_and_hosts_are_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn graphs_with_the_same_name_are_discovered_separately() {
+async fn graphs_with_the_same_name_stay_separate() {
     let files = tempfile::tempdir().unwrap();
     let allowed = files.path().canonicalize().unwrap();
     let server = TestServer::start_with(|config| {
         config.allow_fs = Some(allowed.clone());
     })
     .await;
-    let by_path = allowed.join("foo.ctx");
-    for graph in ["foo".to_string(), by_path.display().to_string()] {
+    let by_path = allowed.join("foo.ctx").display().to_string();
+    for graph in ["foo", by_path.as_str()] {
         let (status, body) = server
             .execute(json!({ "command": "new", "graph": graph }))
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
     }
-    assert!(server.store().join("foo.ctx.server.json").exists());
-    assert!(allowed.join("foo.ctx.server.json").exists());
     let (status, _) = server
         .execute(json!({ "command": "close", "graph": "foo" }))
         .await;
     assert_eq!(status, StatusCode::OK);
+    let open = |reply: &serde_json::Value| ok(reply, "graph")["open"].clone();
+    let (_, info) = server.execute(json!({ "command": "info", "graph": "foo" })).await;
+    assert_eq!(open(&info), json!(false), "{info}");
+    let (_, info) = server.execute(json!({ "command": "info", "graph": by_path })).await;
+    assert_eq!(open(&info), json!(true), "{info}");
+    // no discovery files
     assert!(!server.store().join("foo.ctx.server.json").exists());
-    assert!(allowed.join("foo.ctx.server.json").exists());
-    server.stop().await;
     assert!(!allowed.join("foo.ctx.server.json").exists());
+    server.stop().await;
 }

@@ -49,8 +49,7 @@ pub struct Cli {
     )]
     pub token: Option<String>,
 
-    /// Run in process: ignore CONTEXT_SERVER and never auto-connect to a
-    /// server holding the graph.
+    /// Run in process: ignore CONTEXT_SERVER.
     #[arg(long, global = true)]
     pub local: bool,
 
@@ -72,8 +71,7 @@ pub struct Cli {
 pub enum TopCommand {
     #[command(flatten)]
     Graph(CliCommand),
-    /// Interactive shell (local, or remote with --server / a discovered
-    /// server); reads commands line by line when stdin is not a terminal.
+    /// Interactive shell (local, or remote with --server); reads commands line by line when stdin is not a terminal.
     Shell(ShellArgs),
     /// Run the HTTP and WebSocket server.
     #[cfg(feature = "server")]

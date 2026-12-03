@@ -249,14 +249,7 @@ pub fn run(
         cli.local,
         cli.server.as_deref(),
         cli.token.as_deref(),
-        &cli.store,
-        args.graph.as_deref(),
     );
-    if !cli.quiet
-        && let Some(note) = selection.note()
-    {
-        eprintln!("{note}");
-    }
     let shared = Arc::new(Shared {
         printer: Mutex::new(Box::new(|message| println!("{message}"))),
         events: AtomicBool::new(false),

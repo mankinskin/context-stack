@@ -21,7 +21,7 @@ GLOBAL
   --store <DIR>          graph store (default ./.context-engine, env CONTEXT_STORE)
   --server <URL>         run on a server (client mode), env CONTEXT_SERVER
   --token <TOKEN>        bearer token of the server, env CONTEXT_TOKEN
-  --local                run in process: ignore CONTEXT_SERVER, no auto-discovery
+  --local                run in process: ignore CONTEXT_SERVER
   --format <text|json>   output format (also accepted after the command)
   -q, --quiet            no progress on stderr
 
@@ -226,34 +226,31 @@ context-cli search commits "fix(" --view parents --format json \
 `context-cli serve` keeps graphs in memory (the `context-http` server; flags
 as `context-http`, see `tools/http/context-http/README.md`). It prints one
 line `{"listening":"http://127.0.0.1:7878","pid":1234}` on stdout (port 0
-binds an ephemeral port), writes `<graph>.ctx.server.json` next to every
-graph it holds and saves dirty graphs on Ctrl-C / SIGTERM.
+binds an ephemeral port) and saves dirty graphs on Ctrl-C / SIGTERM.
 
 Every command then selects where it runs:
 
 1. `--server URL` or `CONTEXT_SERVER` → the server (`--token` /
    `CONTEXT_TOKEN` for servers started with `--token`);
-2. `--local` → in process, never auto-connect (wins over `CONTEXT_SERVER`);
-3. auto-discovery: the graph's `.server.json` names a running process and
-   its `/v1/health` answers within 200 ms → the server, with a note on stderr
-   `using server http://127.0.0.1:7878 (graph held by pid 1234)` (not with
-   `-q`); stale discovery files are ignored;
-4. otherwise in process.
+2. `--local` → in process (wins over `CONTEXT_SERVER`);
+3. otherwise in process.
 
-So a command works the same whether or not a server holds the graph, and
-never fails with `locked` because of a live server. Outputs are identical in
-both modes. Files and stdin are always read by the CLI and sent as text (the
+Servers are never discovered: a command without `--server` on a graph that
+a server holds fails with `locked`. (The store daemon's socket, derived
+from `--store`, takes this place; see the daemon plan
+`context-api/agents/plans/20261201_PLAN_CONTEXT_DAEMON.md`.) Outputs are
+identical in both modes. Files and stdin are always read by the CLI and sent as text (the
 server needs no `--allow-fs`); a `read` input larger than 1 MiB is sent
 through the streamed `POST /v1/graphs/{g}/read` route, one input per request
 in order, and the reports are merged into one. Progress of remote reads
 (also of streamed ones) comes from the server's WebSocket events, see
-[Progress](#progress). Graph paths (`*.ctx`) are never
-auto-discovered.
+[Progress](#progress).
 
 ```bash
 # keep a large graph in memory
 context-cli serve wiki &                 # opens wiki at start, prints {"listening":"http://127.0.0.1:7878",...}
-context-cli search wiki "black hole" --view parents   # note: using server …
+export CONTEXT_SERVER=http://127.0.0.1:7878
+context-cli search wiki "black hole" --view parents
 context-cli read wiki -f new_article.txt          # no reload, no lock conflict
 
 # shared team index on a host
@@ -268,7 +265,7 @@ supported by the client.
 ## Shell
 
 ```text
-$ context-cli shell corpus            # local, or remote when discovered / --server
+$ context-cli shell corpus            # local, or remote with --server
 corpus> search "brown fox" --view parents
 corpus> vertex #36 --label-width full
 corpus> read -f notes/today.md
@@ -359,6 +356,6 @@ cargo test -p context-cli
 ```
 
 Integration tests (`tests/`) run the binary against a temporary store with
-`assert_cmd`; `tests/client.rs` (client equivalence, auto-discovery, shell,
+`assert_cmd`; `tests/client.rs` (client equivalence, `--server` only, shell,
 events, tokens) and `tests/mcp_proxy.rs` start `context-cli serve` child
 processes on ephemeral ports.

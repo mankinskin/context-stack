@@ -1,5 +1,10 @@
-//! HTTP routes: `/v1/execute`, the REST convenience routes, auth, CORS,
-//! body limit and the static frontend.
+//! HTTP routes: `/v1/execute`, the REST convenience routes, the control
+//! routes, auth, CORS, body limit and the static frontend.
+//!
+//! The same routes serve the store socket ([`daemon_router`], admin scope:
+//! callers are identified by `Authorization: Bearer <tenant_secret>`) and
+//! TCP listeners ([`router`], client scope: the server's bearer token,
+//! origin guard and CORS; every request is anonymous).
 
 use std::{
     collections::HashMap,
@@ -34,14 +39,17 @@ use axum::{
         Response as HttpResponse,
     },
     routing::{
+        delete,
         get,
         post,
     },
+    Extension,
     Json,
     Router,
 };
 use context_api::{
     command::DRY_RUN_REMOVED,
+    host::Caller,
     types::{
         Gate,
         Input,
@@ -56,13 +64,27 @@ use context_api::{
     },
     Command,
     CommandResult,
+    Control,
+    ControlOutcome,
+    ControlRequest,
+    ControlResponse,
     ErrorKind,
     ErrorResponse,
     Outcome,
     Request,
     Response,
 };
-use serde::de::DeserializeOwned;
+use serde::{
+    de::{
+        DeserializeOwned,
+        IgnoredAny,
+    },
+    Deserialize,
+};
+use serde_json::{
+    Map,
+    Value,
+};
 use tower_http::{
     cors::{
         AllowOrigin,
@@ -75,7 +97,10 @@ use tower_http::{
 };
 
 use crate::{
-    state::AppState,
+    state::{
+        AppState,
+        Scope,
+    },
     ws,
 };
 
@@ -100,10 +125,9 @@ pub fn status_for(kind: ErrorKind) -> StatusCode {
     }
 }
 
-/// The router of a server.
-pub fn router(state: AppState) -> Router {
-    let config = state.config().clone();
-    let api = Router::new()
+/// The routes of every listener (without `/v1/health`).
+fn api_routes() -> Router<AppState> {
+    Router::new()
         .route("/v1/execute", post(execute))
         .route("/v1/ws", get(ws::handler))
         .route("/v1/graphs", get(list))
@@ -113,9 +137,37 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/graphs/{graph}/render", get(render))
         .route("/v1/graphs/{graph}/read", post(read))
         .route("/v1/graphs/{graph}/save", post(save))
+        .route("/v1/graphs/{graph}/close", post(close))
+        .route("/v1/hello", post(hello))
+        .route("/v1/leases", post(lease))
+        .route("/v1/leases/{graph}", delete(release))
+        .route("/v1/status", get(status))
+        .route("/v1/daemon/shutdown", post(shutdown))
+        .route("/v1/daemon/configure", post(configure))
+}
+
+/// The router of the store socket (admin scope): no token, origin guard,
+/// CORS or static files, since only processes of the daemon's user can
+/// connect; requests are identified by their tenant secret.
+pub fn daemon_router(state: AppState) -> Router {
+    let max_body = state.config().max_body;
+    api_routes()
+        .route_layer(middleware::from_fn_with_state(state.clone(), identify))
+        .route("/v1/health", get(health))
+        .layer(Extension(Scope::Admin))
+        .layer(DefaultBodyLimit::max(max_body))
+        .with_state(state)
+}
+
+/// The router of a TCP listener (client scope).
+pub fn router(state: AppState) -> Router {
+    let config = state.config().clone();
+    let api = api_routes()
         .route_layer(middleware::from_fn_with_state(state.clone(), auth))
         .route("/v1/health", get(health))
         .route_layer(middleware::from_fn_with_state(state.clone(), origin_guard))
+        .layer(Extension(Scope::Client))
+        .layer(Extension(Caller::Anonymous))
         .layer(DefaultBodyLimit::max(config.max_body))
         .with_state(state);
     let app = with_static_files(api, config.static_dir);
@@ -216,6 +268,38 @@ fn body(body: Result<Bytes, BytesRejection>) -> Result<Bytes, Rejected> {
 
 // ── auth ────────────────────────────────────────────────────────────
 
+/// The credential of `Authorization: Bearer <credential>`.
+pub(crate) fn bearer(headers: &header::HeaderMap) -> Option<&str> {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .map(str::trim)
+}
+
+/// The caller of a request on the store socket: the tenant of the secret
+/// in `Authorization: Bearer`, else anonymous. A secret anywhere else (query
+/// string, body) is not looked at. An unknown secret gets `unknown_tenant`
+/// (404), so the client registers again.
+async fn identify(
+    State(state): State<AppState>,
+    mut request: HttpRequest,
+    next: Next,
+) -> HttpResponse {
+    let caller = match bearer(request.headers()) {
+        None => Caller::Anonymous,
+        Some(secret) => match state.host().authenticate(secret) {
+            Ok(tenant) => Caller::Tenant(tenant),
+            Err(err) => {
+                let error = ErrorResponse::from(&err);
+                return error_reply(status_for(error.kind), error);
+            },
+        },
+    };
+    request.extensions_mut().insert(caller);
+    next.run(request).await
+}
+
 fn constant_time_eq(
     a: &[u8],
     b: &[u8],
@@ -293,12 +377,7 @@ async fn auth(
     let matches = |candidate: &str| {
         constant_time_eq(candidate.as_bytes(), token.as_bytes())
     };
-    let by_header = request
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .is_some_and(|candidate| matches(candidate.trim()));
+    let by_header = bearer(request.headers()).is_some_and(matches);
     let by_query = request.uri().path() == "/v1/ws"
         && Query::<HashMap<String, String>>::try_from_uri(request.uri())
             .ok()
@@ -322,61 +401,217 @@ async fn auth(
 // ── handlers ────────────────────────────────────────────────────────
 
 async fn health(State(state): State<AppState>) -> HttpResponse {
+    let info = state.info();
     Json(serde_json::json!({
         "status": "ok",
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": info.version,
+        "build_id": info.build_id,
+        "protocol": info.protocol,
+        "pid": info.pid,
+        "started_at": info.started_at,
         "graphs_open": state.open_graphs().await,
     }))
     .into_response()
 }
 
+/// Whether a request body is a control (`{"control": ...}`).
+#[derive(Deserialize)]
+struct Probe {
+    #[serde(default)]
+    control: Option<IgnoredAny>,
+}
+
+/// A graph [`Request`] or a [`ControlRequest`]; `?wait_ms=` bounds the
+/// waits of a graph command for locks held by others.
 async fn execute(
     State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    Extension(scope): Extension<Scope>,
     Query(params): Params,
     raw: Result<Bytes, BytesRejection>,
 ) -> HttpResponse {
-    if let Err(rejected) = known_params(&params, &[]) {
-        return rejected.into_response();
+    let parsed = (|| {
+        known_params(&params, &["wait_ms"])?;
+        let wait_ms = u64_param(&params, "wait_ms")?;
+        let raw = body(raw)?;
+        let control = serde_json::from_slice::<Probe>(&raw)
+            .is_ok_and(|probe| probe.control.is_some());
+        if control {
+            return serde_json::from_slice::<ControlRequest>(&raw)
+                .map(Err)
+                .map_err(|err| bad_request(format!("invalid control: {err}")));
+        }
+        serde_json::from_slice::<Request>(&raw)
+            .map(|request| Ok((request, wait_ms)))
+            .map_err(|err| bad_request(format!("invalid request: {err}")))
+    })();
+    match parsed {
+        Ok(Ok((request, wait_ms))) =>
+            reply(state.execute_as(caller, request, wait_ms).await),
+        Ok(Err(control)) =>
+            control_reply(state.control(caller, scope, control).await),
+        Err(rejected) => rejected.into_response(),
     }
-    let raw = match body(raw) {
-        Ok(raw) => raw,
-        Err(rejected) => return rejected.into_response(),
+}
+
+/// The control response JSON with the status of its outcome.
+pub(crate) fn control_reply(response: ControlResponse) -> HttpResponse {
+    let status = match &response.outcome {
+        ControlOutcome::Ok(_) => StatusCode::OK,
+        ControlOutcome::Error(error) => status_for(error.kind),
     };
-    match serde_json::from_slice::<Request>(&raw) {
-        Ok(request) => reply(state.execute(request).await),
-        Err(err) =>
-            bad_request(format!("invalid request: {err}")).into_response(),
+    (status, Json(response)).into_response()
+}
+
+/// Run control `name`: its fields are the JSON object of the body (empty:
+/// none) plus the `graph` of the route.
+async fn control_route(
+    state: &AppState,
+    caller: Caller,
+    scope: Scope,
+    params: &HashMap<String, String>,
+    raw: Result<Bytes, BytesRejection>,
+    name: &str,
+    graph: Option<String>,
+) -> HttpResponse {
+    let control: Result<Control, Rejected> = (|| {
+        known_params(params, &[])?;
+        let raw = body(raw)?;
+        let mut fields = if raw.iter().all(u8::is_ascii_whitespace) {
+            Map::new()
+        } else {
+            match serde_json::from_slice::<Value>(&raw) {
+                Ok(Value::Object(fields)) => fields,
+                Ok(_) => return Err(bad_request("the body must be a JSON object")),
+                Err(err) => return Err(bad_request(format!("invalid JSON: {err}"))),
+            }
+        };
+        if fields.contains_key("control") {
+            return Err(bad_request("the control is given by the route"));
+        }
+        if let Some(graph) = graph {
+            if fields.insert("graph".into(), Value::String(graph)).is_some() {
+                return Err(bad_request("the graph is given by the route"));
+            }
+        }
+        fields.insert("control".into(), Value::String(name.into()));
+        Control::deserialize(Value::Object(fields))
+            .map_err(|err| bad_request(format!("invalid {name}: {err}")))
+    })();
+    match control {
+        Ok(control) => control_reply(
+            state.control(caller, scope, ControlRequest::new(control)).await,
+        ),
+        Err(rejected) => rejected.into_response(),
     }
+}
+
+async fn hello(
+    State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    Extension(scope): Extension<Scope>,
+    Query(params): Params,
+    raw: Result<Bytes, BytesRejection>,
+) -> HttpResponse {
+    control_route(&state, caller, scope, &params, raw, "hello", None).await
+}
+
+async fn lease(
+    State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    Extension(scope): Extension<Scope>,
+    Query(params): Params,
+    raw: Result<Bytes, BytesRejection>,
+) -> HttpResponse {
+    control_route(&state, caller, scope, &params, raw, "lease", None).await
+}
+
+async fn release(
+    State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    Extension(scope): Extension<Scope>,
+    Path(graph): Path<String>,
+    Query(params): Params,
+    raw: Result<Bytes, BytesRejection>,
+) -> HttpResponse {
+    control_route(&state, caller, scope, &params, raw, "release", Some(graph))
+        .await
+}
+
+async fn close(
+    State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    Extension(scope): Extension<Scope>,
+    Path(graph): Path<String>,
+    Query(params): Params,
+    raw: Result<Bytes, BytesRejection>,
+) -> HttpResponse {
+    control_route(&state, caller, scope, &params, raw, "close", Some(graph))
+        .await
+}
+
+async fn status(
+    State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    Extension(scope): Extension<Scope>,
+    Query(params): Params,
+    raw: Result<Bytes, BytesRejection>,
+) -> HttpResponse {
+    control_route(&state, caller, scope, &params, raw, "status", None).await
+}
+
+async fn shutdown(
+    State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    Extension(scope): Extension<Scope>,
+    Query(params): Params,
+    raw: Result<Bytes, BytesRejection>,
+) -> HttpResponse {
+    control_route(&state, caller, scope, &params, raw, "shutdown", None).await
+}
+
+async fn configure(
+    State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    Extension(scope): Extension<Scope>,
+    Query(params): Params,
+    raw: Result<Bytes, BytesRejection>,
+) -> HttpResponse {
+    control_route(&state, caller, scope, &params, raw, "configure", None).await
 }
 
 async fn run(
     state: &AppState,
+    caller: Caller,
     command: Command,
 ) -> HttpResponse {
-    reply(state.execute(Request::new(command)).await)
+    reply(state.execute_as(caller, Request::new(command), None).await)
 }
 
 async fn list(
     State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
     Query(params): Params,
 ) -> HttpResponse {
-    run_without_params(&state, &params, Command::List).await
+    run_without_params(&state, caller, &params, Command::List).await
 }
 
 async fn info(
     State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
     Path(graph): Path<String>,
     Query(params): Params,
 ) -> HttpResponse {
-    run_without_params(&state, &params, Command::Info { graph }).await
+    run_without_params(&state, caller, &params, Command::Info { graph }).await
 }
 
 async fn save(
     State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
     Path(graph): Path<String>,
     Query(params): Params,
 ) -> HttpResponse {
-    run_without_params(&state, &params, Command::Save { graph }).await
+    run_without_params(&state, caller, &params, Command::Save { graph }).await
 }
 
 type Params = Query<HashMap<String, String>>;
@@ -411,11 +646,12 @@ fn known_params(
 /// Run `command` unless the request has query parameters.
 async fn run_without_params(
     state: &AppState,
+    caller: Caller,
     params: &HashMap<String, String>,
     command: Command,
 ) -> HttpResponse {
     match known_params(params, &[]) {
-        Ok(()) => run(state, command).await,
+        Ok(()) => run(state, caller, command).await,
         Err(rejected) => rejected.into_response(),
     }
 }
@@ -502,6 +738,7 @@ fn vertex_ref(text: String) -> VertexRef {
 
 async fn search(
     State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
     Path(graph): Path<String>,
     Query(params): Params,
 ) -> HttpResponse {
@@ -525,13 +762,14 @@ async fn search(
         })
     })();
     match command {
-        Ok(command) => run(&state, command).await,
+        Ok(command) => run(&state, caller, command).await,
         Err(rejected) => rejected.into_response(),
     }
 }
 
 async fn vertex(
     State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
     Path((graph, vertex)): Path<(String, String)>,
     Query(params): Params,
 ) -> HttpResponse {
@@ -548,13 +786,14 @@ async fn vertex(
         })
     })();
     match command {
-        Ok(command) => run(&state, command).await,
+        Ok(command) => run(&state, caller, command).await,
         Err(rejected) => rejected.into_response(),
     }
 }
 
 async fn render(
     State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
     Path(graph): Path<String>,
     Query(params): Params,
 ) -> HttpResponse {
@@ -583,7 +822,7 @@ async fn render(
         Ok(command) => command,
         Err(rejected) => return rejected.into_response(),
     };
-    let response = state.execute(Request::new(command)).await;
+    let response = state.execute_as(caller, Request::new(command), None).await;
     let content_type = match &response.outcome {
         Outcome::Ok(CommandResult::Render(output)) => match output.format {
             RenderFormat::Json => None,
@@ -609,6 +848,7 @@ async fn render(
 
 async fn read(
     State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
     Path(graph): Path<String>,
     Query(params): Params,
     raw: Result<Bytes, BytesRejection>,
@@ -639,7 +879,7 @@ async fn read(
         Ok(Request { id, command })
     })();
     match request {
-        Ok(request) => reply(state.execute(request).await),
+        Ok(request) => reply(state.execute_as(caller, request, None).await),
         Err(rejected) => rejected.into_response(),
     }
 }

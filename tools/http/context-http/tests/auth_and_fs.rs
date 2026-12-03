@@ -87,13 +87,8 @@ async fn token_required() {
         .insert("authorization", "Bearer s3cret".parse().unwrap());
     assert!(tokio_tungstenite::connect_async(request).await.is_ok());
 
-    // the discovery file announces the token requirement, never the token
-    let discovery =
-        std::fs::read_to_string(server.store().join("g.ctx.server.json"))
-            .unwrap();
-    let info: serde_json::Value = serde_json::from_str(&discovery).unwrap();
-    assert_eq!(info["token_required"], true);
-    assert!(!discovery.contains("s3cret"));
+    // no discovery file announces the server
+    assert!(!server.store().join("g.ctx.server.json").exists());
     server.stop().await;
 }
 

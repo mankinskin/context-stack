@@ -17,7 +17,9 @@ context-api = { path = "../../../context-api" }
 
 axum = { version = "0.8", features = ["json", "ws", "query"] }
 clap = { version = "4", features = ["derive", "env"] }
+fs2 = "0.4"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
@@ -27,6 +29,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 tower-http = { version = "0.6", features = ["cors", "fs", "limit"] }
 
 [dev-dependencies]
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
 tempfile = "3"
 tokio-tungstenite = "0.29"

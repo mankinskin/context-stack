@@ -21,6 +21,7 @@ mod base64;
 pub mod client;
 pub mod command;
 pub mod control;
+pub mod daemon;
 pub mod error;
 pub mod event;
 pub mod host;

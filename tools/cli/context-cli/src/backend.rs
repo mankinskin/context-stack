@@ -2,10 +2,7 @@
 //! server ([`RemoteBackend`]), and the selection between them (plan 04
 //! §4.3).
 
-use std::path::{
-    Path,
-    PathBuf,
-};
+use std::path::PathBuf;
 
 pub use context_api::Backend;
 use context_api::{
@@ -19,15 +16,10 @@ use context_api::{
     Session,
     SessionConfig,
     client::{
-        self,
         EventWatcher,
         RemoteBackend,
     },
     plan_read,
-    store::{
-        GraphStore,
-        is_path_ref,
-    },
     types::{
         Input,
         ReadReport,
@@ -93,52 +85,25 @@ pub enum Selection {
     Remote {
         url: String,
         token: Option<String>,
-        /// Pid of the discovered server (`None`: configured explicitly).
-        discovered: Option<u32>,
     },
 }
 
 impl Selection {
-    /// `--local` → local; `--server`/`CONTEXT_SERVER` → remote; a live
-    /// server holding `graph` → remote; else local.
+    /// `--server`/`CONTEXT_SERVER` (unless `--local`) → remote; else local.
+    /// Servers are never discovered: the store daemon's socket takes the
+    /// place of per-graph discovery files (plan
+    /// `20261201_PLAN_CONTEXT_DAEMON.md` §5.6).
     pub fn choose(
         local: bool,
         server: Option<&str>,
         token: Option<&str>,
-        store: &Path,
-        graph: Option<&str>,
     ) -> Self {
-        let token = token.filter(|t| !t.is_empty()).map(str::to_string);
-        if local {
-            return Selection::Local;
-        }
-        if let Some(url) = server.filter(|url| !url.is_empty()) {
-            return Selection::Remote {
+        match server.filter(|url| !local && !url.is_empty()) {
+            Some(url) => Selection::Remote {
                 url: url.to_string(),
-                token,
-                discovered: None,
-            };
-        }
-        // Servers address graphs by name; path references stay local.
-        graph
-            .filter(|graph| !is_path_ref(graph))
-            .and_then(|graph| client::discover(&GraphStore::new(store), graph))
-            .map_or(Selection::Local, |info| Selection::Remote {
-                url: info.url,
-                token,
-                discovered: Some(info.pid),
-            })
-    }
-
-    /// The stderr note of an auto-discovered server.
-    pub fn note(&self) -> Option<String> {
-        match self {
-            Selection::Remote {
-                url,
-                discovered: Some(pid),
-                ..
-            } => Some(format!("using server {url} (graph held by pid {pid})")),
-            _ => None,
+                token: token.filter(|t| !t.is_empty()).map(str::to_string),
+            },
+            None => Selection::Local,
         }
     }
 }

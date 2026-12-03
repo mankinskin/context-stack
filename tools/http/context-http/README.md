@@ -1,11 +1,14 @@
 # context-http
 
 HTTP and WebSocket server of the context API. It keeps graphs open in one
-`context_api::Session`, so shells, scripts, agents and viewers do not reload
-a large graph per command, and executes the same `Request`s as the CLI:
-every transport returns identical `Response` JSON.
+`context_api::host::Host` (a `Session` with tenants, leases and writer
+queues), so shells, scripts, agents and viewers do not reload a large graph
+per command, and executes the same `Request`s as the CLI: every transport
+returns identical `Response` JSON. `context-http daemon run` runs the same
+routes as the store daemon on a Unix socket ([below](#store-daemon)).
 
-Plan: [`context-api/agents/plans/20261126_PLAN_CONTEXT_TOOLS/03_SERVER.md`](../../../context-api/agents/plans/20261126_PLAN_CONTEXT_TOOLS/03_SERVER.md).
+Plans: [`03_SERVER.md`](../../../context-api/agents/plans/20261126_PLAN_CONTEXT_TOOLS/03_SERVER.md),
+[`20261201_PLAN_CONTEXT_DAEMON.md`](../../../context-api/agents/plans/20261201_PLAN_CONTEXT_DAEMON.md).
 
 ## Running
 
@@ -32,7 +35,7 @@ port and read the URL from that line.
 | `--static <DIR>` | — | serve a frontend for non-`/v1` paths (SPA fallback to `index.html`) |
 
 Ctrl-C / SIGTERM shut down gracefully: in-flight requests finish, dirty
-graphs are saved, locks released and discovery files removed.
+graphs are saved and locks released.
 
 ### As a library
 
@@ -56,7 +59,7 @@ All routes are under `/v1`. Unless noted, the body is the `Response` JSON
 |---|---|
 | `POST /v1/execute` | body `Request` (`{"id":1,"command":"info","graph":"g"}`) → `Response`; every command, including the log commands |
 | `GET /v1/ws` | WebSocket, see below |
-| `GET /v1/health` | `{"status":"ok","version":..,"graphs_open":[..]}` (no auth) |
+| `GET /v1/health` | `{"status":"ok","version":..,"build_id":..,"protocol":1,"pid":..,"started_at":..,"graphs_open":[..]}` (no auth) |
 | `GET /v1/graphs` | `list` |
 | `GET /v1/graphs/{g}` | `info` |
 | `GET /v1/graphs/{g}/search?q=&view=&limit=&label_width=` | `search` (`view`: `summary`, `path`, `parents`) |
@@ -64,6 +67,7 @@ All routes are under `/v1`. Unless noted, the body is the `Response` JSON
 | `GET /v1/graphs/{g}/render?format=&root=&depth=&force=&label_width=` | `render`; raw body: `dot` → `text/vnd.graphviz`, `ascii`/`ascii_dag`/`mermaid` → `text/plain; charset=utf-8`, `json` → the `Response` JSON |
 | `POST /v1/graphs/{g}/read?label=&split=&create=&id=` | `read` of the `text/plain` body (UTF-8) as one input source (`split`: `none`, `lines`, `paragraphs`); `id` (a `u64`, optional) tags the request: its `read_progress` events and the response carry it (an invalid id → 400 `invalid_input`) |
 | `POST /v1/graphs/{g}/save` | `save` |
+| `POST /v1/hello`, `POST /v1/leases`, `DELETE /v1/leases/{g}`, `POST /v1/graphs/{g}/close`, `GET /v1/status`, `POST /v1/daemon/shutdown`, `POST /v1/daemon/configure` | the controls `hello`, `lease`, `release`, `close`, `status`, `shutdown`, `configure`; the body is the control's JSON object without `control` (and without `graph` where the route names it), the reply a `ControlResponse` (`{"ok":{"reply":"lease",...}}`). Only on the daemon socket; a TCP server answers 403 |
 
 `label_width` is a number of chars (default 80) or `full`. `/v1/execute`
 and the `/v1/graphs…` routes reject query parameters they do not know
@@ -145,14 +149,52 @@ websocat ws://127.0.0.1:7878/v1/ws
 ## Execution model
 
 - Every command runs in `tokio::task::spawn_blocking` on one shared
-  `Arc<Session>`: mutations of a graph are serialized by its writer slot,
-  queries run concurrently and see committed reader steps. Algorithm panics
-  are caught by the session (error response, unsaved changes dropped).
-- The server holds the exclusive lock of every open graph and writes
-  `<graph>.ctx.server.json` (`{url, pid, token_required}`, never the token)
-  when a graph opens; it is removed when the graph is closed or deleted and on
-  shutdown. A one-shot CLI command on a served graph fails with `locked`,
-  naming the server URL.
+  `Host`: writes of a graph queue in its FIFO writer queue, queries run
+  concurrently and see committed reader steps. Algorithm panics are caught
+  by the session (error response, unsaved changes dropped).
+- The server holds the exclusive lock of every open graph. A one-shot CLI
+  command on a served graph fails with `locked`; no discovery file is
+  written, so clients reach a server only through an explicit URL (or the
+  store daemon's socket).
+
+## Store daemon
+
+```bash
+context-http daemon run --store ./.context-engine     # logs to <store>/.daemon.log
+curl -s --unix-socket .context-engine/.daemon.sock http://localhost/v1/status | jq
+```
+
+- One daemon per store: it holds an exclusive flock on
+  `<store>/.daemon.lock` for its whole life; a second one exits with
+  `a daemon already runs`. A socket left by a killed daemon is removed by
+  the next one.
+- Socket `<store>/.daemon.sock`, or
+  `$XDG_RUNTIME_DIR/context-engine/<sha256(store)[..16]>.sock` when that
+  path does not fit a socket address (`context_api::daemon::socket_path`).
+  Mode 0600 (bound under umask 0077); the daemon refuses a socket directory
+  that other users can write to, and drops connections of other uids.
+- No file access: `{"kind":"file"}` inputs and graph references by path are
+  refused; clients read files and send text.
+- Tenants register with `POST /v1/hello` (`{"name","kind","pid","protocol"}`)
+  and send `Authorization: Bearer <tenant_secret>` on every request and on
+  the WebSocket; a secret anywhere else is ignored. Without it a request is
+  anonymous (an implicit lease for the request). A WebSocket of a tenant is
+  its event channel: its requests' `read_progress`/`wait`/`wait_end` and the
+  `graph_changed`/`saved`/`graph_busy` events of graphs it leases arrive
+  without subscribing. The daemon pings every 15 s and drops a peer silent
+  for two intervals.
+- At most `--max-queued` (4) queued writes per tenant; the next gets `locked`
+  (`Busy`). `POST /v1/execute?wait_ms=N` (WebSocket: `"wait_ms"` next to
+  `"id"`) bounds a command's waits.
+- Idle timers end tenants and leases (`--lease-idle 10m`,
+  `--exclusive-idle 5m`) and save and unload unused graphs
+  (`--graph-idle 10m`); with no loaded graph and no running request for
+  `--idle-exit` (15m) the daemon saves, removes the socket and exits.
+  `shutdown` does the same, refused (409) while other tenants hold leases
+  unless `{"force": true}`.
+- The log (mode 0600; `--foreground` logs to stderr) records requests by
+  command, graph, input size and tenant public id, never input text,
+  headers or secrets.
 
 ## Tests
 
@@ -163,5 +205,6 @@ cargo test -p context-http --release -- --ignored   # 5 MB read
 
 Each test starts a server on an ephemeral port with a temp store
 (`tests/common`): `execute_equivalence`, `rest_routes`, `read_text_body`,
-`ws_pipelining`, `concurrent_read`, `save_policies`, `auth_and_fs`,
-`lock_and_discovery`.
+`ws_pipelining`, `concurrent_read`, `save_policies`, `auth_and_fs`;
+`lock_and_discovery` tests the store daemon (in process and as
+`context-http daemon run`) and the server's graph locks.

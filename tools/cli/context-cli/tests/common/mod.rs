@@ -200,7 +200,7 @@ impl ServerProcess {
         }
     }
 
-    /// Graceful shutdown (SIGINT): saves graphs, removes discovery files.
+    /// Graceful shutdown (SIGINT): saves graphs and releases their locks.
     pub fn stop(mut self) {
         self.shutdown();
     }

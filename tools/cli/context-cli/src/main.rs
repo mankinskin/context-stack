@@ -188,14 +188,7 @@ fn run(
         cli.local,
         cli.server.as_deref(),
         cli.token.as_deref(),
-        &cli.store,
-        prepared.command.graph(),
     );
-    if !cli.quiet
-        && let Some(note) = selection.note()
-    {
-        eprintln!("{note}");
-    }
     let progress = progress::enabled(
         cli.quiet,
         prepared.input_bytes,

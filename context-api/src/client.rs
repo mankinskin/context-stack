@@ -4,8 +4,7 @@
 //!   `POST /v1/execute` (ureq, no async runtime), plus the streamed
 //!   `POST /v1/graphs/{g}/read` route for large texts;
 //! - [`EventStream`] / [`EventWatcher`]: event subscriptions over the
-//!   WebSocket route `GET /v1/ws` (tungstenite);
-//! - [`discover`]: the live server holding a graph, if any.
+//!   WebSocket route `GET /v1/ws` (tungstenite).
 //!
 //! Transport failures become [`Response`]s with [`ErrorKind::Io`] naming the
 //! server URL, so callers handle remote and local errors alike.
@@ -53,15 +52,9 @@ use crate::{
     Response,
     Topic,
     progress::unique_request_id,
-    store::{
-        GraphStore,
-        ServerInfo,
-    },
     types::Split,
 };
 
-/// Time a discovered server has to answer `/v1/health`.
-pub const DISCOVERY_TIMEOUT: Duration = Duration::from_millis(200);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Poll interval of [`EventWatcher`] threads (how fast they stop).
 const WATCH_POLL: Duration = Duration::from_millis(50);
@@ -442,20 +435,6 @@ impl Backend for RemoteBackend {
         response.id = id;
         response
     }
-}
-
-/// The live server holding `graph` in `store`: its discovery file names a
-/// running process and `/v1/health` answers within [`DISCOVERY_TIMEOUT`].
-pub fn discover(
-    store: &GraphStore,
-    graph: &str,
-) -> Option<ServerInfo> {
-    let location = store.resolve(graph).ok()?;
-    let info = store.server(&location)?;
-    RemoteBackend::new(info.url.clone(), None)
-        .health_within(DISCOVERY_TIMEOUT)
-        .ok()?;
-    Some(info)
 }
 
 /// A WebSocket connection receiving events (`GET /v1/ws`).

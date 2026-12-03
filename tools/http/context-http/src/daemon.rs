@@ -1,0 +1,508 @@
+//! The store daemon (plan `20261201_PLAN_CONTEXT_DAEMON.md` §5.1–§5.3):
+//! one process per store directory, serving the routes of
+//! [`crate::daemon_router`] on the store's Unix socket with the admin scope.
+//!
+//! - **Single instance:** an exclusive flock on `<store>/.daemon.lock` for
+//!   the whole life of the daemon. Holding it, a leftover socket is stale
+//!   and is removed before binding.
+//! - **Socket:** [`context_api::daemon::socket_path_in`]; created with mode
+//!   0600 under umask 0077, in a directory that only the daemon's user can
+//!   write to; connections from other uids are dropped on accept.
+//! - **No file access:** the session has no `allow_fs` and refuses graph
+//!   references by path; clients read files and send text.
+//! - **Timers:** [`context_api::host::Host::reap`] ends idle tenants and
+//!   leases and unloads idle graphs; without loaded graphs and running
+//!   requests for `idle_exit`, the daemon saves, removes its socket and
+//!   exits. `shutdown` stops it the same way.
+//! - **Log:** `<store>/.daemon.log` (mode 0600) records requests by kind,
+//!   graph, size and tenant public id, never input text, headers or
+//!   secrets.
+
+use std::{
+    fs::{
+        DirBuilder,
+        File,
+        OpenOptions,
+    },
+    future::Future,
+    io,
+    os::unix::fs::{
+        DirBuilderExt,
+        FileTypeExt,
+        MetadataExt,
+        OpenOptionsExt,
+        PermissionsExt,
+    },
+    path::{
+        Path,
+        PathBuf,
+    },
+    time::Duration,
+};
+
+use context_api::{
+    daemon::{
+        lock_path,
+        log_path,
+        socket_path_in,
+    },
+    host::HostTiming,
+    DaemonSave,
+    ErrorResponse,
+};
+use fs2::FileExt;
+use tokio::{
+    net::{
+        unix::SocketAddr as UnixAddr,
+        UnixListener,
+        UnixStream,
+    },
+    time::Instant,
+};
+
+use crate::{
+    args::{
+        parse_duration,
+        parse_save,
+        parse_size,
+        SaveArg,
+    },
+    routes::daemon_router,
+    state::{
+        AppState,
+        DaemonSetup,
+    },
+    Error,
+    ServerConfig,
+    DEFAULT_KEEPALIVE,
+    DEFAULT_MAX_BODY,
+    DEFAULT_RENDER_CAP,
+};
+
+/// Default `--idle-exit`.
+pub const DEFAULT_IDLE_EXIT: Duration = Duration::from_secs(15 * 60);
+/// Default `--max-queued`.
+pub const DEFAULT_MAX_QUEUED: usize = 4;
+
+/// Configuration of a store daemon.
+#[derive(Debug, Clone)]
+pub struct DaemonConfig {
+    /// Directory of `<name>.ctx` graphs; created if missing.
+    pub store_dir: PathBuf,
+    pub save: SaveArg,
+    /// `lease-idle`, `exclusive-idle`, `graph-idle` and the host's wait
+    /// intervals.
+    pub timing: HostTiming,
+    /// Exit after this long without loaded graphs and running requests.
+    pub idle_exit: Duration,
+    /// WebSocket ping interval (15 s; shortened by tests).
+    pub keepalive: Duration,
+    /// Writes one tenant may have queued; the next one gets `Busy`.
+    pub max_queued_per_tenant: usize,
+    /// Request body limit in bytes.
+    pub max_body: usize,
+    /// Hard vertex cap of render/export.
+    pub render_cap: Option<usize>,
+    /// `$XDG_RUNTIME_DIR`: the socket directory when `<store>/.daemon.sock`
+    /// is too long for a socket address.
+    pub runtime_dir: Option<PathBuf>,
+    /// Test hook: treat every connection as coming from this uid instead
+    /// of the peer's (`SO_PEERCRED`).
+    #[doc(hidden)]
+    pub forge_peer_uid: Option<u32>,
+}
+
+impl DaemonConfig {
+    /// Defaults, with the runtime directory from `$XDG_RUNTIME_DIR`.
+    pub fn new(store_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            store_dir: store_dir.into(),
+            save: SaveArg::OnRead,
+            timing: HostTiming::default(),
+            idle_exit: DEFAULT_IDLE_EXIT,
+            keepalive: DEFAULT_KEEPALIVE,
+            max_queued_per_tenant: DEFAULT_MAX_QUEUED,
+            max_body: DEFAULT_MAX_BODY,
+            render_cap: Some(DEFAULT_RENDER_CAP),
+            runtime_dir: std::env::var_os("XDG_RUNTIME_DIR")
+                .filter(|dir| !dir.is_empty())
+                .map(PathBuf::from),
+            forge_peer_uid: None,
+        }
+    }
+
+    fn server_config(&self) -> ServerConfig {
+        let mut config = ServerConfig::new(&self.store_dir);
+        (config.save, config.save_interval) = match self.save {
+            SaveArg::OnRead => (context_api::SaveMode::OnWrite, None),
+            SaveArg::Interval(period) => (context_api::SaveMode::Manual, Some(period)),
+            SaveArg::Manual => (context_api::SaveMode::Manual, None),
+        };
+        config.allow_fs = None;
+        config.max_body = self.max_body;
+        config.render_cap = self.render_cap;
+        config.keepalive = self.keepalive;
+        config
+    }
+}
+
+/// Flags of `daemon run`.
+#[derive(Debug, Clone, clap::Args)]
+pub struct DaemonArgs {
+    /// Graph store directory.
+    #[arg(
+        long,
+        value_name = "DIR",
+        env = "CONTEXT_STORE",
+        default_value = ".context-engine"
+    )]
+    pub store: PathBuf,
+
+    /// on-read | interval=30s | manual. Graphs are also saved before they
+    /// are unloaded and when the daemon exits.
+    #[arg(long, value_name = "POLICY", default_value = "on-read", value_parser = parse_save)]
+    pub save: SaveArg,
+
+    /// Implicit leases, and tenants without an event channel, end after
+    /// this long without a request.
+    #[arg(long, value_name = "DURATION", default_value = "10m", value_parser = parse_duration)]
+    pub lease_idle: Duration,
+
+    /// An exclusive lease ends after this long without a request from its
+    /// holder.
+    #[arg(long, value_name = "DURATION", default_value = "5m", value_parser = parse_duration)]
+    pub exclusive_idle: Duration,
+
+    /// A graph without leases is saved and unloaded after this long unused.
+    #[arg(long, value_name = "DURATION", default_value = "10m", value_parser = parse_duration)]
+    pub graph_idle: Duration,
+
+    /// Exit after this long without loaded graphs and running requests.
+    #[arg(long, value_name = "DURATION", default_value = "15m", value_parser = parse_duration)]
+    pub idle_exit: Duration,
+
+    /// Writes one tenant may have queued.
+    #[arg(long, value_name = "N", default_value_t = DEFAULT_MAX_QUEUED)]
+    pub max_queued: usize,
+
+    /// Request body limit, e.g. 64MiB, 512KB, 1048576.
+    #[arg(long, value_name = "SIZE", default_value = "64MiB", value_parser = parse_size)]
+    pub max_body: usize,
+
+    /// Hard vertex cap of render/export, not liftable by `force`.
+    #[arg(long, value_name = "N", default_value_t = DEFAULT_RENDER_CAP)]
+    pub render_cap: usize,
+
+    /// Log to stderr instead of `<store>/.daemon.log`.
+    #[arg(long)]
+    pub foreground: bool,
+
+    /// WebSocket keep-alive interval (tests shorten it).
+    #[arg(long, value_name = "DURATION", default_value = "15s", value_parser = parse_duration, hide = true)]
+    pub keepalive: Duration,
+}
+
+impl DaemonArgs {
+    pub fn into_config(self) -> DaemonConfig {
+        let mut config = DaemonConfig::new(self.store);
+        config.save = self.save;
+        config.timing.lease_idle = self.lease_idle;
+        config.timing.exclusive_idle = self.exclusive_idle;
+        config.timing.graph_idle = self.graph_idle;
+        config.idle_exit = self.idle_exit;
+        config.max_queued_per_tenant = self.max_queued;
+        config.max_body = self.max_body;
+        config.render_cap = Some(self.render_cap);
+        config.keepalive = self.keepalive;
+        config
+    }
+}
+
+/// Create the store directory (mode 0700) if it is missing.
+pub fn create_store(store: &Path) -> io::Result<()> {
+    DirBuilder::new().recursive(true).mode(0o700).create(store)
+}
+
+/// Open `<store>/.daemon.log` for appending (mode 0600), creating the
+/// store if needed.
+pub fn open_log(store: &Path) -> io::Result<File> {
+    create_store(store)?;
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(log_path(store))
+}
+
+fn current_uid() -> u32 {
+    // SAFETY: getuid has no preconditions and cannot fail.
+    unsafe { libc::getuid() }
+}
+
+/// Refuse a socket directory that another user could write to (and so
+/// replace the socket in).
+fn check_socket_dir(dir: &Path) -> Result<(), Error> {
+    let meta = std::fs::metadata(dir)?;
+    if meta.uid() != current_uid() {
+        return Err(Error::Config(format!(
+            "the socket directory {} belongs to uid {}, not to this user",
+            dir.display(),
+            meta.uid()
+        )));
+    }
+    if meta.mode() & 0o022 != 0 {
+        return Err(Error::Config(format!(
+            "the socket directory {} is writable by other users (mode {:o}); restrict it, e.g. `chmod go-w {}`",
+            dir.display(),
+            meta.mode() & 0o7777,
+            dir.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Bind `socket` with mode 0600: umask 0077 during `bind`, so the socket is
+/// never briefly accessible to others.
+fn bind_private(socket: &Path) -> io::Result<UnixListener> {
+    // SAFETY: umask only swaps the process file mode mask.
+    let previous = unsafe { libc::umask(0o077) };
+    let bound = UnixListener::bind(socket);
+    // SAFETY: as above, restoring the previous mask.
+    unsafe { libc::umask(previous) };
+    let listener = bound?;
+    std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
+}
+
+/// The store socket, accepting only connections of the daemon's user.
+struct PeerChecked {
+    listener: UnixListener,
+    uid: u32,
+    forge: Option<u32>,
+}
+
+impl axum::serve::Listener for PeerChecked {
+    type Io = UnixStream;
+    type Addr = UnixAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        loop {
+            let (stream, addr) = match self.listener.accept().await {
+                Ok(accepted) => accepted,
+                Err(err) => {
+                    tracing::warn!(%err, "accept failed");
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    continue;
+                },
+            };
+            let peer = match self.forge {
+                Some(uid) => Ok(uid),
+                None => stream.peer_cred().map(|cred| cred.uid()),
+            };
+            match peer {
+                Ok(uid) if uid == self.uid => return (stream, addr),
+                Ok(uid) => tracing::warn!(uid, "refused a connection of another user"),
+                Err(err) => tracing::warn!(%err, "refused a connection without peer credentials"),
+            }
+        }
+    }
+
+    fn local_addr(&self) -> io::Result<Self::Addr> {
+        self.listener.local_addr()
+    }
+}
+
+/// A store daemon holding its lock and socket, not yet serving.
+pub struct Daemon {
+    state: AppState,
+    listener: PeerChecked,
+    socket: PathBuf,
+    lock: File,
+}
+
+impl Daemon {
+    /// Take the store's daemon lock, check the socket directory, remove a
+    /// stale socket and bind a new one.
+    pub async fn bind(config: DaemonConfig) -> Result<Self, Error> {
+        create_store(&config.store_dir)?;
+        let store = config.store_dir.canonicalize()?;
+        let lock_file = lock_path(&store);
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .mode(0o600)
+            .open(&lock_file)?;
+        if lock.try_lock_exclusive().is_err() {
+            return Err(Error::AlreadyRunning(store, lock_file));
+        }
+        let socket = socket_path_in(&store, config.runtime_dir.as_deref())
+            .map_err(|err| Error::Daemon(ErrorResponse::from(&err)))?;
+        let dir = socket.parent().unwrap_or(&store);
+        if dir != store {
+            create_store(dir)?;
+        }
+        check_socket_dir(dir)?;
+        match std::fs::symlink_metadata(&socket) {
+            Ok(meta) if meta.file_type().is_socket() => {
+                // Its daemon is gone: we hold the lock.
+                tracing::info!(socket = %socket.display(), "removing a stale socket");
+                std::fs::remove_file(&socket)?;
+            },
+            Ok(_) => {
+                return Err(Error::Config(format!(
+                    "{} exists and is not a socket; remove it",
+                    socket.display()
+                )));
+            },
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {},
+            Err(err) => return Err(err.into()),
+        }
+        let mut server = config.server_config();
+        server.store_dir = store;
+        let state = AppState::build(server, Some(DaemonSetup {
+            socket: socket.clone(),
+            save: match config.save {
+                SaveArg::OnRead => DaemonSave::OnRead,
+                SaveArg::Interval(_) => DaemonSave::Interval,
+                SaveArg::Manual => DaemonSave::Manual,
+            },
+            timing: config.timing.clone(),
+            idle_exit: config.idle_exit,
+            max_queued_per_tenant: config.max_queued_per_tenant,
+        }))?;
+        let listener = PeerChecked {
+            listener: bind_private(&socket)?,
+            uid: current_uid(),
+            forge: config.forge_peer_uid,
+        };
+        tracing::info!(
+            socket = %socket.display(),
+            pid = std::process::id(),
+            version = %state.info().version,
+            "daemon listening"
+        );
+        Ok(Self {
+            state,
+            listener,
+            socket,
+            lock,
+        })
+    }
+
+    /// The socket clients connect to.
+    pub fn socket(&self) -> &Path {
+        &self.socket
+    }
+
+    pub fn state(&self) -> &AppState {
+        &self.state
+    }
+
+    /// Serve until `shutdown` completes, a `shutdown` control or the idle
+    /// exit; then save dirty graphs, release them, remove the socket and
+    /// release the lock.
+    pub async fn run(
+        self,
+        shutdown: impl Future<Output = ()> + Send + 'static,
+    ) -> Result<(), Error> {
+        let Self {
+            state,
+            listener,
+            socket,
+            lock,
+        } = self;
+        let reaper = tokio::spawn(reap(state.clone()));
+        let autosave = state.spawn_autosave();
+        let mut stop = state.shutdown_receiver();
+        let notify = state.clone();
+        let served = axum::serve(listener, daemon_router(state.clone()))
+            .with_graceful_shutdown(async move {
+                tokio::select! {
+                    _ = shutdown => {},
+                    _ = stop.wait_for(|stop| *stop) => {},
+                }
+                notify.notify_shutdown();
+            })
+            .await;
+        reaper.abort();
+        if let Some(task) = autosave {
+            task.abort();
+        }
+        let closed = state.shutdown().await;
+        if let Err(err) = std::fs::remove_file(&socket) {
+            tracing::warn!(%err, "cannot remove the socket");
+        }
+        let _ = FileExt::unlock(&lock);
+        drop(lock);
+        tracing::info!("daemon stopped");
+        served?;
+        closed
+    }
+}
+
+/// Run a store daemon until `shutdown` completes, a `shutdown` control or
+/// its idle exit (the library entry point of every daemon host).
+pub async fn run_daemon(
+    config: DaemonConfig,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> Result<(), Error> {
+    Daemon::bind(config).await?.run(shutdown).await
+}
+
+/// How often the timers run: a quarter of the shortest expiry, between
+/// 10 ms and 1 s.
+fn tick(state: &AppState) -> Duration {
+    let timing = state.host().timing();
+    [
+        timing.lease_idle,
+        timing.exclusive_idle,
+        timing.graph_idle,
+        state.idle_exit().unwrap_or(DEFAULT_IDLE_EXIT),
+    ]
+    .into_iter()
+    .min()
+    .unwrap_or(DEFAULT_IDLE_EXIT)
+    .div_f64(4.0)
+    .clamp(Duration::from_millis(10), Duration::from_secs(1))
+}
+
+/// End expired tenants and leases, unload idle graphs, and stop the daemon
+/// once it was idle for `idle_exit`.
+async fn reap(state: AppState) {
+    let mut idle_since: Option<Instant> = None;
+    loop {
+        tokio::time::sleep(tick(&state)).await;
+        let host = state.host().clone();
+        let Ok((reaped, idle)) = tokio::task::spawn_blocking(move || {
+            let reaped = host.reap();
+            (reaped, host.is_idle())
+        })
+        .await
+        else {
+            continue;
+        };
+        if !reaped.tenants.is_empty() {
+            tracing::info!(tenants = ?reaped.tenants, "tenants ended");
+            state.forget_tenants(&reaped.tenants);
+        }
+        if !reaped.unloaded.is_empty() {
+            tracing::info!(graphs = ?reaped.unloaded, "idle graphs unloaded");
+        }
+        for (graph, error) in &reaped.failed {
+            tracing::warn!(%graph, kind = ?error.kind, "unloading an idle graph failed");
+        }
+        if !idle {
+            idle_since = None;
+            continue;
+        }
+        let since = *idle_since.get_or_insert_with(Instant::now);
+        let idle_exit = state.idle_exit().unwrap_or(DEFAULT_IDLE_EXIT);
+        if since.elapsed() >= idle_exit {
+            tracing::info!("idle: exiting");
+            state.notify_shutdown();
+            return;
+        }
+    }
+}

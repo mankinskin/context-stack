@@ -1,5 +1,6 @@
-//! Client mode (plan 04 §4.5): `--server`, auto-discovery, the shell, events
-//! and tokens, against `context-cli serve` child processes.
+//! Client mode (plan 04 §4.5): `--server` (servers are never discovered),
+//! the shell, events and tokens, against `context-cli serve` child
+//! processes.
 
 #![cfg(feature = "server")]
 
@@ -32,10 +33,7 @@ use context_api::{
     Outcome,
     Request,
     Topic,
-    client::{
-        RemoteBackend,
-        discover,
-    },
+    client::RemoteBackend,
     store::GraphStore,
     types::{
         Input,
@@ -145,7 +143,7 @@ fn client_equivalence() {
 }
 
 #[test]
-fn auto_discovery() {
+fn servers_are_used_only_with_server() {
     let store = Store::new();
     store
         .cmd()
@@ -153,64 +151,41 @@ fn auto_discovery() {
         .assert()
         .success();
     let server = ServerProcess::start(store.path(), &["g"]);
-    let info =
-        discover(&GraphStore::new(store.path()), "g").expect("discovered");
-    assert_eq!(info.url, server.url);
-    let note = format!(
-        "using server {} (graph held by pid {})",
-        server.url, server.pid
-    );
+    let location = GraphStore::new(store.path()).resolve("g").unwrap();
+    assert!(!location.server_path().exists(), "no discovery file");
+    // Without --server the command runs in process and meets the lock.
     store
         .cmd()
-        .args(["search", "g", "bca", "--view", "parents"])
+        .args(["read", "g", "-t", "xyz"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("parent"))
-        .stderr(predicate::str::contains(note.clone()));
-    // A mutation goes to the server too (no `Locked`); -q hides the note.
+        .code(1)
+        .stderr(predicate::str::contains("locked"))
+        .stderr(predicate::str::contains("using server").not());
+    // A stale discovery file from an older server is not looked at.
+    fs::write(
+        location.server_path(),
+        format!(r#"{{"url":"{}","pid":{},"token_required":false}}"#, server.url, server.pid),
+    )
+    .unwrap();
     store
         .cmd()
-        .args(["-q", "read", "g", "-t", "xyz"])
-        .assert()
-        .success()
-        .stderr(predicate::str::is_empty());
-    // --local bypasses the server and fails on its lock.
-    store
-        .cmd()
-        .args(["--local", "read", "g", "-t", "xyz"])
+        .args(["read", "g", "-t", "xyz"])
         .assert()
         .code(1)
         .stderr(predicate::str::contains("locked"));
+    // With --server it goes to the server.
+    store
+        .cmd()
+        .args(["--server", &server.url, "read", "g", "-t", "xyz"])
+        .assert()
+        .success();
+    store
+        .cmd()
+        .args(["--server", &server.url, "search", "g", "xyz"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("found"));
     server.stop();
-
-    let location = GraphStore::new(store.path()).resolve("g").unwrap();
-    assert!(!location.server_path().exists());
-    // Stale discovery files: dead pid; live pid without a server.
-    let closed_port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    for (url, pid) in [
-        ("http://127.0.0.1:7878".to_string(), 999_999_999u32),
-        (
-            format!("http://127.0.0.1:{closed_port}"),
-            std::process::id(),
-        ),
-    ] {
-        fs::write(
-            location.server_path(),
-            format!(r#"{{"url":"{url}","pid":{pid},"token_required":false}}"#),
-        )
-        .unwrap();
-        store
-            .cmd()
-            .args(["search", "g", "xyz"])
-            .assert()
-            .success()
-            .stdout(predicate::str::contains("found"))
-            .stderr(predicate::str::contains("using server").not());
-    }
 }
 
 #[test]
@@ -405,11 +380,11 @@ fn token() {
             .stderr(predicate::str::contains("missing or invalid bearer token"))
             .stderr(predicate::str::contains("--token"));
     }
-    // Auto-discovery with a token from the environment.
+    // The token from the environment.
     store
         .cmd()
         .env("CONTEXT_TOKEN", "secret")
-        .args(["info", "g"])
+        .args(["--server", &server.url, "info", "g"])
         .assert()
         .success()
         .stdout(predicate::str::contains("1 inputs"));

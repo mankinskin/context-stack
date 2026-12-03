@@ -939,7 +939,108 @@ every in-process path can set them:
   option parsing and `lease`/`context-mcp` configuration, and D6 may not
   touch those files while D3 changes them.
 
+**D3 (daemon) — done.** `context-http` serves one router on the store
+socket (admin scope) and on TCP (client scope); both run over one
+`context_api::host::Host`, so `serve` executes through the host too (its
+requests are anonymous). What D3b, D4 and D5 build on:
+- **Paths** (`context-api/src/daemon.rs`, no feature gate):
+  `socket_path(store)` (reads `$XDG_RUNTIME_DIR`) and
+  `socket_path_in(store, runtime)` canonicalize the store (it must exist)
+  and return `<store>/.daemon.sock` when it is shorter than `SUN_PATH_LEN`
+  (108) bytes, else `<runtime>/context-engine/<16 hex digits of
+  sha256(canonical store)>.sock`; without a runtime directory that case is
+  `ApiError::DaemonUnavailable` with hints. `lock_path`, `log_path` and the
+  `LOCK_FILE`/`SOCKET_FILE`/`LOG_FILE` names complete it. "Running" (D4)
+  is a held flock on `lock_path`.
+- **Library:** `context_http::run_daemon(DaemonConfig, shutdown)`, or
+  `Daemon::bind` (lock, socket directory check, stale socket removal, bind
+  under umask 0077, then chmod 0600) + `Daemon::socket()` + `Daemon::run`.
+  `DaemonArgs` (clap) is the flag set of `context-http daemon run`:
+  `--store`, `--save` (on-read), `--lease-idle` (10m), `--exclusive-idle`
+  (5m), `--graph-idle` (10m), `--idle-exit` (15m), `--max-queued` (4),
+  `--max-body`, `--render-cap`, `--foreground` (log to stderr), hidden
+  `--keepalive` (15s); `open_log` opens `.daemon.log` (0600, append). The
+  process does not detach (D4 spawns it with `setsid` and redirected
+  stdio). A second daemon exits with status 1 and `a daemon already runs
+  for store …` on stderr; ready means `/v1/health` answers on the socket.
+  `context-cli daemon run` is D4's subcommand over the same `DaemonArgs`.
+- **Routes** (both scopes): `/v1/execute`, `/v1/ws`, the `/v1/graphs…`
+  routes, `/v1/health` (now with `build_id`, `protocol`, `pid`,
+  `started_at`), and the controls `POST /v1/hello`, `POST /v1/leases`
+  (lease), `DELETE /v1/leases/{g}` (release), `POST /v1/graphs/{g}/close`,
+  `GET /v1/status`, `POST /v1/daemon/shutdown`, `POST
+  /v1/daemon/configure`. A REST control body is the `Control` JSON object
+  without its `control` tag (and without `graph` where the route names
+  it); an empty body is `{}`. `POST /v1/execute` takes a `Request` or, when
+  the body has a `control` key, a `ControlRequest`; WebSocket frames take
+  the same. Replies are `ControlResponse` with the status of
+  `status_for(kind)` (`Busy` → 409 `locked`). `?wait_ms=N` on
+  `/v1/execute` (WebSocket: `"wait_ms"` next to `"id"`) is the
+  `ExecOptions::wait_ms` of a graph command; `lease` and `close` carry
+  their own. `load` is reachable through `/v1/execute` only.
+- **Scopes:** on the socket every control runs; `listen`, `unlisten` and
+  `token *` are `Unsupported` until D3b, and `configure {save}` with a
+  policy other than the running one too (`graph_idle_ms` and
+  `idle_exit_ms` apply). On TCP every control is 403 until D3b binds
+  tenant secrets to client tokens (the TCP `Authorization` header still
+  carries the server token).
+- **Credentials:** on the socket the `identify` middleware maps
+  `Authorization: Bearer <tenant_secret>` to `Caller::Tenant`, no header to
+  `Caller::Anonymous`, and an unknown secret to 404 `unknown_tenant` (the
+  client sends `hello` again). Query strings and bodies are never read for
+  credentials: `?token=` on the socket's WebSocket is anonymous, and a
+  secret in a control or command body is an unknown field (400).
+  `shutdown` is refused with 409 `locked` (holder and hints) while a tenant
+  other than the caller holds any lease, implicit ones included; anonymous
+  callers count as nobody's lease.
+- **Events:** a WebSocket opened with a tenant secret is that tenant's
+  event channel (`Host::open_channel` with a sink that only `try_send`s
+  into a bounded queue, 1024, overflow reported as `lagged`): it receives
+  without subscribing what the host routes to the tenant, i.e. its
+  requests' `read_progress`, `wait` and `wait_end` (HTTP requests run
+  without `on_event`) and `graph_changed`, `saved` and `graph_busy` of the
+  graphs it leases. `subscribe` adds daemon-wide events (all session
+  events and `graph_busy`, from `HostConfig::events`); an event arriving
+  both ways is sent once. Anonymous sockets only have subscriptions, and
+  `subscribe` without topics still means `graph_changed`, `read_progress`
+  and `saved` (the `wait` topic must be named). Every WebSocket is pinged
+  every `keepalive`; a peer that sends nothing for two intervals is
+  dropped (`close_channel`), so its tenant follows the idle rule.
+- **Timers:** a task calls `Host::reap` every quarter of the shortest of
+  `lease-idle`, `exclusive-idle`, `graph-idle` and `idle-exit` (10 ms to
+  1 s); `Host::is_idle` for `idle-exit` stops the daemon like `shutdown`:
+  stop accepting, close WebSockets, `Session::shutdown` (saves), remove the
+  socket, release the lock.
+- **Log:** one line per request (`tenant` public id or `anonymous`,
+  `command`, `graph`, `bytes` of input text) and per control, failures by
+  error kind only; never texts, queries, headers or secrets.
+- **Test hooks:** `DaemonConfig::forge_peer_uid` (every connection counts
+  as that uid), `keepalive`, `timing` (`HostTiming`), `idle_exit`,
+  `runtime_dir`; the binary has the same durations as flags. D4 adds the
+  protocol-2 hook (§5.1) on the daemon side.
+- **Discovery removed:** no `<graph>.ctx.server.json` is written;
+  `context_api::client::discover` and `DISCOVERY_TIMEOUT` are gone, and
+  the CLI's `Selection::choose(local, server, token)` goes remote only with
+  `--server`/`CONTEXT_SERVER`. `store::ServerInfo`, `server_path`,
+  `write_server_info`, `remove_server_info` and the URL in `Locked.holder`
+  stay in `store/mod.rs` (D6's file during D3), unused (§11).
+- **Choices where the plan was open:** a tenant "using another's public
+  id" is tested as a public id sent as the bearer (404) or as a body field
+  (400), and `release`/`close` act only for the caller; the "fifth queued
+  write" counts writes waiting in queues (the running one excluded), as
+  the host does; `status` shows the daemon's own socket and no listeners
+  or tokens; `serve` keeps its old behavior (anonymous, TCP only, no
+  reaping), and the daemon exits on idle only through its own timers.
+- Tests: `tests/lock_and_discovery.rs` (rewritten) covers every bullet of
+  the D3 row of §8, in process (`Daemon::bind`) and through the binary
+  (two daemons at once, SIGKILL, the log); `tests/client.rs` of
+  `context-cli` checks that the CLI uses a server only with `--server`.
+
 ## 11. Follow-ups
+
+- Remove `store::ServerInfo` and its discovery-file functions, and the
+  server URL of `ApiError::Locked`'s `holder`, which nothing writes since
+  D3.
 
 - Remove the deprecated `?token=` query parameter of `/v1/ws`
   (`routes.rs:293`) in the release after this plan ships (§5.6, §5.10).
