@@ -449,7 +449,8 @@ CLI reads live.
   `context-api`.
 - Each MCP session (`Mcp-Session-Id`, created by `initialize`) is a
   tenant of kind `mcp-http`, authenticated by a per-client token on public
-  listeners. The session id is the tenant secret. Its lifetime follows the
+  listeners. The session id is a random value of its own, never the tenant
+  secret (it is logged, and a secret is a credential). Its lifetime follows the
   tenant rule (§5.2): its event channel is the `GET /v1/mcp` stream; it
   ends on `DELETE /v1/mcp` or by the idle rule, and requests with an ended
   session id get `404`, after which MCP clients start a new session.
@@ -662,6 +663,7 @@ into them.
 | Browser attacks on loopback (DNS rebinding, cross-site requests) | the existing origin and host guard (`routes.rs:236`) on every public listener, including `/v1/mcp` | D3b, D7 |
 | One tenant acting as another | the tenant secret is random (128 bits), sent only in the `Authorization` header, and bound to the connection's scope and token; `status` shows names and short public ids, never the secret; lease operations check the caller's tenant | D1, D3 |
 | An MCP session used with another client's token | a session belongs to the token that created it (the tenant is bound to it, §5.2): a request for that session id with another token gets `404` like an unknown session, `DELETE` included; a revoked token ends its sessions and closes their streams | D7 |
+| An MCP session id leaks (rmcp logs it at `info`) | the session id is random and separate from the tenant secret, and only maps to the tenant; every request still needs the token, and a session id as `Authorization` bearer is unknown | D7 |
 | Client scope over admin operations | `shutdown`, `configure`, `listen`, `unlisten`, `token` and the log tail only through the socket; `delete` on public listeners (REST and `/v1/mcp`) only with the token's `delete` permission | D3b, D7 |
 | Trace-log commands read and delete files | decision: trace-log commands are admin-scope only, and log file names are single `.log` components inside the log directory | D3b |
 | Denial of service by a tenant | exclusive leases expire (`exclusive-idle`); at most N queued writes per tenant (default 4); the existing `--max-body` and `render_cap` stay daemon-wide limits | D2, D3 |
@@ -1450,12 +1452,20 @@ normal` has no `context-http`), `context-mcp/src/server.rs`, test
 - **Sessions are tenants.** `initialize` registers a tenant of kind
   `mcp-http` through the same `AppState::register` as `hello` (bound to the
   request's token; name `mcp-http:<token name>`, on the socket `mcp-http`,
-  pid 0); the `Mcp-Session-Id` is the tenant secret. The `Authorization`
-  header carries the client token on every request, never the session id.
+  pid 0); the `Mcp-Session-Id` is a separate random value (`tokens::generate`)
+  that `Sessions` maps to the tenant, and it is removed with the tenant
+  (DELETE, reaper, revoke, sweep), so the map does not grow. rmcp logs the
+  id; the tenant secret is never given to it. The `Authorization` header
+  carries the client token on every request, never the session id, and a
+  session id sent as a bearer credential is refused.
   `Sessions` is the rmcp session manager over rmcp's local session workers
   with their own keep-alive off, so only the host's tenant rule ends a
   session (§5.2): the `GET` stream is the tenant's event channel
-  (`Host::open_channel`, closed when the stream is dropped), every request
+  (`Host::open_channel`, closed when the stream is dropped; a `GET` with
+  `Last-Event-ID` for the standalone stream, which rmcp routes to `resume`,
+  opens a channel too, while resumes of a request's stream do not; the
+  host counts channels one by one, so the old stream closing after the new
+  one opened leaves the tenant's channel open), every request
   counts as activity, `DELETE` ends the tenant and releases its leases
   before it answers `202`, and an ended session (`DELETE`, idle, revoked
   token, daemon exit) is `404` for `POST`, `GET` and `DELETE`, after which
@@ -1506,7 +1516,12 @@ normal` has no `context-http`), `context-mcp/src/server.rs`, test
   `lease-idle` (404, then a new `initialize` works); an open `GET` stream
   keeping session and pinned lease alive for four `lease-idle` periods, and
   the session ending after the stream closes; the daemon exiting with a
-  stream open.
+  stream open; a `GET` reconnected with `Last-Event-ID: 0` keeping
+  `channel_open` and the pinned lease for several `lease-idle` periods
+  (also when the old stream closes after the new one opened), then `DELETE`
+  releasing it; at the default log level the daemon log holds no token, a
+  session id is refused as a bearer credential on `/v1/execute` and `/v1/mcp`,
+  and without the token it gives no access.
 
 ## 11. Follow-ups
 

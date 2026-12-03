@@ -359,6 +359,22 @@ impl Raw {
         response
     }
 
+    /// Reconnect the session's event stream with `Last-Event-ID`.
+    async fn resume(
+        &self,
+        last_event_id: &str,
+    ) -> reqwest::Response {
+        let response = self
+            .request(reqwest::Method::GET)
+            .header("accept", "text/event-stream")
+            .header("last-event-id", last_event_id)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        response
+    }
+
     async fn delete(&self) -> StatusCode {
         self.request(reqwest::Method::DELETE).send().await.unwrap().status()
     }
@@ -784,4 +800,136 @@ async fn the_daemon_exits_with_open_streams() {
     })
     .await;
     assert!(ended.is_ok(), "the stream outlived the daemon");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reconnected_stream_keeps_the_tenants_channel_and_its_lease() {
+    let timing = short_lease_idle();
+    let lease_idle = timing.lease_idle;
+    let harness = Harness::start_with(timing).await;
+    let token = harness.sock.issue("agent", &["query", "write"]).await;
+    let mut raw = Raw::new(harness.url(), Some(&token));
+    assert_eq!(raw.initialize().await.status, StatusCode::OK);
+    raw.tool("context_create_graph", json!({ "graph": "g", "texts": ["abc"] })).await;
+    let first = raw.stream().await;
+    let (opened, is_error) = raw.tool("context_open_graph", json!({ "graph": "g" })).await;
+    assert!(!is_error, "{opened}");
+
+    // The priming event is `id: 0`: what a client sends after a drop.
+    drop(first);
+    let second = raw.resume("0").await;
+
+    for _ in 0..4 {
+        tokio::time::sleep(lease_idle).await;
+        let status = harness.sock.status().await;
+        assert_eq!(mcp_tenants(&status).len(), 1, "{status}");
+        assert_eq!(mcp_tenants(&status)[0]["channel_open"], true, "{status}");
+        assert_eq!(lease_holders(&status, "g"), 1, "{status}");
+    }
+
+    // A second reconnect while the first is still open: the old stream
+    // closing does not close the new channel.
+    let third = raw.resume("0").await;
+    drop(second);
+    tokio::time::sleep(lease_idle * 3).await;
+    let status = harness.sock.status().await;
+    assert_eq!(mcp_tenants(&status)[0]["channel_open"], true, "{status}");
+    assert_eq!(lease_holders(&status, "g"), 1, "{status}");
+
+    assert_eq!(raw.delete().await, StatusCode::ACCEPTED);
+    let status = harness.sock.status().await;
+    assert_eq!(lease_holders(&status, "g"), 0, "{status}");
+    assert!(mcp_tenants(&status).is_empty(), "{status}");
+    drop(third);
+
+    harness.stop().await;
+}
+
+/// A daemon process (default log level) with the log in its store.
+struct Process {
+    child: std::process::Child,
+    _dir: TempDir,
+    store: PathBuf,
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_session_id_is_not_a_credential_and_the_log_holds_no_secret() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("store");
+    std::fs::create_dir(&store).unwrap();
+    std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let child = std::process::Command::new(env!("CARGO_BIN_EXE_context-http"))
+        .args(["daemon", "run", "--store"])
+        .arg(&store)
+        .env_remove("XDG_RUNTIME_DIR")
+        .env_remove("RUST_LOG")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("daemon process starts");
+    let process = Process {
+        child,
+        _dir: dir,
+        store,
+    };
+    let sock = Sock(process.store.join(".daemon.sock"));
+    let start = Instant::now();
+    while sock.0.metadata().is_err() {
+        assert!(start.elapsed() < WAIT, "socket never appeared");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let (status, reply) = sock.send("POST", "/v1/daemon/listen", json!({ "addr": "127.0.0.1:0" })).await;
+    assert_eq!(status, 200, "{reply}");
+    let addr = reply["ok"]["addr"].as_str().unwrap().to_string();
+    let token = sock.issue("agent", &["query", "write", "delete"]).await;
+
+    let url = format!("http://{addr}/v1/mcp");
+    let mut raw = Raw::new(url.clone(), Some(&token));
+    assert_eq!(raw.initialize().await.status, StatusCode::OK);
+    raw.tool("context_create_graph", json!({ "graph": "g", "texts": ["abc"] })).await;
+    raw.tool("context_open_graph", json!({ "graph": "g" })).await;
+    let stream = raw.stream().await;
+    raw.tool("context_search", json!({ "graph": "g", "query": "abc" })).await;
+    let session = raw.session.clone().unwrap();
+    let client = reqwest::Client::new();
+
+    // The session id is no credential for the REST API or for MCP.
+    let execute = client
+        .post(format!("http://{addr}/v1/execute"))
+        .header("authorization", format!("Bearer {session}"))
+        .json(&json!({ "command": "list_graphs" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(execute.status(), StatusCode::UNAUTHORIZED);
+    let mut by_id = Raw::new(url.clone(), Some(&session));
+    by_id.session = Some(session.clone());
+    assert_eq!(by_id.rpc("tools/list", json!({})).await.status, StatusCode::UNAUTHORIZED);
+
+    // And without the token it gives no access at all.
+    let mut bare = Raw::new(url.clone(), None);
+    bare.session = Some(session.clone());
+    assert_eq!(bare.rpc("tools/list", json!({})).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(bare.delete().await, StatusCode::UNAUTHORIZED);
+
+    // Another token cannot use the session.
+    let other = sock.issue("other", &["query", "write", "delete"]).await;
+    let mut stolen = Raw::new(url, Some(&other));
+    stolen.session = Some(session.clone());
+    assert_eq!(stolen.rpc("tools/list", json!({})).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(raw.rpc("tools/list", json!({})).await.status, StatusCode::OK);
+
+    drop(stream);
+    assert_eq!(raw.delete().await, StatusCode::ACCEPTED);
+    let log = std::fs::read_to_string(process.store.join(".daemon.log")).unwrap();
+    assert!(!log.contains(&token), "the token is in the log:\n{log}");
+    assert!(!log.contains("Bearer"), "{log}");
 }

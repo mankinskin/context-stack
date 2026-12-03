@@ -6,8 +6,10 @@
 //! manager:
 //!
 //! - every MCP session is a tenant of kind `mcp-http`, registered through
-//!   [`AppState::register`] (bound to the request's token), and the session
-//!   id is the tenant's secret;
+//!   [`AppState::register`] (bound to the request's token). The session id
+//!   is a random value of its own, not the tenant's secret (the logs show
+//!   session ids, and a secret is a credential); [`Sessions`] maps it to
+//!   the tenant;
 //! - the `GET` stream is the tenant's event channel, `DELETE` ends the
 //!   tenant (its leases are released), and a session whose tenant ended
 //!   (idle, revoked token, daemon exit) is unknown: `404`;
@@ -61,6 +63,7 @@ use context_api::{
     EventSink,
     Request,
     Response,
+    Secret,
     TenantKind,
 };
 use context_mcp::{
@@ -218,6 +221,7 @@ struct Entry {
     handle: rmcp::transport::streamable_http_server::session::local::LocalSessionHandle,
     tenant: TenantId,
     public_id: String,
+    secret: Secret,
     /// Sessions belong to the token that created them.
     grant: Option<Arc<crate::tokens::Grant>>,
 }
@@ -246,11 +250,12 @@ impl Sessions {
         id: &SessionId,
         access: &Access,
     ) -> bool {
-        let (tenant, owned) = {
+        let (tenant, secret, owned) = {
             let entries = lock(&self.entries);
             match entries.get(id) {
                 Some(entry) => (
                     entry.tenant,
+                    entry.secret.clone(),
                     match (&entry.grant, access.grant()) {
                         (None, None) => true,
                         (Some(own), Some(other)) => Arc::ptr_eq(own, other),
@@ -261,7 +266,7 @@ impl Sessions {
             }
         };
         let Some(host) = self.host() else { return false };
-        match host.authenticate(id.as_ref()) {
+        match host.authenticate(secret.expose()) {
             Ok(current) if current == tenant => {
                 owned && host.touch(tenant).is_ok()
             },
@@ -291,9 +296,12 @@ impl Sessions {
     /// End the sessions whose tenant ended (idle, revoked token).
     pub(crate) async fn sweep(&self) {
         let Some(host) = self.host() else { return };
-        let ids: Vec<SessionId> = lock(&self.entries).keys().cloned().collect();
-        for id in ids {
-            if host.authenticate(id.as_ref()).is_err() {
+        let sessions: Vec<(SessionId, Secret)> = lock(&self.entries)
+            .iter()
+            .map(|(id, entry)| (id.clone(), entry.secret.clone()))
+            .collect();
+        for (id, secret) in sessions {
+            if host.authenticate(secret.expose()).is_err() {
                 self.end(&id).await;
             }
         }
@@ -308,12 +316,11 @@ impl Sessions {
 }
 
 /// A stream that closes the tenant's event channel when dropped (the client
-/// closed its `GET`, or the session ended).
+/// closed its `GET`, or the session ended). Without a channel it is the
+/// stream of a request, which the tenant's lifetime does not depend on.
 struct Channel<S> {
     inner: S,
-    host: Host,
-    tenant: TenantId,
-    id: ChannelId,
+    open: Option<(Host, TenantId, ChannelId)>,
 }
 
 impl<S: Stream + Unpin> Stream for Channel<S> {
@@ -329,7 +336,9 @@ impl<S: Stream + Unpin> Stream for Channel<S> {
 
 impl<S> Drop for Channel<S> {
     fn drop(&mut self) {
-        self.host.close_channel(self.tenant, self.id);
+        if let Some((host, tenant, id)) = self.open.take() {
+            host.close_channel(tenant, id);
+        }
     }
 }
 
@@ -352,7 +361,7 @@ impl SessionManager for Sessions {
             .state
             .register(&name, TenantKind::McpHttp, 0, scope.state.info().protocol, &scope.access)
             .map_err(|err| io_error(err.message))?;
-        let id = SessionId::from(registration.secret.expose().to_string());
+        let id = SessionId::from(crate::tokens::generate());
         let mut config = SessionConfig::default();
         // The host's tenant rule decides when a session ends.
         config.keep_alive = None;
@@ -363,6 +372,7 @@ impl SessionManager for Sessions {
             handle,
             tenant: registration.tenant,
             public_id: registration.public_id,
+            secret: registration.secret,
             grant: scope.access.grant().cloned(),
         });
         let _ = slot.tenant.set(registration.tenant);
@@ -419,24 +429,8 @@ impl SessionManager for Sessions {
         impl Stream<Item = rmcp::transport::streamable_http_server::session::ServerSseMessage> + Send + Sync + 'static,
         Self::Error,
     > {
-        let tenant = lock(&self.entries)
-            .get(id)
-            .map(|entry| entry.tenant)
-            .ok_or_else(|| LocalSessionManagerError::SessionNotFound(id.clone()))?;
-        let host = self.host().ok_or_else(|| io_error("the daemon is shutting down"))?;
         let stream = self.local.create_standalone_stream(id).await?;
-        // The tools send their progress to their own requests; what the
-        // channel carries is the tenant's liveness (§5.2).
-        let sink: EventSink = Arc::new(|_: &Event| {});
-        let channel = host
-            .open_channel(tenant, sink)
-            .map_err(|err: ApiError| io_error(err.to_string()))?;
-        Ok(Channel {
-            inner: Box::pin(stream),
-            host,
-            tenant,
-            id: channel,
-        })
+        self.channel(id, stream)
     }
 
     async fn resume(
@@ -448,7 +442,45 @@ impl SessionManager for Sessions {
         Self::Error,
     > {
         last_event_id.parse::<EventId>()?;
-        self.local.resume(id, last_event_id).await
+        // An id with a request part (`<index>/<request>`) belongs to a
+        // request's stream; the standalone stream is the tenant's channel.
+        let standalone = !last_event_id.contains('/');
+        let stream = self.local.resume(id, last_event_id).await?;
+        if standalone {
+            self.channel(id, stream)
+        } else {
+            Ok(Channel {
+                inner: Box::pin(stream),
+                open: None,
+            })
+        }
+    }
+}
+
+impl Sessions {
+    /// `stream` as the tenant's event channel. Channels of a tenant are
+    /// counted one by one, so the previous stream of a reconnected client
+    /// closing later does not close this one.
+    fn channel<S: Stream + Send + Sync + 'static>(
+        &self,
+        id: &SessionId,
+        stream: S,
+    ) -> Result<Channel<Pin<Box<S>>>, LocalSessionManagerError> {
+        let tenant = lock(&self.entries)
+            .get(id)
+            .map(|entry| entry.tenant)
+            .ok_or_else(|| LocalSessionManagerError::SessionNotFound(id.clone()))?;
+        let host = self.host().ok_or_else(|| io_error("the daemon is shutting down"))?;
+        // The tools send their progress to their own requests; what the
+        // channel carries is the tenant's liveness (§5.2).
+        let sink: EventSink = Arc::new(|_: &Event| {});
+        let channel = host
+            .open_channel(tenant, sink)
+            .map_err(|err: ApiError| io_error(err.to_string()))?;
+        Ok(Channel {
+            inner: Box::pin(stream),
+            open: Some((host, tenant, channel)),
+        })
     }
 }
 
