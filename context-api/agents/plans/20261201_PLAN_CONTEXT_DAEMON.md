@@ -853,22 +853,43 @@ interval in tests. Locking: one mutex for all coordination state, never
 held across graph operations, sinks or session calls; requests are admitted
 under it (queries join the running set, writes take FIFO tickets) and run
 without it; waiters re-check under the mutex before sleeping on one
-condition variable that every change notifies. `Session` loads and creates
+condition variable that every change notifies. A queued ticket is held by
+a guard until its request holds the run guard, so a failed wait or a
+panicking sink removes the ticket (and the `closing` state of a close)
+and the run.
+- **Sink contract (D3 must follow it).** Event sinks (`on_event`, channel
+  sinks, `HostConfig::events`) run synchronously on a request's thread,
+  for example in the middle of a read. They must not block and must not
+  call back into the `Host` (a sink that closes the graph it gets events
+  of would wait for the request that runs it). D3 forwards events to its
+  channels asynchronously: the sink only puts them in a queue. Debug builds
+  assert that no host call comes from a sink. `Session` loads and creates
 graphs under a per-path lock instead of the map lock, and gains `is_open`,
 `load`, `unload`, `open_vertex_count`. `Locked` names the holder pid from
 `/proc/locks` in every mode. Choices where the plan was open:
 - An implicit lease expires `lease-idle` after the tenant's last request
-  on *that graph*. A pinned lease without an open channel is capped at
-  `lease-idle` from its grant; with a channel it lasts until `release`,
-  `ttl` or the tenant's end.
+  on *that graph*. A pinned lease (shared or exclusive) granted without an
+  open channel is capped at `lease-idle` from its grant; with a channel it
+  lasts until `release`, `ttl` or the tenant's end. When the tenant's last
+  channel closes, its pinned leases end `lease-idle` later, however active
+  the tenant stays; a channel opened before that removes these caps (not a
+  cap from the grant). A lease's `ttl` counts from its grant, after any
+  upgrade wait and the load, and the reply has the remaining ttl in
+  effect. A `lease` that fails after admission (`Locked`, a load error,
+  the `wait_ms` deadline) restores the tenant's previous lease, or removes
+  the new one.
 - An expired exclusive lease is removed (lazily, at the next check), so
   `close {force}` behaves like `close`; before `exclusive-idle` both get
   `Busy`.
 - The queue is FIFO; `close`, `delete` and overwriting `new`/`create`/
   `import` are exclusive operations in it. Once such a ticket (or a lease
   upgrade) is first and no write runs, it drains: new requests of others
-  wait, or get `Closed` for a close, whose start also fails all tickets
-  queued before it with `Closed`. Writes queued ahead of a close still run.
+  wait, or get `Closed` for a close. Tickets already queued wait for a
+  draining or running close: when it commits (unloads), it raises the
+  graph's epoch and every ticket queued before, closes included, gets
+  `Closed`; when it fails (its `wait_ms` passes, or the unload fails),
+  they go on. Only the close holding the drain is exempt from the epoch
+  check. Writes queued ahead of a close still run.
 - `wait_ms` of graph commands is an `ExecOptions` parameter (D3 chooses how
   it travels) and bounds each wait phase. Without it a writer queues as
   long as needed but gets `Busy` at once while another tenant holds an

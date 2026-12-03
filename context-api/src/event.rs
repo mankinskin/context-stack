@@ -159,5 +159,8 @@ impl Event {
     }
 }
 
-/// Receiver of session events; must not block.
+/// Receiver of session events. It is called synchronously, possibly in the
+/// middle of a graph operation, so it must not block; a sink given to a
+/// [`crate::host::Host`] must also not call back into that host (forward the
+/// event to a queue instead).
 pub type EventSink = std::sync::Arc<dyn Fn(&Event) + Send + Sync>;

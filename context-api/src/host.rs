@@ -28,8 +28,17 @@
 //! `Closed` for a close) until the running requests finish, and it is
 //! granted in the same critical section that checks that nothing runs, so
 //! no request can start between the exclusive grant and the operation.
+//!
+//! **Event sinks** (`ExecOptions::on_event`, channel sinks of
+//! [`Host::open_channel`], `HostConfig::events`) run synchronously on the
+//! thread of a request, for example in the middle of a read. They must not
+//! block and must not call back into the [`Host`]: a sink that, say, closes
+//! the graph it gets events of would wait for the very request that runs
+//! it. A transport hands events to its own queue and sends them from
+//! another task. Debug builds assert that no host call comes from a sink.
 
 use std::{
+    cell::Cell,
     collections::{
         HashMap,
         HashSet,
@@ -172,7 +181,8 @@ pub struct HostConfig {
     /// gets `Busy`.
     pub max_queued_per_tenant: usize,
     /// Receives every session event and every `graph_busy` (subscribers
-    /// that are not tenants).
+    /// that are not tenants). Must not block or call back into the host
+    /// (see the module docs).
     pub events: Option<EventSink>,
 }
 
@@ -221,7 +231,9 @@ pub struct ExecOptions {
     /// `Busy` at once while another tenant holds an exclusive lease).
     pub wait_ms: Option<u64>,
     /// Receives this request's events (read progress, `wait`, `wait_end`);
-    /// without it they go to the tenant's open event channels.
+    /// without it they go to the tenant's open event channels. Runs on the
+    /// request's thread: it must not block or call back into the host
+    /// (see the module docs).
     pub on_event: Option<EventSink>,
 }
 
@@ -286,12 +298,38 @@ impl Tenant {
 struct Lease {
     mode: LeaseMode,
     pinned: bool,
+    /// End of its ttl (set when the lease is granted).
     expires_at: Option<Instant>,
+    /// End of a pinned lease whose tenant's last event channel closed;
+    /// removed when a channel opens again.
+    channel_cap: Option<Instant>,
     /// Grant or last request of the holder on the graph.
     last_used: Instant,
 }
 
 impl Lease {
+    fn new(
+        mode: LeaseMode,
+        pinned: bool,
+        now: Instant,
+    ) -> Self {
+        Self {
+            mode,
+            pinned,
+            expires_at: None,
+            channel_cap: None,
+            last_used: now,
+        }
+    }
+
+    /// The earlier of its ttl and its channel cap.
+    fn expiry(&self) -> Option<Instant> {
+        match (self.expires_at, self.channel_cap) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
     /// Whether the lease still holds; a holder with a running or queued
     /// request on the graph keeps every lease (checked by the caller).
     fn valid(
@@ -299,7 +337,7 @@ impl Lease {
         now: Instant,
         timing: &HostTiming,
     ) -> bool {
-        if self.expires_at.is_some_and(|at| now >= at) {
+        if self.expiry().is_some_and(|at| now >= at) {
             return false;
         }
         let idle = now.saturating_duration_since(self.last_used);
@@ -440,6 +478,9 @@ struct Running {
     started: Instant,
     tracker: Option<ProgressTracker>,
     saving_at: Option<Instant>,
+    /// The caller's lease before this request pinned or upgraded it
+    /// (restored if the request is rolled back).
+    replaced: Option<Lease>,
 }
 
 impl Running {
@@ -501,7 +542,7 @@ struct Graph {
     loading: Option<(u64, Instant)>,
     /// Ticket id of a draining or running close.
     closing: Option<u64>,
-    /// Raised when a close starts draining: tickets queued before get
+    /// Raised when a close commits (unloads): tickets queued before get
     /// `Closed`.
     epoch: u64,
     unloading: bool,
@@ -611,6 +652,29 @@ impl Graph {
         let save = Cost::Save.estimate(rates, None, file_size);
         before.zip(save).map(|(a, b)| a + b)
     }
+
+    /// Tenant and request of the draining or running close.
+    fn closer(&self) -> Option<(Option<TenantId>, Option<u64>)> {
+        let closing = self.closing?;
+        let queued = self.queue.iter().find(|ticket| ticket.id == closing).map(|t| (t.tenant, t.request));
+        queued.or_else(|| {
+            self.running
+                .iter()
+                .find(|run| run.access == Access::Close)
+                .map(|run| (run.tenant, run.request))
+        })
+    }
+
+    /// Remove a ticket that will not run, and the close it started.
+    fn remove_ticket(
+        &mut self,
+        ticket: u64,
+    ) {
+        self.queue.retain(|t| t.id != ticket);
+        if self.closing == Some(ticket) {
+            self.closing = None;
+        }
+    }
 }
 
 struct State {
@@ -646,6 +710,35 @@ fn holder_of(
 
 fn millis(duration: Duration) -> u64 {
     duration.as_millis() as u64
+}
+
+thread_local! {
+    /// Event sinks running on this thread.
+    static IN_SINK: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Run an event sink, marking its thread as inside one.
+fn emit(
+    sink: &EventSink,
+    event: &Event,
+) {
+    struct Mark;
+    impl Drop for Mark {
+        fn drop(&mut self) {
+            IN_SINK.with(|depth| depth.set(depth.get() - 1));
+        }
+    }
+    IN_SINK.with(|depth| depth.set(depth.get() + 1));
+    let _mark = Mark;
+    sink(event);
+}
+
+/// Debug check of the sink contract: sinks do not call back into the host.
+fn assert_not_in_sink() {
+    debug_assert!(
+        IN_SINK.with(Cell::get) == 0,
+        "an event sink called back into the Host (sinks must not block or reenter it)"
+    );
 }
 
 enum Step<T> {
@@ -784,7 +877,7 @@ impl Host {
             let weak = weak.clone();
             session.set_event_sink(Arc::new(move |event: &Event| {
                 if let Some(sink) = &external {
-                    sink(event);
+                    emit(sink, event);
                 }
                 if matches!(event, Event::GraphChanged { .. } | Event::Saved { .. })
                     && let Some(inner) = weak.upgrade()
@@ -867,7 +960,10 @@ impl Host {
 
     /// The tenant's event channel opened: it stays alive while the channel
     /// is open, and receives events of its leased graphs and of requests
-    /// sent without their own sink.
+    /// sent without their own sink. `sink` runs on the threads of other
+    /// requests: it must not block or call back into the host (see the
+    /// module docs). Opening a channel removes the caps that closing the
+    /// tenant's last one put on its pinned leases.
     pub fn open_channel(
         &self,
         tenant: TenantId,
@@ -877,14 +973,19 @@ impl Host {
         let now = self.inner.clock.now();
         self.inner.sweep(&mut state, now);
         let id = state.next_id();
-        let tenant = state.tenants.get_mut(&tenant).ok_or(ApiError::UnknownTenant)?;
-        tenant.channels.insert(id, sink);
-        tenant.last_active = now;
+        let entry = state.tenants.get_mut(&tenant).ok_or(ApiError::UnknownTenant)?;
+        entry.channels.insert(id, sink);
+        entry.last_active = now;
+        for lease in state.graphs.values_mut().filter_map(|graph| graph.leases.get_mut(&tenant)) {
+            lease.channel_cap = None;
+        }
         Ok(ChannelId(id))
     }
 
     /// The channel closed: the tenant falls back to the idle rule
-    /// (`lease-idle` from now).
+    /// (`lease-idle` from now). When it was the tenant's last channel, its
+    /// pinned leases end `lease-idle` from now, unless a channel opens
+    /// again before.
     pub fn close_channel(
         &self,
         tenant: TenantId,
@@ -892,9 +993,22 @@ impl Host {
     ) {
         let mut state = self.inner.lock();
         let now = self.inner.clock.now();
-        if let Some(tenant) = state.tenants.get_mut(&tenant) {
-            tenant.channels.remove(&channel.0);
-            tenant.last_active = now;
+        let State {
+            timing,
+            tenants,
+            graphs,
+            ..
+        } = &mut *state;
+        let Some(entry) = tenants.get_mut(&tenant) else { return };
+        let closed = entry.channels.remove(&channel.0).is_some();
+        entry.last_active = now;
+        if closed && entry.channels.is_empty() {
+            let cap = now + timing.lease_idle;
+            for lease in graphs.values_mut().filter_map(|graph| graph.leases.get_mut(&tenant)) {
+                if lease.pinned {
+                    lease.channel_cap = Some(cap);
+                }
+            }
         }
     }
 
@@ -903,6 +1017,7 @@ impl Host {
         &self,
         tenant: TenantId,
     ) {
+        assert_not_in_sink();
         let mut state = self.inner.lock();
         Inner::remove_tenant(&mut state, tenant);
         drop(state);
@@ -940,6 +1055,7 @@ impl Host {
         request: Request,
         opts: &ExecOptions,
     ) -> Response {
+        assert_not_in_sink();
         let id = request.id;
         self.inner
             .execute(caller, request, opts)
@@ -955,6 +1071,7 @@ impl Host {
         request: ControlRequest,
         opts: &ExecOptions,
     ) -> ControlResponse {
+        assert_not_in_sink();
         let id = request.id;
         let need_tenant = || {
             caller.tenant().ok_or_else(|| {
@@ -999,8 +1116,10 @@ impl Host {
     }
 
     /// Take, renew, upgrade or downgrade a pinned lease and load the graph.
-    /// Without an open event channel the lease's ttl is capped at
-    /// `lease-idle` (`capped` in the reply).
+    /// The ttl counts from the grant (after any wait and the load), and
+    /// without an open event channel it is capped at `lease-idle` (`capped`
+    /// in the reply); the reply has the remaining ttl in effect. If the
+    /// request fails, the tenant's previous lease stays as it was.
     pub fn lease(
         &self,
         tenant: TenantId,
@@ -1009,6 +1128,7 @@ impl Host {
         ttl_ms: Option<u64>,
         opts: &ExecOptions,
     ) -> Result<ControlReply, ApiError> {
+        assert_not_in_sink();
         self.inner.lease(tenant, graph, mode, ttl_ms, opts)
     }
 
@@ -1017,6 +1137,7 @@ impl Host {
         tenant: TenantId,
         graph: &str,
     ) -> Result<ControlReply, ApiError> {
+        assert_not_in_sink();
         let key = self.inner.key(graph)?;
         let mut state = self.inner.lock();
         let now = self.inner.clock.now();
@@ -1039,6 +1160,7 @@ impl Host {
         graph: &str,
         opts: &ExecOptions,
     ) -> Result<ControlReply, ApiError> {
+        assert_not_in_sink();
         self.inner.load(caller, graph, opts)
     }
 
@@ -1057,6 +1179,7 @@ impl Host {
         force: bool,
         opts: &ExecOptions,
     ) -> Result<ControlReply, ApiError> {
+        assert_not_in_sink();
         let _ = force;
         let key = self.inner.key(graph)?;
         let tenant = self.inner.begin(caller)?;
@@ -1072,6 +1195,7 @@ impl Host {
     /// leases that were unused for `graph-idle` (saving them first). The
     /// daemon calls this periodically.
     pub fn reap(&self) -> Reaped {
+        assert_not_in_sink();
         self.inner.reap()
     }
 
@@ -1156,6 +1280,9 @@ struct RunGuard<'a> {
     loaded: Option<bool>,
     /// The graph was closed or deleted: its leases end.
     removed: bool,
+    /// The request failed after pinning or upgrading the caller's lease:
+    /// the lease it replaced comes back (or the new one goes).
+    rollback: bool,
     /// Chars read and bytes saved by a read.
     read: Option<(usize, Option<u64>)>,
     /// Duration and bytes of a save outside a read.
@@ -1176,6 +1303,7 @@ impl<'a> RunGuard<'a> {
             tenant,
             loaded: None,
             removed: false,
+            rollback: false,
             read: None,
             saved: None,
         }
@@ -1185,6 +1313,67 @@ impl<'a> RunGuard<'a> {
 impl Drop for RunGuard<'_> {
     fn drop(&mut self) {
         self.inner.finish(self);
+    }
+}
+
+/// A request between its admission and its [`RunGuard`]: its queued
+/// ticket, or the run granted to it inside [`Inner::wait_until`]. Dropped
+/// before [`Self::granted`] (a failed wait, or a sink that panicked), it
+/// removes them, including the `closing` state of a close ticket.
+struct Admission<'a> {
+    inner: &'a Inner,
+    key: &'a GraphKey,
+    tenant: Option<TenantId>,
+    ticket: Option<u64>,
+    run: Cell<Option<u64>>,
+    /// The request pins or upgrades the caller's lease.
+    rollback: bool,
+}
+
+impl<'a> Admission<'a> {
+    fn new(
+        inner: &'a Inner,
+        key: &'a GraphKey,
+        tenant: Option<TenantId>,
+        ticket: Option<u64>,
+        rollback: bool,
+    ) -> Self {
+        Self {
+            inner,
+            key,
+            tenant,
+            ticket,
+            run: Cell::new(None),
+            rollback,
+        }
+    }
+
+    /// Record the run granted inside the wait.
+    fn grant(
+        &self,
+        run: u64,
+    ) {
+        self.run.set(Some(run));
+    }
+
+    /// Disarm: the caller takes the run into a [`RunGuard`].
+    fn granted(mut self) -> u64 {
+        self.ticket = None;
+        self.run.take().expect("a granted request")
+    }
+}
+
+impl Drop for Admission<'_> {
+    fn drop(&mut self) {
+        if let Some(run) = self.run.take() {
+            let mut guard = RunGuard::new(self.inner, self.key, run, self.tenant);
+            guard.rollback = self.rollback;
+        } else if let Some(ticket) = self.ticket {
+            if let Some(graph) = self.inner.lock().graphs.get_mut(&self.key.location.path) {
+                graph.remove_ticket(ticket);
+            }
+            self.inner.changed.notify_all();
+        }
     }
 }
 
@@ -1329,7 +1518,7 @@ impl Inner {
         event: &Event,
     ) {
         if let Some(sink) = on_event {
-            sink(event);
+            emit(sink, event);
             return;
         }
         let Some(tenant) = tenant else { return };
@@ -1340,7 +1529,7 @@ impl Inner {
             .map(|t| t.channels.values().cloned().collect())
             .unwrap_or_default();
         for sink in sinks {
-            sink(event);
+            emit(&sink, event);
         }
     }
 
@@ -1364,7 +1553,7 @@ impl Inner {
                 .collect()
         };
         for sink in sinks {
-            sink(event);
+            emit(&sink, event);
         }
     }
 
@@ -1437,6 +1626,7 @@ impl Inner {
         let path = key.location.path.clone();
         let file_size = key.file_size();
         let mut waiter = Waiter::new(self, key, tenant, request, opts);
+        let admission = Admission::new(self, key, tenant, None, matches!(action, LeaseAction::Pin(_)));
         let mut action = Some(action);
         self.wait_until(
             &mut waiter,
@@ -1503,6 +1693,23 @@ impl Inner {
                         eta: None,
                     });
                 }
+                let mut replaced = None;
+                graph.last_used = now;
+                if let Some(tenant) = tenant {
+                    match action.take() {
+                        Some(LeaseAction::Pin(lease)) => {
+                            replaced = graph.leases.insert(tenant, lease);
+                        },
+                        Some(LeaseAction::Implicit) => {
+                            graph
+                                .leases
+                                .entry(tenant)
+                                .or_insert(Lease::new(LeaseMode::Shared, false, now))
+                                .last_used = now;
+                        },
+                        _ => {},
+                    }
+                }
                 graph.running.push(Running {
                     id,
                     tenant,
@@ -1512,32 +1719,14 @@ impl Inner {
                     started: now,
                     tracker: None,
                     saving_at: None,
+                    replaced,
                 });
-                graph.last_used = now;
-                if let Some(tenant) = tenant {
-                    match action.take() {
-                        Some(LeaseAction::Pin(lease)) => {
-                            graph.leases.insert(tenant, lease);
-                        },
-                        Some(LeaseAction::Implicit) => {
-                            graph
-                                .leases
-                                .entry(tenant)
-                                .or_insert(Lease {
-                                    mode: LeaseMode::Shared,
-                                    pinned: false,
-                                    expires_at: None,
-                                    last_used: now,
-                                })
-                                .last_used = now;
-                        },
-                        _ => {},
-                    }
-                }
+                admission.grant(id);
                 Step::Done(id)
             },
             |_| {},
-        )
+        )?;
+        Ok(admission.granted())
     }
 
     /// Queue a write, an exclusive operation or a lease upgrade on `key`
@@ -1556,6 +1745,7 @@ impl Inner {
     ) -> Result<u64, ApiError> {
         let path = key.location.path.clone();
         let file_size = key.file_size();
+        let rollback = lease.is_some();
         let ticket = {
             let mut state = self.lock();
             let now = self.clock.now();
@@ -1577,7 +1767,14 @@ impl Inner {
             }
             let id = state.next_id();
             let since = self.clock.unix_ms();
+            let rates = state.rates.get(&path).copied().unwrap_or_default();
             let graph = state.graphs.entry(path.clone()).or_insert_with(|| Graph::new(key, now));
+            if graph.closing.is_some() {
+                return Err(ApiError::Closed {
+                    graph: graph.name().to_string(),
+                    eta_ms: graph.close_estimate(now, &rates, file_size).map(millis),
+                });
+            }
             graph.queue.push_back(Ticket {
                 id,
                 tenant,
@@ -1592,19 +1789,24 @@ impl Inner {
             });
             id
         };
+        let admission = Admission::new(self, key, tenant, Some(ticket), rollback);
         let mut waiter = Waiter::new(self, key, tenant, request, opts);
         self.wait_until(
             &mut waiter,
-            |state, now, patient| self.ticket_step(state, &path, ticket, now, patient, file_size),
+            |state, now, patient| {
+                let step = self.ticket_step(state, &path, ticket, now, patient, file_size);
+                if let Step::Done(run) = &step {
+                    admission.grant(*run);
+                }
+                step
+            },
             |state| {
                 if let Some(graph) = state.graphs.get_mut(&path) {
-                    graph.queue.retain(|t| t.id != ticket);
-                    if graph.closing == Some(ticket) {
-                        graph.closing = None;
-                    }
+                    graph.remove_ticket(ticket);
                 }
             },
-        )
+        )?;
+        Ok(admission.granted())
     }
 
     fn ticket_step(
@@ -1634,11 +1836,22 @@ impl Inner {
             let t = &graph.queue[index];
             (t.tenant, t.access, t.epoch)
         };
-        let closed_by_other = graph.closing.is_some_and(|closing| closing != ticket);
-        if closed_by_other || (access != Access::Close && epoch != graph.epoch) {
+        let holds_close = graph.closing == Some(ticket);
+        if epoch != graph.epoch && !holds_close {
             return Step::Fail(ApiError::Closed {
                 graph: graph.name().to_string(),
                 eta_ms: graph.close_estimate(now, &rates, file_size).map(millis),
+            });
+        }
+        if graph.closing.is_some() && !holds_close {
+            // It fails if the close commits, and goes on if the close fails.
+            let holder = graph.closer().map(|(tenant, request)| holder_of(tenants, tenant, request));
+            let eta = graph.close_estimate(now, &rates, file_size);
+            return self.pending(graph, index, Pending {
+                reason: WaitReason::Closing,
+                holder,
+                position: 0,
+                eta,
             });
         }
         if graph.unloading {
@@ -1697,9 +1910,9 @@ impl Inner {
         }
         if access.exclusive() {
             if access == Access::Close && graph.closing.is_none() {
-                // From here on, no request starts and queued ones fail.
+                // From here on, no request starts; queued ones wait for the
+                // close to commit (and then fail) or to fail.
                 graph.closing = Some(ticket);
-                graph.epoch += 1;
                 self.changed.notify_all();
             }
             let blocking = graph
@@ -1722,9 +1935,10 @@ impl Inner {
             (Cost::Chars(_) | Cost::Unknown, None) if access == Access::Write => Some(ProgressTracker::new(now)),
             _ => None,
         };
+        let mut replaced = None;
         if let (Some(tenant), Some(mut lease)) = (me, ticket.lease) {
             lease.last_used = now;
-            graph.leases.insert(tenant, lease);
+            replaced = graph.leases.insert(tenant, lease);
         }
         graph.running.push(Running {
             id,
@@ -1735,6 +1949,7 @@ impl Inner {
             started: now,
             tracker,
             saving_at: None,
+            replaced,
         });
         if access != Access::Upgrade {
             graph.writer = Some(id);
@@ -1856,6 +2071,14 @@ impl Inner {
             if let Some(loaded) = guard.loaded {
                 graph.loaded = loaded;
             }
+            if guard.rollback
+                && let Some(tenant) = guard.tenant.filter(|tenant| tenants.contains_key(tenant))
+            {
+                match run.as_ref().and_then(|run| run.replaced.clone()) {
+                    Some(replaced) => graph.leases.insert(tenant, replaced),
+                    None => graph.leases.remove(&tenant),
+                };
+            }
             if guard.removed {
                 graph.leases.clear();
             } else if let Some(lease) = guard.tenant.and_then(|tenant| graph.leases.get_mut(&tenant)) {
@@ -1865,6 +2088,10 @@ impl Inner {
             if let Some(run) = run {
                 if run.access == Access::Close {
                     graph.closing = None;
+                    if guard.removed {
+                        // The close committed: tickets queued before it fail.
+                        graph.epoch += 1;
+                    }
                 }
                 let rates = rates.entry(guard.path.clone()).or_default();
                 if let Some((chars, saved)) = guard.read {
@@ -1949,7 +2176,7 @@ impl Inner {
             (event, tenant)
         };
         if let Some(sink) = &self.events {
-            sink(&event.0);
+            emit(sink, &event.0);
         }
         self.broadcast(&event.0, event.1);
     }
@@ -2003,12 +2230,7 @@ impl Inner {
             let mut state = self.lock();
             let now = self.clock.now();
             if let Some(graph) = state.graphs.get_mut(&key.location.path) {
-                graph.leases.entry(tenant).or_insert(Lease {
-                    mode: LeaseMode::Shared,
-                    pinned: false,
-                    expires_at: None,
-                    last_used: now,
-                });
+                graph.leases.entry(tenant).or_insert(Lease::new(LeaseMode::Shared, false, now));
             }
         }
         self.announce_busy(&key, run);
@@ -2064,39 +2286,32 @@ impl Inner {
         }
         let tenant = self.begin(Caller::Tenant(tenant))?.expect("a tenant");
         let _active = Active(self, Some(tenant));
-        let (now, channel_open, lease_idle, holds_exclusive) = {
+        let (now, holds_exclusive) = {
             let state = self.lock();
             let holds = state
                 .graphs
                 .get(&key.location.path)
                 .and_then(|graph| graph.leases.get(&tenant))
                 .is_some_and(|lease| lease.mode == LeaseMode::Exclusive);
-            let open = state.tenants.get(&tenant).is_some_and(|t| !t.channels.is_empty());
-            (self.clock.now(), open, state.timing.lease_idle, holds)
+            (self.clock.now(), holds)
         };
-        let cap = millis(lease_idle);
-        let (ttl_ms, capped) = match (channel_open, ttl_ms) {
-            (true, ttl) => (ttl, false),
-            (false, Some(ttl)) if ttl <= cap => (Some(ttl), false),
-            (false, _) => (Some(cap), true),
-        };
-        let lease = Lease {
-            mode,
-            pinned: true,
-            expires_at: ttl_ms.map(|ms| now + Duration::from_millis(ms)),
-            last_used: now,
-        };
-        let id = None;
-        let run = if mode == LeaseMode::Exclusive && !holds_exclusive {
-            let run = self.queue_write(Some(tenant), &key, Access::Upgrade, Cost::Unknown, None, Some(lease), id, opts)?;
-            self.announce_busy(&key, run);
-            run
+        // Its ttl starts when it is granted, after any wait and the load.
+        let lease = Lease::new(mode, true, now);
+        let upgrade = mode == LeaseMode::Exclusive && !holds_exclusive;
+        let run = if upgrade {
+            self.queue_write(Some(tenant), &key, Access::Upgrade, Cost::Unknown, None, Some(lease), None, opts)?
         } else {
-            self.admit_query(Some(tenant), &key, LeaseAction::Pin(lease), id, opts)?
+            self.admit_query(Some(tenant), &key, LeaseAction::Pin(lease), None, opts)?
         };
         let mut guard = RunGuard::new(self, &key, run, Some(tenant));
-        self.ensure_loaded(Some(tenant), &key, run, id, opts)?;
+        guard.rollback = true;
+        if upgrade {
+            self.announce_busy(&key, run);
+        }
+        self.ensure_loaded(Some(tenant), &key, run, None, opts)?;
         guard.loaded = Some(self.session.is_open(&key.location));
+        let (ttl_ms, capped) = self.grant(tenant, &key, ttl_ms)?;
+        guard.rollback = false;
         Ok(ControlReply::Lease {
             graph: key.location.name,
             mode,
@@ -2104,6 +2319,36 @@ impl Inner {
             ttl_ms,
             capped,
         })
+    }
+
+    /// Start the ttl of a pinned lease that was admitted and loaded: without
+    /// an open event channel it is capped at `lease-idle`. Returns the
+    /// remaining ttl in effect and whether it was capped.
+    fn grant(
+        &self,
+        tenant: TenantId,
+        key: &GraphKey,
+        ttl_ms: Option<u64>,
+    ) -> Result<(Option<u64>, bool), ApiError> {
+        let mut state = self.lock();
+        let now = self.clock.now();
+        let lease_idle = state.timing.lease_idle;
+        let channel_open = !state.tenants.get(&tenant).ok_or(ApiError::UnknownTenant)?.channels.is_empty();
+        let ttl = ttl_ms.map(Duration::from_millis);
+        let (ttl, capped) = match (channel_open, ttl) {
+            (true, ttl) => (ttl, false),
+            (false, Some(ttl)) if ttl <= lease_idle => (Some(ttl), false),
+            (false, _) => (Some(lease_idle), true),
+        };
+        let lease = state
+            .graphs
+            .get_mut(&key.location.path)
+            .and_then(|graph| graph.leases.get_mut(&tenant))
+            .ok_or(ApiError::UnknownTenant)?;
+        lease.expires_at = ttl.map(|ttl| now + ttl);
+        lease.last_used = now;
+        let remaining = lease.expiry().map(|at| millis(at.saturating_duration_since(now)));
+        Ok((remaining, capped))
     }
 
     fn load(
@@ -2209,7 +2454,7 @@ impl Inner {
                                 (LeaseMode::Shared, false) => Some(timing.lease_idle.saturating_sub(idle)),
                                 (LeaseMode::Shared, true) => None,
                             };
-                            let ttl = lease.expires_at.map(|at| at.saturating_duration_since(now));
+                            let ttl = lease.expiry().map(|at| at.saturating_duration_since(now));
                             let expires = match (left, ttl) {
                                 (Some(a), Some(b)) => Some(a.min(b)),
                                 (a, b) => a.or(b),
@@ -3000,5 +3245,260 @@ mod tests {
         assert_eq!(err.kind, ErrorKind::Locked);
         assert_eq!(err.holder.and_then(|holder| holder.pid), Some(std::process::id()));
         assert_eq!(err.eta_ms, None);
+    }
+
+    /// §5.3: once the tenant's last channel closes, its pinned leases end
+    /// `lease-idle` later even while the tenant stays active; a channel
+    /// reopened before that keeps them.
+    #[test]
+    fn pinned_leases_end_lease_idle_after_their_channel_closes() {
+        let f = fixture();
+        f.create("g");
+        f.create("h");
+        let (a, _) = f.tenant("a");
+        let active_for = |duration: Duration| {
+            for _ in 0..2 {
+                f.clock.advance(duration / 2);
+                f.run(Caller::Tenant(a), search("h")).unwrap();
+            }
+        };
+        let channel = f.host.open_channel(a, noop()).unwrap();
+        f.lease(a, LeaseMode::Shared);
+        f.host.close_channel(a, channel);
+        active_for(LEASE_IDLE - Duration::from_secs(2));
+        let channel = f.host.open_channel(a, noop()).unwrap();
+        active_for(LEASE_IDLE * 2);
+        assert!(f.leases("g")[0].pinned);
+
+        f.host.close_channel(a, channel);
+        active_for(LEASE_IDLE - Duration::from_secs(2));
+        assert_eq!(f.host.reap(), Reaped::default());
+        assert!(f.leases("g")[0].pinned);
+        active_for(Duration::from_secs(2));
+        assert!(f.leases("g").is_empty());
+        active_for(GRAPH_IDLE);
+        assert_eq!(f.host.reap().unloaded, ["g"]);
+
+        // An exclusive lease ends too, although its holder keeps using it.
+        let channel = f.host.open_channel(a, noop()).unwrap();
+        f.lease(a, LeaseMode::Exclusive);
+        f.host.close_channel(a, channel);
+        for _ in 0..3 {
+            f.clock.advance(LEASE_IDLE / 3);
+            f.run(Caller::Tenant(a), search("g")).unwrap();
+        }
+        let leases = f.leases("g");
+        assert_eq!((leases.len(), leases[0].mode, leases[0].pinned), (1, LeaseMode::Shared, false));
+    }
+
+    /// A close that times out while draining leaves the tickets queued
+    /// behind it: a writer runs, and a second close drains and commits.
+    #[test]
+    fn closes_that_time_out_leave_the_queue_behind_them() {
+        let f = fixture();
+        f.create("g");
+        let (a, _) = f.tenant("a");
+        let (b, _) = f.tenant("b");
+        let (c, _) = f.tenant("c");
+        let key = f.host.inner.key("g").unwrap();
+        for second_close in [false, true] {
+            let run = f.host.inner.admit_query(Some(a), &key, LeaseAction::Implicit, Some(7), &ExecOptions::default()).unwrap();
+            let query = RunGuard::new(&f.host.inner, &key, run, Some(a));
+            let stepper = stepper();
+            let (closer, behind) = (Recorder::default(), Recorder::default());
+            let close_opts = ExecOptions {
+                wait_ms: Some(1000),
+                ..closer.opts()
+            };
+            thread::scope(|s| {
+                let _release = stepper.release_on_drop();
+                let reader = s.spawn(|| {
+                    f.host.execute(Caller::Tenant(a), Request::with_id(1, read("g", &["xy".repeat(100)])), &stepper.opts())
+                });
+                stepper.next();
+                let close = s.spawn(|| f.host.close(Caller::Tenant(b), "g", true, false, &close_opts));
+                closer.wait_for(|e| waits(e).iter().any(|w| w.0 == WaitReason::WriterQueue));
+                let queued = s.spawn(|| {
+                    if second_close {
+                        f.host.close(Caller::Tenant(c), "g", true, false, &behind.opts()).map(|_| ()).map_err(|e| format!("{e:?}"))
+                    } else {
+                        let request = Request::with_id(3, read("g", &["qq".into()]));
+                        f.host.execute(Caller::Tenant(c), request, &behind.opts()).into_result().map(|_| ()).map_err(|e| format!("{e:?}"))
+                    }
+                });
+                behind.wait_for(|e| waits(e).iter().any(|w| w.1 == 2));
+                stepper.finish();
+                assert!(reader.join().unwrap().is_ok());
+                closer.wait_for(|e| waits(e).iter().any(|w| w.0 == WaitReason::LeaseUpgrade));
+                f.clock.advance(Duration::from_secs(1));
+                assert!(matches!(close.join().unwrap(), Err(ApiError::Busy { .. })));
+                if second_close {
+                    behind.wait_for(|e| waits(e).iter().any(|w| w.0 == WaitReason::LeaseUpgrade));
+                    drop(query);
+                    queued.join().unwrap().unwrap();
+                    assert!(f.loaded().is_empty());
+                } else {
+                    queued.join().unwrap().unwrap();
+                    drop(query);
+                }
+            });
+            assert!(ended(&behind.events()));
+            f.host.close(Caller::Tenant(b), "g", true, false, &ExecOptions::default()).unwrap();
+            assert!(f.loaded().is_empty() && f.file_lock_free("g"));
+        }
+    }
+
+    /// A close queued behind another close gets `Closed` when the first
+    /// one commits, and does not close the graph once it is loaded again.
+    #[test]
+    fn a_close_queued_behind_a_close_gets_closed() {
+        let f = fixture();
+        f.create("g");
+        let (a, _) = f.tenant("a");
+        let (b, _) = f.tenant("b");
+        let (c, _) = f.tenant("c");
+        let stepper = stepper();
+        let (first, second) = (Recorder::default(), Recorder::default());
+        thread::scope(|s| {
+            let _release = stepper.release_on_drop();
+            let reader = s.spawn(|| {
+                f.host.execute(Caller::Tenant(a), Request::with_id(1, read("g", &["xy".repeat(100)])), &stepper.opts())
+            });
+            stepper.next();
+            let close_b = s.spawn(|| f.host.close(Caller::Tenant(b), "g", true, false, &first.opts()));
+            first.wait_for(|e| !waits(e).is_empty());
+            let close_c = s.spawn(|| f.host.close(Caller::Tenant(c), "g", true, false, &second.opts()));
+            second.wait_for(|e| waits(e).iter().any(|w| w.1 == 2));
+            stepper.finish();
+            assert!(reader.join().unwrap().is_ok());
+            assert!(matches!(close_b.join().unwrap(), Ok(ControlReply::Closed { .. })));
+            assert!(matches!(close_c.join().unwrap(), Err(ApiError::Closed { .. })));
+        });
+        f.run(Caller::Tenant(a), search("g")).unwrap();
+        assert_eq!(f.loaded(), ["g"]);
+    }
+
+    /// A lease whose graph fails to load is rolled back: it blocks no one.
+    #[test]
+    fn failed_leases_are_rolled_back() {
+        let f = fixture();
+        let store = GraphStore::new(f.dir.path());
+        drop(store.create("g", false).unwrap());
+        let (a, _) = f.tenant("a");
+        let (b, _) = f.tenant("b");
+        let held = store.open("g", OpenMode::Exclusive).unwrap();
+        for mode in [LeaseMode::Exclusive, LeaseMode::Shared] {
+            let err = f.host.lease(a, "g", mode, None, &ExecOptions::default()).unwrap_err();
+            assert!(matches!(err, ApiError::Locked { .. }), "{err:?}");
+            assert!(f.leases("g").is_empty());
+        }
+        drop(held);
+        f.run(Caller::Tenant(b), search("g")).unwrap();
+        f.host.lease(b, "g", LeaseMode::Exclusive, None, &ExecOptions::default()).unwrap();
+    }
+
+    /// A sink that panics while its write waits in the queue, or while an
+    /// exclusive lease is announced, leaves nothing behind.
+    #[test]
+    fn panicking_sinks_leave_no_ticket_or_run_behind() {
+        let f = fixture();
+        f.create("g");
+        let (a, _) = f.tenant("a");
+        let (b, _) = f.tenant("b");
+        let (c, _) = f.tenant("c");
+        let panics_on = |wait: bool| -> EventSink {
+            Arc::new(move |event: &Event| {
+                if matches!(event, Event::Wait { .. }) == wait && matches!(event, Event::Wait { .. } | Event::GraphBusy { .. }) {
+                    panic!("sink panics");
+                }
+            })
+        };
+        let idle_graph = || {
+            let state = f.host.inner.lock();
+            let graph = &state.graphs[&f.host.inner.key("g").unwrap().location.path];
+            graph.queue.is_empty() && graph.running.is_empty() && graph.closing.is_none()
+        };
+        let stepper = stepper();
+        thread::scope(|s| {
+            let _release = stepper.release_on_drop();
+            let reader = s.spawn(|| {
+                f.host.execute(Caller::Tenant(a), Request::with_id(1, read("g", &["xy".repeat(100)])), &stepper.opts())
+            });
+            stepper.next();
+            let opts = ExecOptions {
+                wait_ms: None,
+                on_event: Some(panics_on(true)),
+            };
+            let request = Request::with_id(2, read("g", &["qq".into()]));
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                f.host.execute(Caller::Tenant(b), request, &opts)
+            }));
+            assert!(result.is_err());
+            assert!(f.host.graph_status()[0].queue.is_empty());
+            stepper.finish();
+            assert!(reader.join().unwrap().is_ok());
+        });
+        assert!(idle_graph());
+
+        f.lease(c, LeaseMode::Shared);
+        f.host.open_channel(c, panics_on(false)).unwrap();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            f.host.lease(b, "g", LeaseMode::Exclusive, None, &ExecOptions::default())
+        }));
+        assert!(result.is_err());
+        assert!(idle_graph());
+        assert!(f.leases("g").iter().all(|lease| lease.mode == LeaseMode::Shared));
+        f.host.release(c, "g").unwrap();
+
+        f.run(Caller::Tenant(b), read("g", &["zz".into()])).unwrap();
+        f.host.close(Caller::Tenant(b), "g", true, false, &ExecOptions::default()).unwrap();
+        assert!(f.host.is_idle());
+    }
+
+    /// Debug builds detect a sink that calls back into the host.
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "called back into the Host")]
+    fn sinks_calling_back_into_the_host_are_detected() {
+        let f = fixture();
+        f.create("g");
+        let (a, _) = f.tenant("a");
+        let (b, _) = f.tenant("b");
+        f.lease(a, LeaseMode::Shared);
+        let host = Arc::downgrade(&f.host.inner);
+        f.host.open_channel(a, Arc::new(move |_: &Event| {
+            if let Some(inner) = host.upgrade() {
+                Host { inner }.reap();
+            }
+        })).unwrap();
+        let _ = f.host.lease(b, "g", LeaseMode::Exclusive, None, &ExecOptions::default());
+    }
+
+    /// A lease's ttl counts from its grant, after the upgrade wait.
+    #[test]
+    fn lease_ttls_count_from_the_grant() {
+        let f = fixture();
+        f.create("g");
+        let (a, _) = f.tenant("a");
+        let (b, _) = f.tenant("b");
+        f.host.open_channel(a, noop()).unwrap();
+        let key = f.host.inner.key("g").unwrap();
+        let run = f.host.inner.admit_query(Some(b), &key, LeaseAction::Implicit, Some(7), &ExecOptions::default()).unwrap();
+        let query = RunGuard::new(&f.host.inner, &key, run, Some(b));
+        let events = Recorder::default();
+        thread::scope(|s| {
+            let lease = s.spawn(|| f.host.lease(a, "g", LeaseMode::Exclusive, Some(10_000), &events.opts()));
+            events.wait_for(|e| waits(e).iter().any(|w| w.0 == WaitReason::LeaseUpgrade));
+            f.clock.advance(Duration::from_secs(8));
+            drop(query);
+            let reply = lease.join().unwrap().unwrap();
+            assert!(matches!(reply, ControlReply::Lease { ttl_ms: Some(10_000), capped: false, .. }), "{reply:?}");
+        });
+        let exclusive = |f: &Fixture| f.leases("g").into_iter().find(|lease| lease.mode == LeaseMode::Exclusive);
+        assert_eq!(exclusive(&f).unwrap().expires_in_ms, Some(10_000));
+        f.clock.advance(Duration::from_secs(9));
+        assert!(exclusive(&f).is_some());
+        f.clock.advance(Duration::from_secs(1));
+        assert!(exclusive(&f).is_none());
     }
 }
