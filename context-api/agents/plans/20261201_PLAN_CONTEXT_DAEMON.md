@@ -1038,9 +1038,8 @@ requests are anonymous). What D3b, D4 and D5 build on:
 
 ## 11. Follow-ups
 
-- Remove `store::ServerInfo` and its discovery-file functions, and the
-  server URL of `ApiError::Locked`'s `holder`, which nothing writes since
-  D3.
+- Remove the server URL of `ApiError::Locked`'s `holder`, which nothing
+  writes since D3 (`store::ServerInfo` is gone).
 
 - Remove the deprecated `?token=` query parameter of `/v1/ws`
   (`routes.rs:293`) in the release after this plan ships (§5.6, §5.10).

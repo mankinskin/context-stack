@@ -1,10 +1,8 @@
-//! The graph store: `<store>/<name>.ctx` files, their locks and server
-//! discovery files.
+//! The graph store: `<store>/<name>.ctx` files and their locks.
 //!
 //! ```text
 //! <store>/corpus.ctx              graph file (see [`file`])
 //! <store>/corpus.ctx.lock         advisory lock: exclusive while open for writing
-//! <store>/corpus.ctx.server.json  written by a server holding the graph
 //! ```
 
 pub mod file;
@@ -35,10 +33,6 @@ use context_trace::positioned::{
     VertexRead,
 };
 use fs2::FileExt;
-use serde::{
-    Deserialize,
-    Serialize,
-};
 
 use self::file::GraphMeta;
 use crate::{
@@ -87,6 +81,7 @@ impl GraphLocation {
         self.with_suffix(".lock")
     }
 
+    /// The retired discovery file; kept so tests can check none is written.
     pub fn server_path(&self) -> PathBuf {
         self.with_suffix(".server.json")
     }
@@ -102,27 +97,6 @@ pub enum OpenMode {
     Shared,
     /// Mutations; no other process may open the graph.
     Exclusive,
-}
-
-/// Discovery file of a server that holds a graph open.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ServerInfo {
-    pub url: String,
-    pub pid: u32,
-    #[serde(default)]
-    pub token_required: bool,
-}
-
-impl ServerInfo {
-    /// Whether the recorded process still runs (always true where this
-    /// cannot be checked).
-    pub fn is_alive(&self) -> bool {
-        if cfg!(target_os = "linux") {
-            Path::new("/proc").join(self.pid.to_string()).exists()
-        } else {
-            true
-        }
-    }
 }
 
 /// The graphs of one store directory.
@@ -197,6 +171,11 @@ impl GraphStore {
         let mut reported = None;
         let granted = loop {
             let pid = lock_holder(&location.lock_path());
+            // No holder listed: it may have released since the failed
+            // attempt, so try again before reporting an unknown holder.
+            if pid.is_none() && attempt() {
+                break true;
+            }
             if reported != Some(pid) {
                 reported = Some(pid);
                 self.report(Event::Wait {
@@ -292,33 +271,6 @@ impl GraphStore {
         location.path.is_file()
     }
 
-    /// The live server holding the graph, if any.
-    pub fn server(
-        &self,
-        location: &GraphLocation,
-    ) -> Option<ServerInfo> {
-        let bytes = fs::read(location.server_path()).ok()?;
-        let info: ServerInfo = serde_json::from_slice(&bytes).ok()?;
-        info.is_alive().then_some(info)
-    }
-
-    pub fn write_server_info(
-        &self,
-        location: &GraphLocation,
-        info: &ServerInfo,
-    ) -> Result<(), ApiError> {
-        let bytes = serde_json::to_vec_pretty(info)
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
-        file::write_atomic(&location.server_path(), &bytes)
-    }
-
-    pub fn remove_server_info(
-        &self,
-        location: &GraphLocation,
-    ) {
-        let _ = fs::remove_file(location.server_path());
-    }
-
     fn lock(
         &self,
         location: &GraphLocation,
@@ -348,7 +300,7 @@ impl GraphStore {
     ) -> ApiError {
         ApiError::Locked {
             graph: location.name.clone(),
-            holder: self.server(location).map(|info| info.url),
+            holder: None,
             pid: lock_holder(&location.lock_path()),
             eta_ms: None,
         }
@@ -768,7 +720,6 @@ mod tests {
         }
         let location = store.resolve("g").unwrap();
         assert_eq!(location.lock_path(), Path::new("/s/g.ctx.lock"));
-        assert_eq!(location.server_path(), Path::new("/s/g.ctx.server.json"));
     }
 
     #[test]
@@ -827,24 +778,6 @@ mod tests {
         assert!(matches!(store.open("g", OpenMode::Exclusive), Err(ApiError::Locked { .. })));
         b.upgrade(&store).unwrap();
         assert_eq!(b.mode(), OpenMode::Exclusive);
-    }
-
-    #[test]
-    fn locked_error_names_live_server() {
-        let (_dir, store) = store();
-        let g = store.create("g", false).unwrap();
-        let info = ServerInfo {
-            url: "http://127.0.0.1:7878".into(),
-            pid: std::process::id(),
-            token_required: false,
-        };
-        store.write_server_info(&g.location, &info).unwrap();
-        match store.open("g", OpenMode::Exclusive) {
-            Err(ApiError::Locked { holder, .. }) => assert_eq!(holder.as_deref(), Some("http://127.0.0.1:7878")),
-            other => panic!("{other:?}"),
-        }
-        store.remove_server_info(&g.location);
-        assert!(store.server(&g.location).is_none());
     }
 
     #[test]
