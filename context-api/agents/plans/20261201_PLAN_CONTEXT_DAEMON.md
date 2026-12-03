@@ -883,6 +883,17 @@ graphs under a per-path lock instead of the map lock, and gains `is_open`,
   to `HostConfig::events`.
 - The per-tenant queue limit (default 4) is enforced in the host.
 
+**D4a (`ureq` 3) — done.** `context-api` uses `ureq` `=3.5.2` (no default
+features; no other crate used `ureq`). All agents come from one
+`build_agent` in `client.rs`, which sets `http_status_as_error(false)` and
+`proxy(None)` (v3 reads proxy variables by default, v2 did not); D4 can
+replace its `.build().into()` with `Agent::with_parts(config, connector,
+resolver)`. Error mapping: the `Error::Status` arm is gone, since non-2xx
+replies now arrive as `Ok` and their bodies are parsed into `ErrorResponse`
+as before (`401` hint unchanged); every `ureq::Error` is an `unreachable`
+`Io` error. Timeouts (connect 10 s, health `timeout_global`), headers and
+the 1 MiB health body limit are unchanged.
+
 ## 11. Follow-ups
 
 - Remove the deprecated `?token=` query parameter of `/v1/ws`

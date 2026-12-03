@@ -115,6 +115,15 @@ fn encode_segment(text: &str) -> String {
     out
 }
 
+/// Builds an agent that returns non-2xx replies as responses and ignores
+/// proxy environment variables. D4 plugs a custom connector in here
+/// through `ureq::Agent::with_parts`.
+fn build_agent(
+    config: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>,
+) -> ureq::Agent {
+    config.http_status_as_error(false).proxy(None).build().into()
+}
+
 /// A [`Backend`] executing requests on a context server over HTTP.
 #[derive(Clone)]
 pub struct RemoteBackend {
@@ -142,9 +151,10 @@ impl RemoteBackend {
         token: Option<String>,
     ) -> Self {
         let url = url.into().trim_end_matches('/').to_string();
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(CONNECT_TIMEOUT)
-            .build();
+        let agent = build_agent(
+            ureq::Agent::config_builder()
+                .timeout_connect(Some(CONNECT_TIMEOUT)),
+        );
         Self {
             url,
             token: token.filter(|token| !token.is_empty()),
@@ -156,16 +166,29 @@ impl RemoteBackend {
         &self.url
     }
 
-    fn request(
+    fn post(
         &self,
         agent: &ureq::Agent,
-        method: &str,
         path: &str,
-    ) -> ureq::Request {
-        let request = agent.request(method, &format!("{}{path}", self.url));
+    ) -> ureq::RequestBuilder<ureq::typestate::WithBody> {
+        self.authorize(agent.post(format!("{}{path}", self.url)))
+    }
+
+    fn get(
+        &self,
+        agent: &ureq::Agent,
+        path: &str,
+    ) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
+        self.authorize(agent.get(format!("{}{path}", self.url)))
+    }
+
+    fn authorize<B>(
+        &self,
+        request: ureq::RequestBuilder<B>,
+    ) -> ureq::RequestBuilder<B> {
         match &self.token {
             Some(token) =>
-                request.set("Authorization", &format!("Bearer {token}")),
+                request.header("Authorization", format!("Bearer {token}")),
             None => request,
         }
     }
@@ -189,16 +212,17 @@ impl RemoteBackend {
     fn reply(
         &self,
         id: Option<u64>,
-        result: Result<ureq::Response, ureq::Error>,
+        result: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
     ) -> Response {
-        let (status, response) = match result {
-            Ok(response) => (response.status(), response),
-            Err(ureq::Error::Status(status, response)) => (status, response),
-            Err(ureq::Error::Transport(err)) =>
-                return error_reply(id, self.unreachable(err)),
+        let response = match result {
+            Ok(response) => response,
+            Err(err) => return error_reply(id, self.unreachable(err)),
         };
+        let status = response.status().as_u16();
         let mut body = String::new();
-        if let Err(err) = response.into_reader().read_to_string(&mut body) {
+        if let Err(err) =
+            response.into_body().into_reader().read_to_string(&mut body)
+        {
             return error_reply(id, self.unreachable(err));
         }
         match serde_json::from_str::<Response>(&body) {
@@ -251,12 +275,11 @@ impl RemoteBackend {
             Split::Paragraphs => "paragraphs",
         };
         let mut request = self
-            .request(
+            .post(
                 &self.agent,
-                "POST",
                 &format!("/v1/graphs/{}/read", encode_segment(graph)),
             )
-            .set("Content-Type", "text/plain; charset=utf-8")
+            .header("Content-Type", "text/plain; charset=utf-8")
             .query("split", split)
             .query("create", if create { "true" } else { "false" });
         if let Some(label) = label {
@@ -265,7 +288,7 @@ impl RemoteBackend {
         if let Some(id) = id {
             request = request.query("id", &id.to_string());
         }
-        self.reply(id, request.send_string(text))
+        self.reply(id, request.send(text))
     }
 
     /// `GET /v1/health` with the default timeouts.
@@ -278,13 +301,16 @@ impl RemoteBackend {
         &self,
         timeout: Duration,
     ) -> Result<Health, ErrorResponse> {
-        let agent = ureq::AgentBuilder::new().timeout(timeout).build();
+        let agent = build_agent(
+            ureq::Agent::config_builder().timeout_global(Some(timeout)),
+        );
         let response = self
-            .request(&agent, "GET", "/v1/health")
+            .get(&agent, "/v1/health")
             .call()
             .map_err(|err| self.unreachable(err))?;
         let mut body = String::new();
         response
+            .into_body()
             .into_reader()
             .take(1 << 20)
             .read_to_string(&mut body)
@@ -378,9 +404,9 @@ impl Backend for RemoteBackend {
                 ),
         };
         let result = self
-            .request(&self.agent, "POST", "/v1/execute")
-            .set("Content-Type", "application/json")
-            .send_string(&body);
+            .post(&self.agent, "/v1/execute")
+            .header("Content-Type", "application/json")
+            .send(&body);
         self.reply(id, result)
     }
 
