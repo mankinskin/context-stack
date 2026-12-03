@@ -37,6 +37,24 @@ pub fn log_path(store: &Path) -> PathBuf {
     store.join(LOG_FILE)
 }
 
+/// The build of the running binary: its version plus the size and
+/// modification time of the executable, so two builds of one version
+/// differ (`hello`, `/v1/health`, and the client's version note).
+pub fn build_id() -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    std::env::current_exe()
+        .and_then(std::fs::metadata)
+        .map(|meta| {
+            let modified = meta
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs());
+            format!("{version}-{:x}-{modified:x}", meta.len())
+        })
+        .unwrap_or_else(|_| version.to_string())
+}
+
 /// The daemon socket of `store` (which must exist), using
 /// `$XDG_RUNTIME_DIR` when `<store>/.daemon.sock` is too long.
 pub fn socket_path(store: &Path) -> Result<PathBuf, ApiError> {

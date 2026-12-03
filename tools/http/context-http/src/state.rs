@@ -264,6 +264,9 @@ pub(crate) struct DaemonSetup {
     pub timing: HostTiming,
     pub idle_exit: Duration,
     pub max_queued_per_tenant: usize,
+    /// Test hooks (`DaemonConfig::report_protocol`, `report_build_id`).
+    pub report_protocol: Option<u32>,
+    pub report_build_id: Option<String>,
 }
 
 /// The save policy of the daemon (`configure`).
@@ -337,23 +340,6 @@ fn unix_ms() -> u64 {
         .unwrap_or_default()
 }
 
-/// The version plus the size and modification time of the running binary,
-/// so two builds of one version differ.
-fn build_id() -> String {
-    let version = env!("CARGO_PKG_VERSION");
-    std::env::current_exe()
-        .and_then(std::fs::metadata)
-        .map(|meta| {
-            let modified = meta
-                .modified()
-                .ok()
-                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_secs());
-            format!("{version}-{:x}-{modified:x}", meta.len())
-        })
-        .unwrap_or_else(|_| version.to_string())
-}
-
 fn into_millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
@@ -384,8 +370,8 @@ impl AppState {
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
         let info = DaemonInfo {
             version: env!("CARGO_PKG_VERSION").to_string(),
-            build_id: build_id(),
-            protocol: PROTOCOL_VERSION,
+            build_id: setup.report_build_id.clone().unwrap_or_else(context_api::daemon::build_id),
+            protocol: setup.report_protocol.unwrap_or(PROTOCOL_VERSION),
             pid: std::process::id(),
             started_at: unix_ms(),
         };

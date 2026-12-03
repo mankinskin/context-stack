@@ -1,10 +1,11 @@
 # context-cli
 
 Command-line tool for context-engine graphs on the positioned stack. Every
-command builds a `context_api::Request` and runs it on an in-process
-`Session` (`LocalBackend`) or on a server (`context_api::client::RemoteBackend`,
-client mode); `--format json` prints the `Response` envelope unchanged, so
-scripts see the same JSON as the server and MCP transports.
+command builds a `context_api::Request` and runs it on the backend that
+`context_api::connect` returns: in process, on the store's daemon, or on a
+server (`--server`), see [Where commands run](#where-commands-run);
+`--format json` prints the `Response` envelope unchanged, so scripts see the
+same JSON as the server and MCP transports.
 
 The same binary runs the server (`serve`), an interactive shell (`shell`)
 and the MCP server (`mcp`).
@@ -19,9 +20,12 @@ context-cli [GLOBAL] <COMMAND>
 
 GLOBAL
   --store <DIR>          graph store (default ./.context-engine, env CONTEXT_STORE)
+  --daemon <MODE>        off | auto (default) | connect | start, env CONTEXT_DAEMON
   --server <URL>         run on a server (client mode), env CONTEXT_SERVER
   --token <TOKEN>        bearer token of the server, env CONTEXT_TOKEN
-  --local                run in process: ignore CONTEXT_SERVER
+  --wait <DURATION>      wait up to DURATION for a busy graph instead of failing
+  --daemon-timeout <DURATION>  wait for the daemon to start or answer (10s),
+                         env CONTEXT_DAEMON_TIMEOUT
   --format <text|json>   output format (also accepted after the command)
   -q, --quiet            no progress on stderr
 
@@ -42,12 +46,19 @@ GRAPH COMMANDS                                    <GRAPH> = name or path/to/file
   list                   delete <GRAPH>
 
 MODES
-  shell   [GRAPH]                                 interactive shell (see below)
+  shell   [GRAPH] [--graph-idle DURATION]         interactive shell (see below)
   serve   [GRAPH...] [--http ADDR] [--save on-read|interval=30s|manual]
           [--token T] [--max-body SIZE] [--render-cap N]
           [--cors-origin O] [--static DIR]        HTTP/WebSocket server (feature `server`)
-  daemon  token issue NAME [--permissions query,write,delete] [--value V]
-          token revoke NAME | token list          per-client tokens of the store daemon
+  daemon  start [--lease-idle D] [--graph-idle D] [--idle-exit D] [--save P]
+          stop [--force] | status | run [--foreground] [FLAGS…]
+          listen ADDR [--cors O,…] | unlisten ADDR
+          token issue NAME [--permissions query,write,delete] [--value V]
+          token revoke NAME | token list          the store's daemon (always through
+                                                  its socket; `start` starts it)
+  lease   <GRAPH> [--exclusive] [--ttl D]         a lease in the daemon (loads the graph)
+  release <GRAPH>                                 give up this client's lease
+  close   <GRAPH> [--no-save] [--force]           save and unload a graph in the daemon
   mcp     [--allow-fs DIR] [--max-output SIZE] [--allow-delete] [--render-cap N]
                                                   MCP server on stdio (feature `mcp`)
 
@@ -74,8 +85,8 @@ only as the base64 envelope with `--format json` before the command).
 `import` detects native files by their `CTXG` magic, anything else is read
 as a v3 interchange JSON document.
 
-stdout carries only the result; errors (`error: …`), hints (`hint: …`) and
-progress go to stderr.
+stdout carries only the result; errors (`error: …`), hints (`hint: …`),
+notes (`note: …`), progress and wait lines go to stderr.
 
 ### Vertices and labels
 
@@ -237,18 +248,58 @@ graphs on Ctrl-C / SIGTERM. Every request of the listener needs a token:
 `context-cli daemon token issue|revoke|list` manages further per-client
 tokens through the store's socket (they live in the daemon's memory only).
 
-Every command then selects where it runs:
+### Where commands run
 
-1. `--server URL` or `CONTEXT_SERVER` → the server (`--token` /
-   `CONTEXT_TOKEN`: a token of the server);
-2. `--local` → in process (wins over `CONTEXT_SERVER`);
-3. otherwise in process.
+Every command obtains its backend from `context_api::connect`; the result
+depends only on the flags and on whether the store's daemon runs (it runs
+while `<store>/.daemon.lock` is held):
 
-Servers are never discovered: a command without `--server` on a graph that
-a server holds fails with `locked`. (The store daemon's socket, derived
-from `--store`, takes this place; see the daemon plan
-`context-api/agents/plans/20261201_PLAN_CONTEXT_DAEMON.md`.) Outputs are
-identical in both modes. Files and stdin are always read by the CLI and sent as text (the
+| `--daemon` | daemon running | no daemon |
+|---|---|---|
+| `off` | in process; a graph the daemon holds is `locked`, with hints | in process |
+| `auto` (default) | the daemon; its errors are errors, never a run in process | in process, nothing is started |
+| `connect` | the daemon | error `daemon unavailable` with hints |
+| `start` | the daemon | starts it, then uses it |
+
+- `--server URL` or `CONTEXT_SERVER` → that server (`--token` /
+  `CONTEXT_TOKEN`: a token of the server). `--daemon` on the command line
+  wins over `CONTEXT_SERVER`; `--server` and `--daemon` on one command line
+  are a usage error.
+- The daemon is reached through its socket (`<store>/.daemon.sock`, or under
+  `$XDG_RUNTIME_DIR` for long store paths); the client refuses a socket owned
+  by another user or served by a process of another user before sending
+  anything.
+- `--daemon start` (and `daemon start`) spawns `daemon run` of this binary
+  (or of `context-http` next to it, else on `PATH`) in its own session, with
+  stdin/stdout on `/dev/null`, stderr in `<store>/.daemon.log`, the store as
+  working directory and only `PATH`, `HOME`, `XDG_RUNTIME_DIR` and `RUST_LOG`
+  in its environment. Clients starting at once start one daemon. The daemon
+  exits when idle (`--idle-exit`, 15 min).
+- A daemon of another protocol is replaced by `--daemon start` when it is
+  idle, and is an error `daemon incompatible` with hints otherwise. Another
+  version or build of the same protocol gives one `note:` on stderr.
+- In process, one-shot commands lock their graphs for the command; the shell
+  keeps graphs in memory without holding their file locks (lease mode), and
+  `shell --graph-idle D` unloads graphs unused for `D`. `--wait D` waits for
+  a file lock held by another process (`waiting for g: file lock held by
+  pid N`).
+- An in-process load that takes longer than a second prints `hint: graph g
+  loaded in 2.2 s; `--daemon start` keeps it loaded` once.
+- A request queued in the daemon shows `waiting for g: write by mcp:chat-2
+  (~1m 10s left), 1 ahead` (without the time while no estimate exists), on
+  a terminal in place, otherwise as lines.
+
+`lease`, `release`, `close` and `daemon …` always talk to the daemon (mode
+`connect`; `daemon start`: `start`; `daemon status` reports `running: false`
+without starting one). Leases belong to the client that took them: a lease
+of a one-shot `lease` command ends after the daemon's `--lease-idle`, since
+the command keeps no event channel open; the shell's `:lease` lasts while
+the shell runs.
+
+Servers are never discovered: the store daemon's socket, derived from
+`--store`, takes the place of discovery (see the daemon plan
+`context-api/agents/plans/20261201_PLAN_CONTEXT_DAEMON.md`). Outputs are
+identical in all modes. Files and stdin are always read by the CLI and sent as text (the
 server needs no `--allow-fs`); a `read` input larger than 1 MiB is sent
 through the streamed `POST /v1/graphs/{g}/read` route, one input per request
 in order, and the reports are merged into one. Progress of remote reads
@@ -274,7 +325,7 @@ supported by the client.
 ## Shell
 
 ```text
-$ context-cli shell corpus            # local, or remote with --server
+$ context-cli shell corpus            # in process, on the daemon, or remote with --server
 corpus> search "brown fox" --view parents
 corpus> vertex #36 --label-width full
 corpus> read -f notes/today.md
@@ -300,15 +351,17 @@ other> exit
   (`search other bca`). Give `read`/`create` texts with `-t` (`read -t xyz`),
   since a lone positional is taken as the graph; stdin is never read as
   input in the shell.
-- Settings: `:format text|json`, `:server URL`, `:local`, `:events on|off`,
-  `:save on-read|manual` (local), `:status`, `:help`, `:quit` (also `exit`,
-  `quit`, Ctrl-D).
-- Local shell: one session keeps the graphs open (exclusively locked) and
-  saves after every read (`:save on-read`, default) or only on `save` and on
-  exit (`:save manual`); dirty graphs are saved on exit.
-- Remote shell: one WebSocket subscription on the default graph; with
-  `:events on`, `graph_changed` and `saved` events of other clients (e.g. an
-  agent through `context-cli mcp --server`) are printed above the prompt.
+- Settings: `:format text|json`, `:server URL`, `:daemon off|auto|connect|start`,
+  `:local` (= `:daemon off`), `:events on|off`, `:status`, `:lease GRAPH
+  [shared|exclusive]`, `:release GRAPH`, `:close GRAPH`, `:help`, `:quit`
+  (also `exit`, `quit`, Ctrl-D).
+- In process: one session keeps the graphs in memory without holding their
+  file locks between commands (lease mode); every read saves.
+- On the daemon: the shell registers as a tenant of kind `shell` and keeps
+  its event channel open (so its `:lease` lasts while it runs); `:status`
+  also prints the daemon's status.
+- On a server or the daemon: with `:events on`, `graph_changed` and `saved`
+  events of other clients (e.g. an agent) are printed above the prompt.
 - On a terminal: line editing, completion of commands, settings and
   `--flags`, history in `$XDG_STATE_HOME/context-cli/history`
   (`~/.local/state/context-cli/history`).
@@ -367,4 +420,9 @@ cargo test -p context-cli
 Integration tests (`tests/`) run the binary against a temporary store with
 `assert_cmd`; `tests/client.rs` (client equivalence, `--server` only, shell,
 events, tokens) and `tests/mcp_proxy.rs` start `context-cli serve` child
-processes on ephemeral ports.
+processes on ephemeral ports. `tests/daemon.rs` covers the `--daemon` modes,
+starting the daemon, the daemon host lookup, version and protocol checks,
+the socket owner check, the spawned daemon's environment, wait lines and the
+load-time hint; `tests/guard.rs` fails if a front end under `tools/*/src`
+constructs a `Session`, a `RemoteBackend` or a socket client instead of
+calling `context_api::connect`.

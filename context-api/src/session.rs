@@ -220,6 +220,8 @@ pub struct Session {
     loading: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
     /// `config.save`, changeable while the session runs.
     save_on_write: AtomicBool,
+    /// The longest graph load since [`Session::take_load_time`].
+    load_time: Mutex<Option<(String, Duration)>>,
 }
 
 impl Session {
@@ -230,8 +232,15 @@ impl Session {
             graphs: Mutex::new(HashMap::new()),
             loading: Mutex::new(HashMap::new()),
             save_on_write: AtomicBool::new(config.save == SaveMode::OnWrite),
+            load_time: Mutex::new(None),
             config,
         }
+    }
+
+    /// The longest graph load (name and duration) since the last call, if
+    /// a graph was loaded from its file (the load-time hint of the CLI).
+    pub fn take_load_time(&self) -> Option<(String, Duration)> {
+        lock(&self.load_time).take()
     }
 
     /// Change when `SavePolicy::Auto` saves (the daemon's `configure`).
@@ -585,6 +594,7 @@ impl Session {
             // Opened concurrently; kept-open slots are exclusive.
             return Ok(slot);
         }
+        let started = Instant::now();
         let open = if self.leased() {
             self.store.load(graph)?
         } else if self.config.keep_open {
@@ -592,6 +602,12 @@ impl Session {
         } else {
             self.store.open(graph, mode)?
         };
+        let took = started.elapsed();
+        let mut longest = lock(&self.load_time);
+        if longest.as_ref().is_none_or(|(_, longest)| took > *longest) {
+            *longest = Some((location.name.clone(), took));
+        }
+        drop(longest);
         let slot = Arc::new(GraphSlot::new(open));
         if self.config.keep_open {
             lock(&self.graphs).insert(location.path, slot.clone());

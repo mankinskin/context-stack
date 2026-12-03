@@ -23,11 +23,27 @@ pub fn print_json(response: &Response) {
     println!("{}", json.expect("responses serialize"));
 }
 
-/// Print an error and its hint on stderr.
+/// Print an error, who holds the graph (with the estimate) and its hints
+/// on stderr.
 pub fn print_error(error: &ErrorResponse) {
     eprintln!("error: {}", error.message);
-    if let Some(hint) = &error.hint {
-        eprintln!("hint: {hint}");
+    if let Some(holder) = &error.holder
+        && !error.message.contains("pid")
+    {
+        let eta = error
+            .eta_ms
+            .map(|ms| format!(" ({} left)", crate::progress::approx(std::time::Duration::from_millis(ms))))
+            .unwrap_or_default();
+        eprintln!("held by: {}{eta}", crate::progress::holder_text(holder));
+    }
+    if error.hints.is_empty() {
+        if let Some(hint) = &error.hint {
+            eprintln!("hint: {hint}");
+        }
+    } else {
+        for hint in &error.hints {
+            eprintln!("hint: {hint}");
+        }
     }
 }
 

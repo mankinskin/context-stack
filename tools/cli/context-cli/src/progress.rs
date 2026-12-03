@@ -1,6 +1,10 @@
-//! The stderr progress line of large reads: a [`ProgressTracker`] fed by
-//! `ReadProgress` events and a ticker thread redrawing the line every
-//! [`TICK`], so elapsed time and spinner advance during long steps.
+//! The stderr feedback of a command, shared by one-shot commands and the
+//! shell: the progress line of large reads (a [`ProgressTracker`] fed by
+//! `ReadProgress` events) and the wait line of a request queued behind a
+//! lock (`wait` events, with or without an estimate). On a terminal a
+//! ticker thread redraws one line every [`TICK`], so elapsed time and
+//! spinner advance during long steps; otherwise each new wait is printed
+//! as a line of its own and progress is not shown.
 
 use std::{
     io::Write,
@@ -25,6 +29,9 @@ use context_api::{
     ProgressSnapshot,
     ProgressTracker,
     ReadPlan,
+    TenantKind,
+    WaitHolder,
+    WaitReason,
 };
 
 /// Read inputs of at least this many bytes (all inputs together) show
@@ -46,6 +53,48 @@ pub fn enabled(
     stderr_tty: bool,
 ) -> bool {
     !quiet && stderr_tty && input_bytes >= PROGRESS_THRESHOLD
+}
+
+/// The feedback of one command on stderr: redrawn in place on a terminal
+/// (the progress line only if `reading`), else waits as lines; nothing when
+/// `quiet`.
+pub fn display(
+    quiet: bool,
+    plan: Option<ReadPlan>,
+    reading: bool,
+) -> Option<ProgressDisplay> {
+    use std::io::IsTerminal;
+    if quiet {
+        None
+    } else if std::io::stderr().is_terminal() {
+        Some(ProgressDisplay::live(plan, reading, Box::new(std::io::stderr()), terminal_width()))
+    } else {
+        Some(ProgressDisplay::lines(Box::new(std::io::stderr())))
+    }
+}
+
+/// Forwards events that belong to no request (the daemon starting, a file
+/// lock in process) to the display of the command that runs.
+#[derive(Clone, Default)]
+pub struct Relay(Arc<Mutex<Option<EventSink>>>);
+
+impl Relay {
+    pub fn sink(&self) -> EventSink {
+        let target = self.0.clone();
+        Arc::new(move |event: &Event| {
+            let sink = lock(&target).clone();
+            if let Some(sink) = sink {
+                sink(event);
+            }
+        })
+    }
+
+    pub fn set(
+        &self,
+        sink: Option<EventSink>,
+    ) {
+        *lock(&self.0) = sink;
+    }
 }
 
 /// The terminal width from `COLUMNS`, else 80.
@@ -70,12 +119,27 @@ pub(crate) type Trace = Arc<Mutex<Vec<(Option<u64>, usize, usize)>>>;
 /// A line layout taking the (possibly shortened) label.
 type Layout<'a> = Box<dyn Fn(&str) -> String + 'a>;
 
-/// A progress line redrawn in place until [`ProgressDisplay::finish`].
+/// What the display shows besides read progress.
+#[derive(Default)]
+struct WaitState {
+    /// The current wait, drawn instead of the progress line.
+    current: Option<String>,
+    /// The last wait printed as a line (line mode).
+    printed: Option<String>,
+}
+
+/// The progress and wait line of one command, until
+/// [`ProgressDisplay::finish`].
 pub struct ProgressDisplay {
     tracker: Arc<Mutex<ProgressTracker>>,
     out: Output,
     stop: Arc<(Mutex<bool>, Condvar)>,
     ticker: Option<JoinHandle<()>>,
+    wait: Arc<Mutex<WaitState>>,
+    /// Redrawn in place (a terminal); else waits are printed as lines.
+    live: bool,
+    /// Something was drawn in place, so the line is cleared at the end.
+    drawn: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(test)]
     pub(crate) trace: Trace,
 }
@@ -83,33 +147,55 @@ pub struct ProgressDisplay {
 impl ProgressDisplay {
     /// Start drawing to `out` (stderr) at `width` columns; `plan` gives
     /// labels and totals before the first event.
+    #[cfg(test)]
     pub fn start(
         plan: Option<ReadPlan>,
         out: Box<dyn Write + Send>,
         width: usize,
     ) -> Self {
-        let now = Instant::now();
-        let tracker = ProgressTracker::new(now);
-        let tracker = Arc::new(Mutex::new(match plan {
-            Some(plan) => tracker.with_plan(plan),
-            None => tracker,
-        }));
-        let out: Output = Arc::new(Mutex::new(out));
-        let stop = Arc::new((Mutex::new(false), Condvar::new()));
+        Self::live(plan, true, out, width)
+    }
+
+    /// Redraw in place: the wait line while a request waits, else the
+    /// progress line if `reading`, else nothing.
+    pub fn live(
+        plan: Option<ReadPlan>,
+        reading: bool,
+        out: Box<dyn Write + Send>,
+        width: usize,
+    ) -> Self {
+        let mut display = Self::new(plan, out, true);
         let ticker = {
-            let (tracker, out, stop) = (tracker.clone(), out.clone(), stop.clone());
+            let (tracker, out, stop) = (display.tracker.clone(), display.out.clone(), display.stop.clone());
+            let (wait, drawn) = (display.wait.clone(), display.drawn.clone());
             std::thread::spawn(move || {
                 let (stopped, wake) = &*stop;
                 let mut frame = 0;
                 let mut stopped = lock(stopped);
                 while !*stopped {
-                    let snapshot = lock(&tracker).snapshot(Instant::now());
-                    let line = render_line(&snapshot, SPINNER[frame % SPINNER.len()], width);
-                    {
-                        let mut out = lock(&out);
-                        let _ = write!(out, "{CLEAR}{line}");
-                        let _ = out.flush();
+                    let spinner = SPINNER[frame % SPINNER.len()];
+                    let waiting = lock(&wait).current.clone();
+                    let line = match waiting {
+                        Some(wait) => Some(format!("{spinner} {wait}").chars().take(width).collect()),
+                        None if reading => {
+                            let snapshot = lock(&tracker).snapshot(Instant::now());
+                            Some(render_line(&snapshot, spinner, width))
+                        },
+                        None => None,
+                    };
+                    let mut out = lock(&out);
+                    match line {
+                        Some(line) => {
+                            let _ = write!(out, "{CLEAR}{line}");
+                            drawn.store(true, std::sync::atomic::Ordering::SeqCst);
+                        },
+                        None if drawn.load(std::sync::atomic::Ordering::SeqCst) => {
+                            let _ = write!(out, "{CLEAR}");
+                        },
+                        None => {},
                     }
+                    let _ = out.flush();
+                    drop(out);
                     frame += 1;
                     stopped = wake
                         .wait_timeout(stopped, TICK)
@@ -118,11 +204,33 @@ impl ProgressDisplay {
                 }
             })
         };
+        display.ticker = Some(ticker);
+        display
+    }
+
+    /// Print each new wait as a line of its own (not a terminal); progress
+    /// is not shown.
+    pub fn lines(out: Box<dyn Write + Send>) -> Self {
+        Self::new(None, out, false)
+    }
+
+    fn new(
+        plan: Option<ReadPlan>,
+        out: Box<dyn Write + Send>,
+        live: bool,
+    ) -> Self {
+        let tracker = ProgressTracker::new(Instant::now());
         Self {
-            tracker,
-            out,
-            stop,
-            ticker: Some(ticker),
+            tracker: Arc::new(Mutex::new(match plan {
+                Some(plan) => tracker.with_plan(plan),
+                None => tracker,
+            })),
+            out: Arc::new(Mutex::new(out)),
+            stop: Arc::new((Mutex::new(false), Condvar::new())),
+            ticker: None,
+            wait: Default::default(),
+            live,
+            drawn: Default::default(),
             #[cfg(test)]
             trace: Default::default(),
         }
@@ -141,12 +249,31 @@ impl ProgressDisplay {
         char_offset: usize,
     ) -> EventSink {
         let tracker = self.tracker.clone();
+        let (wait, out, live) = (self.wait.clone(), self.out.clone(), self.live);
         #[cfg(test)]
         let trace = self.trace.clone();
-        Arc::new(move |event: &Event| {
-            #[cfg(test)]
-            record(&trace, event, item_offset, char_offset);
-            lock(&tracker).update_offset(event, item_offset, char_offset, Instant::now());
+        Arc::new(move |event: &Event| match event {
+            Event::Wait { .. } => {
+                let text = wait_text(event);
+                let mut wait = lock(&wait);
+                if !live && text.is_some() && wait.printed != text {
+                    let mut out = lock(&out);
+                    let _ = writeln!(out, "{}", text.as_deref().unwrap_or_default());
+                    let _ = out.flush();
+                    wait.printed = text.clone();
+                }
+                wait.current = text;
+            },
+            Event::WaitEnd { .. } => {
+                let mut wait = lock(&wait);
+                wait.current = None;
+                wait.printed = None;
+            },
+            _ => {
+                #[cfg(test)]
+                record(&trace, event, item_offset, char_offset);
+                lock(&tracker).update_offset(event, item_offset, char_offset, Instant::now());
+            },
         })
     }
 
@@ -171,9 +298,11 @@ impl ProgressDisplay {
         *lock(&self.stop.0) = true;
         self.stop.1.notify_all();
         let _ = ticker.join();
-        let mut out = lock(&self.out);
-        let _ = write!(out, "{CLEAR}");
-        let _ = out.flush();
+        if self.drawn.load(std::sync::atomic::Ordering::SeqCst) {
+            let mut out = lock(&self.out);
+            let _ = write!(out, "{CLEAR}");
+            let _ = out.flush();
+        }
     }
 
     /// Stop redrawing and clear the line.
@@ -209,6 +338,66 @@ fn record(
             char_offset + request_chars.unwrap_or(*chars),
         ));
     }
+}
+
+/// Who a request waits for: `mcp:chat-2`, `pid 4711`, or `an anonymous
+/// client`.
+pub fn holder_text(holder: &WaitHolder) -> String {
+    let kind = |kind: Option<TenantKind>| match kind {
+        Some(TenantKind::Mcp) => "mcp",
+        Some(TenantKind::McpHttp) => "mcp-http",
+        Some(TenantKind::Cli) => "cli",
+        Some(TenantKind::Shell) => "shell",
+        Some(TenantKind::Viewer) => "viewer",
+        Some(TenantKind::Unknown) | None => "client",
+    };
+    match (&holder.tenant, holder.pid) {
+        (Some(name), _) => format!("{}:{name}", kind(holder.kind)),
+        (None, Some(pid)) => format!("pid {pid}"),
+        (None, None) => "an anonymous client".into(),
+    }
+}
+
+/// The wait line of a `wait` event (§5.8 of the daemon plan): `waiting for
+/// test: write by mcp:chat-2 (~1m 10s left), 1 ahead`; without an estimate
+/// the time is omitted (`waiting for test: write by mcp:chat-2, 1 ahead`).
+pub fn wait_text(event: &Event) -> Option<String> {
+    let Event::Wait {
+        graph,
+        reason,
+        holder,
+        position,
+        eta_ms,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    let eta = eta_ms
+        .map(|ms| format!(" ({} left)", approx(Duration::from_millis(ms))))
+        .unwrap_or_default();
+    let by = |prefix: &str| {
+        holder
+            .as_ref()
+            .map(|holder| format!(" {prefix} {}", holder_text(holder)))
+            .unwrap_or_default()
+    };
+    let what = match reason {
+        WaitReason::DaemonStart => return Some(format!("waiting for the daemon to start{eta}")),
+        WaitReason::WriterQueue => format!("write{}", by("by")),
+        WaitReason::ExclusiveLease => format!("exclusive lease{}", by("of")),
+        WaitReason::LeaseUpgrade => "running requests".into(),
+        WaitReason::Loading => "loading".into(),
+        WaitReason::Closing => "closing".into(),
+        WaitReason::FileLock => format!("file lock{}", by("held by")),
+        WaitReason::Unknown => "busy".into(),
+    };
+    let ahead = if *position > 0 {
+        format!(", {position} ahead")
+    } else {
+        String::new()
+    };
+    Some(format!("waiting for {graph}: {what}{eta}{ahead}"))
 }
 
 /// Length of the full bar.
@@ -382,7 +571,7 @@ fn elapsed(duration: Duration) -> String {
 /// An estimate: below a minute in seconds (`~40s`); below an hour rounded
 /// to 5 s, without the seconds when they round to 0 (`~2m 05s`, `~4m`);
 /// above in hours and minutes (`~1h 05m`).
-fn approx(duration: Duration) -> String {
+pub fn approx(duration: Duration) -> String {
     let secs = duration.as_secs_f64().round() as u64;
     if secs < 60 {
         return format!("~{secs}s");
@@ -557,6 +746,71 @@ mod tests {
         assert_eq!(approx(Duration::from_secs(3_598)), "~1h 00m");
         assert_eq!(approx(Duration::from_secs(3_900)), "~1h 05m");
         assert_eq!(shorten_middle("äöüäöüäöü", 5), "ä…äöü");
+    }
+
+    fn wait(
+        reason: WaitReason,
+        holder: Option<WaitHolder>,
+        position: usize,
+        eta_ms: Option<u64>,
+    ) -> Event {
+        Event::Wait {
+            request_id: Some(1),
+            graph: "test".into(),
+            reason,
+            holder,
+            position,
+            eta_ms,
+            since: 0,
+        }
+    }
+
+    #[test]
+    fn wait_lines_with_and_without_estimates() {
+        let chat = WaitHolder {
+            tenant: Some("chat-2".into()),
+            kind: Some(TenantKind::Mcp),
+            ..WaitHolder::default()
+        };
+        let text = |event: Event| wait_text(&event).unwrap();
+        assert_eq!(
+            text(wait(WaitReason::WriterQueue, Some(chat.clone()), 1, Some(70_000))),
+            "waiting for test: write by mcp:chat-2 (~1m 10s left), 1 ahead"
+        );
+        assert_eq!(
+            text(wait(WaitReason::WriterQueue, Some(chat), 1, None)),
+            "waiting for test: write by mcp:chat-2, 1 ahead"
+        );
+        let pid = WaitHolder {
+            pid: Some(4711),
+            ..WaitHolder::default()
+        };
+        assert_eq!(
+            text(wait(WaitReason::FileLock, Some(pid), 0, None)),
+            "waiting for test: file lock held by pid 4711"
+        );
+        assert_eq!(
+            text(wait(WaitReason::DaemonStart, None, 0, Some(9_000))),
+            "waiting for the daemon to start (~9s left)"
+        );
+        assert_eq!(wait_text(&Event::WaitEnd { request_id: None, graph: "test".into() }), None);
+    }
+
+    /// Off a terminal every new wait is one line; repeats are not printed
+    /// again, and nothing else is written.
+    #[test]
+    fn line_mode_prints_each_new_wait_once() {
+        let buffer = Buffer::default();
+        let display = ProgressDisplay::lines(Box::new(buffer.clone()));
+        let sink = display.sink();
+        let first = wait(WaitReason::WriterQueue, None, 1, None);
+        sink(&first);
+        sink(&first);
+        sink(&wait(WaitReason::WriterQueue, None, 1, Some(5_000)));
+        sink(&Event::WaitEnd { request_id: Some(1), graph: "test".into() });
+        display.finish();
+        let output = String::from_utf8(lock(&buffer.0).clone()).unwrap();
+        assert_eq!(output, "waiting for test: write, 1 ahead\nwaiting for test: write (~5s left), 1 ahead\n");
     }
 
     #[derive(Clone, Default)]

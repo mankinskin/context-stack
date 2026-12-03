@@ -88,7 +88,6 @@ use crate::{
         GraphStatus,
         LeaseInfo,
         LeaseMode,
-        PROTOCOL_VERSION,
         QueueEntry,
         Secret,
         TenantInfo,
@@ -1574,11 +1573,12 @@ impl Inner {
         pid: u32,
         protocol: u32,
     ) -> Result<Registration, ApiError> {
-        if protocol != PROTOCOL_VERSION {
+        // The reported protocol: a test hook of the daemon may raise it.
+        if protocol != self.daemon.protocol {
             return Err(ApiError::DaemonIncompatible {
                 daemon: format!(
-                    "{} (protocol {PROTOCOL_VERSION}, pid {})",
-                    self.daemon.version, self.daemon.pid
+                    "{} (protocol {}, pid {})",
+                    self.daemon.version, self.daemon.protocol, self.daemon.pid
                 ),
                 client: format!("protocol {protocol}"),
                 hints: vec![
@@ -1707,6 +1707,22 @@ impl Inner {
         }
     }
 
+    /// Send a request's `wait` or `wait_end` like [`Self::deliver`]; an
+    /// anonymous request's (no sink, no tenant) goes to `HostConfig::events`
+    /// instead, where its read progress goes too, so a one-shot client
+    /// subscribed to the `wait` topic sees its own waits.
+    fn deliver_wait(
+        &self,
+        tenant: Option<TenantId>,
+        on_event: Option<&EventSink>,
+        event: &Event,
+    ) {
+        match (tenant, on_event, &self.events) {
+            (None, None, Some(sink)) => emit(sink, event),
+            _ => self.deliver(tenant, on_event, event),
+        }
+    }
+
     /// Send a graph event to the channels of all tenants leasing it.
     fn broadcast(
         &self,
@@ -1763,7 +1779,7 @@ impl Inner {
                     let interval = state.timing.wait_events;
                     if let Some(event) = waiter.update(&pending, now, self.clock.unix_ms(), interval) {
                         drop(state);
-                        self.deliver(waiter.tenant, waiter.on_event, &event);
+                        self.deliver_wait(waiter.tenant, waiter.on_event, &event);
                         state = self.lock();
                         continue;
                     }
@@ -1782,7 +1798,7 @@ impl Inner {
         drop(state);
         self.changed.notify_all();
         if let Some(event) = waiter.end() {
-            self.deliver(waiter.tenant, waiter.on_event, &event);
+            self.deliver_wait(waiter.tenant, waiter.on_event, &event);
         }
         result
     }
@@ -2739,6 +2755,7 @@ mod tests {
 
     use super::*;
     use crate::{
+        PROTOCOL_VERSION,
         error::ErrorKind,
         progress::ETA_ANCHOR_TOLERANCE,
         store::{

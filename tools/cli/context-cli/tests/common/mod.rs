@@ -42,10 +42,16 @@ pub struct Store {
 }
 
 impl Store {
+    /// A private directory (mode 0700): the daemon refuses a store that
+    /// others can write to.
     pub fn new() -> Self {
-        Self {
-            dir: tempfile::tempdir().unwrap(),
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         }
+        Self { dir }
     }
 
     pub fn path(&self) -> &Path {
@@ -67,6 +73,8 @@ impl Store {
         cmd.env_remove("CONTEXT_SERVER")
             .env_remove("CONTEXT_STORE")
             .env_remove("CONTEXT_TOKEN")
+            .env_remove("CONTEXT_DAEMON")
+            .env_remove("CONTEXT_DAEMON_TIMEOUT")
             .arg("--store")
             .arg(self.path());
         cmd

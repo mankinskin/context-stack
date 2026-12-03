@@ -123,7 +123,7 @@ fn client_equivalence() {
                 .chain(words.iter().map(String::as_str))
                 .collect();
             let mut local_cmd = local.cmd();
-            local_cmd.arg("--local");
+            local_cmd.args(["--daemon", "off"]);
             let mut remote_cmd = remote.cmd();
             remote_cmd.args(["--server", &server.url, "--token", server.token()]);
             // The one session-specific field: whether the executing
@@ -153,10 +153,11 @@ fn servers_are_used_only_with_server() {
     let server = ServerProcess::start(store.path(), &["g"]);
     let location = GraphStore::new(store.path()).resolve("g").unwrap();
     assert!(!location.server_path().exists(), "no discovery file");
-    // Without --server the command runs in process and meets the lock.
+    // In process (without --server, --daemon off) the command meets the
+    // lock of the daemon that `serve` runs.
     store
         .cmd()
-        .args(["read", "g", "-t", "xyz"])
+        .args(["--daemon", "off", "read", "g", "-t", "xyz"])
         .assert()
         .code(1)
         .stderr(predicate::str::contains("locked"))
@@ -169,7 +170,7 @@ fn servers_are_used_only_with_server() {
     .unwrap();
     store
         .cmd()
-        .args(["read", "g", "-t", "xyz"])
+        .args(["--daemon", "off", "read", "g", "-t", "xyz"])
         .assert()
         .code(1)
         .stderr(predicate::str::contains("locked"));
@@ -254,7 +255,7 @@ fn shell_script() {
     let server = ServerProcess::start(remote.path(), &[]);
     let stores = [local.path(), remote.path()];
     let mut local_cmd = local.cmd();
-    local_cmd.args(["--local", "shell"]).write_stdin(SCRIPT);
+    local_cmd.args(["--daemon", "off", "shell"]).write_stdin(SCRIPT);
     let mut remote_cmd = remote.cmd();
     remote_cmd
         .args(["--server", &server.url, "--token", server.token(), "shell"])
@@ -454,5 +455,6 @@ fn daemon_token_commands_manage_client_tokens() {
         .args(["daemon", "token", "list"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("cannot reach the daemon"));
+        .stderr(predicate::str::contains("daemon unavailable"))
+        .stderr(predicate::str::contains("no daemon runs for this store"));
 }

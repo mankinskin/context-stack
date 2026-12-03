@@ -1,9 +1,10 @@
 //! `context-cli mcp`: the MCP server on stdio, in process or as a proxy of
 //! a running server (`--server`).
 
-use std::sync::Arc;
-
-use context_api::client::RemoteBackend;
+use context_api::{
+    Lifetime,
+    TenantKind,
+};
 use context_mcp::{
     ContextServer,
     McpConfig,
@@ -14,14 +15,18 @@ use crate::{
         Cli,
         McpArgs,
     },
-    daemon,
+    backend,
+    runtime,
 };
 
+/// `--server` (unless `--daemon` is on the command line) makes a proxy;
+/// otherwise the tools run in process. The daemon modes of MCP are task D5
+/// of the daemon plan.
 pub fn run(
     cli: &Cli,
     args: &McpArgs,
 ) -> u8 {
-    daemon::init_logging("context_mcp=info");
+    runtime::init_logging("context_mcp=info");
     let config = McpConfig {
         store_dir: cli.store.clone(),
         allow_fs: args.allow_fs.clone(),
@@ -29,23 +34,26 @@ pub fn run(
         allow_delete: args.allow_delete,
         render_cap: Some(args.render_cap),
     };
-    let server = match cli
-        .server
-        .as_deref()
-        .filter(|url| !cli.local && !url.is_empty())
-    {
-        Some(url) => {
-            let remote = RemoteBackend::new(url, cli.token.clone());
-            if let Err(err) = remote.health() {
-                eprintln!("warning: {}", err.message);
-            }
-            eprintln!(
-                "context-cli mcp: proxy mode, forwarding to {}",
-                remote.url()
-            );
-            ContextServer::with_backend(Arc::new(remote), config)
-        },
-        None => ContextServer::new(config),
+    let options = backend::connect_options(cli, Lifetime::LongLived, TenantKind::Mcp);
+    let server = if options.server.is_some() {
+        let connection = match context_api::connect(options) {
+            Ok(connection) => connection,
+            Err(err) => {
+                eprintln!("error: {err}");
+                return crate::error::EXIT_COMMAND;
+            },
+        };
+        let remote = connection.remote().expect("a server connection");
+        if let Err(err) = remote.health() {
+            eprintln!("warning: {}", err.message);
+        }
+        eprintln!(
+            "context-cli mcp: proxy mode, forwarding to {}",
+            remote.url()
+        );
+        ContextServer::with_backend(connection.backend(), config)
+    } else {
+        ContextServer::new(config)
     };
-    daemon::block_on(context_mcp::serve_stdio(server))
+    runtime::block_on(context_mcp::serve_stdio(server))
 }

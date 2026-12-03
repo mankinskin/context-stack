@@ -656,7 +656,7 @@ fn usage_errors_exit_2() {
 }
 
 #[test]
-fn unreachable_server_and_local_override() {
+fn unreachable_server_and_daemon_override() {
     let store = Store::new();
     // A port that was just free: connections are refused.
     let port = std::net::TcpListener::bind("127.0.0.1:0")
@@ -676,7 +676,7 @@ fn unreachable_server_and_local_override() {
     store
         .cmd()
         .env("CONTEXT_SERVER", &url)
-        .args(["--local", "list"])
+        .args(["--daemon", "off", "list"])
         .assert()
         .success();
 }

@@ -2,16 +2,16 @@
 
 use context_http::ServeArgs;
 
-use crate::daemon;
+use crate::runtime;
 
 /// Serve until Ctrl-C or SIGTERM; dirty graphs are saved on shutdown.
 pub fn run(args: ServeArgs) -> u8 {
-    daemon::init_logging("info");
-    daemon::block_on(context_http::serve(args.into_config(), shutdown_signal()))
+    runtime::init_logging("info");
+    runtime::block_on(context_http::serve(args.into_config(), shutdown_signal()))
 }
 
 /// Ctrl-C or SIGTERM.
-async fn shutdown_signal() {
+pub(crate) async fn shutdown_signal() {
     let ctrl_c = async {
         let _ = tokio::signal::ctrl_c().await;
     };

@@ -20,6 +20,8 @@ mod base64;
 #[cfg(feature = "client")]
 pub mod client;
 pub mod command;
+#[cfg(feature = "client")]
+pub mod connect;
 pub mod control;
 pub mod daemon;
 pub mod error;
@@ -40,6 +42,16 @@ pub mod logs;
 #[cfg(feature = "logs")]
 pub mod tracing_capture;
 
+#[cfg(feature = "client")]
+pub use self::connect::{
+    ConnectOptions,
+    Connection,
+    DaemonMode,
+    Lifetime,
+    LocalOptions,
+    Route,
+    connect,
+};
 pub use self::{
     command::{
         Command,

@@ -1,33 +1,22 @@
 //! `context-cli daemon token …`: per-client tokens of the store daemon,
 //! through its socket.
 
-use std::path::Path;
-
 use context_api::{
-    daemon::socket_path,
     Control,
     ControlReply,
-    ErrorResponse,
     Secret,
     TokenEntry,
     TokenPermission,
 };
 
-use crate::{
-    args::{
-        DaemonCommand,
-        TokenCommand,
-        TokenPermissionArg,
-    },
-    daemon,
+use crate::args::{
+    TokenCommand,
+    TokenPermissionArg,
 };
 
-pub fn run(
-    store: &Path,
-    command: &DaemonCommand,
-) -> u8 {
-    let DaemonCommand::Token(command) = command;
-    let control = match command {
+/// The control of a token command.
+pub fn control(command: &TokenCommand) -> Control {
+    match command {
         TokenCommand::Issue {
             name,
             permissions,
@@ -46,29 +35,10 @@ pub fn run(
         },
         TokenCommand::Revoke { name } => Control::TokenRevoke { name: name.clone() },
         TokenCommand::List => Control::TokenList {},
-    };
-    daemon::init_logging("warn");
-    daemon::block_on(async {
-        let socket = socket_path(store).map_err(|err| describe(&ErrorResponse::from(&err)))?;
-        let reply = context_http::admin::call(&socket, control)
-            .await
-            .map_err(|error| describe(&error))?;
-        print_reply(&reply);
-        Ok::<(), String>(())
-    })
-}
-
-/// The message of an error and its hints.
-fn describe(error: &ErrorResponse) -> String {
-    let mut text = error.message.clone();
-    for hint in error.hint.iter().chain(&error.hints) {
-        text.push_str("\n  hint: ");
-        text.push_str(hint);
     }
-    text
 }
 
-fn permissions(entry: &TokenEntry) -> String {
+pub fn permissions(entry: &TokenEntry) -> String {
     let names: Vec<&str> = entry
         .permissions
         .iter()
@@ -81,7 +51,8 @@ fn permissions(entry: &TokenEntry) -> String {
     names.join(",")
 }
 
-fn print_reply(reply: &ControlReply) {
+/// Print a token reply; `false` for a reply of another control.
+pub fn print_reply(reply: &ControlReply) -> bool {
     match reply {
         ControlReply::TokenIssued { name, token } => {
             eprintln!("token '{name}' issued; its value is shown only now");
@@ -93,6 +64,7 @@ fn print_reply(reply: &ControlReply) {
                 println!("{}\t{}", entry.name, permissions(entry));
             }
         },
-        other => println!("{other:?}"),
+        _ => return false,
     }
+    true
 }

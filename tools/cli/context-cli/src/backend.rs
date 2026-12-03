@@ -1,20 +1,18 @@
-//! Command execution backends: in process ([`LocalBackend`]) or on a
-//! server ([`RemoteBackend`]), and the selection between them (plan 04
-//! §4.3).
+//! How commands reach their graphs: the [`ConnectOptions`] of the CLI for
+//! [`context_api::connect`] (in process, the store daemon or a server, plan
+//! `20261201_PLAN_CONTEXT_DAEMON.md` §5.9), and the execution of reads on a
+//! remote backend (streamed large texts, progress and wait events).
 
-use std::path::PathBuf;
-
-pub use context_api::Backend;
 use context_api::{
+    Backend,
     Command,
     CommandResult,
-    EventSink,
+    ConnectOptions,
+    Lifetime,
     Outcome,
     Request,
     Response,
-    SaveMode,
-    Session,
-    SessionConfig,
+    TenantKind,
     client::{
         EventWatcher,
         RemoteBackend,
@@ -28,84 +26,58 @@ use context_api::{
     unique_request_id,
 };
 
-use crate::progress::ProgressDisplay;
+use crate::{
+    args::Cli,
+    progress::ProgressDisplay,
+};
 
 /// Texts above this size are sent through the streamed read route.
 pub const STREAM_THRESHOLD: usize = 1 << 20;
 
-/// An in-process [`Session`] for one-shot commands: every command opens the
-/// graphs it uses in the mode it needs (shared for queries, exclusive for
-/// mutations), saves mutations immediately and releases the locks.
-pub struct LocalBackend {
-    session: Session,
+/// The command name in hints.
+pub const PROGRAM: &str = "context-cli";
+
+/// Test hooks of debug builds (environment variables).
+#[cfg(debug_assertions)]
+fn hook(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.is_empty())
 }
 
-impl LocalBackend {
-    pub fn new(store: PathBuf) -> Self {
-        let mut config = local_config(store);
-        config.keep_open = false;
-        config.save = SaveMode::OnWrite;
-        Self {
-            session: Session::new(config),
+/// The connection options of the CLI: `--daemon`, `--server` (unless
+/// `--daemon` is on the command line), `--wait`, `--daemon-timeout`. Files
+/// are read by the CLI and sent as text; graph paths are allowed anywhere.
+pub fn connect_options(
+    cli: &Cli,
+    lifetime: Lifetime,
+    kind: TenantKind,
+) -> ConnectOptions {
+    let mut options = ConnectOptions::new(&cli.store, PROGRAM, kind);
+    options.daemon = cli.daemon;
+    options.server = cli
+        .server
+        .clone()
+        .filter(|url| !url.is_empty() && !cli.daemon_explicit);
+    options.token = cli.token.clone().filter(|token| !token.is_empty());
+    options.lifetime = lifetime;
+    options.local.allow_fs = None;
+    options.local.allow_graph_paths = true;
+    options.wait = cli.wait;
+    options.start_timeout = cli.daemon_timeout;
+    options.self_hosts = cfg!(feature = "server");
+    #[cfg(debug_assertions)]
+    {
+        // The binary does not count as a daemon host (tests of the host
+        // lookup), the load-time hint threshold, and the expected socket
+        // owner.
+        if hook("CONTEXT_TEST_NOT_A_DAEMON_HOST").is_some() {
+            options.self_hosts = false;
         }
-    }
-}
-
-impl Backend for LocalBackend {
-    fn execute(
-        &self,
-        request: Request,
-    ) -> Response {
-        self.session.execute(request)
-    }
-
-    fn execute_observed(
-        &self,
-        request: Request,
-        on_event: EventSink,
-    ) -> Response {
-        self.session.execute_observed(request, on_event)
-    }
-}
-
-/// The session configuration of in-process CLI use.
-pub fn local_config(store: PathBuf) -> SessionConfig {
-    let mut config = SessionConfig::new(store);
-    // Files are read by the CLI and sent as text.
-    config.allow_fs = None;
-    // The local user may address graph files anywhere.
-    config.allow_graph_paths = true;
-    config
-}
-
-/// Where commands run.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Selection {
-    Local,
-    Remote {
-        url: String,
-        token: Option<String>,
-    },
-}
-
-impl Selection {
-    /// `--server`/`CONTEXT_SERVER` (unless `--local`) → remote; else local.
-    /// Servers are never discovered: the store daemon's socket takes the
-    /// place of per-graph discovery files (plan
-    /// `20261201_PLAN_CONTEXT_DAEMON.md` §5.6).
-    pub fn choose(
-        local: bool,
-        server: Option<&str>,
-        token: Option<&str>,
-    ) -> Self {
-        match server.filter(|url| !local && !url.is_empty()) {
-            Some(url) => Selection::Remote {
-                url: url.to_string(),
-                token: token.filter(|t| !t.is_empty()).map(str::to_string),
-            },
-            None => Selection::Local,
+        if let Some(ms) = hook("CONTEXT_TEST_LOAD_HINT_MS").and_then(|ms| ms.parse().ok()) {
+            options.load_hint_after = std::time::Duration::from_millis(ms);
         }
+        options.expect_uid = hook("CONTEXT_TEST_SOCKET_UID").and_then(|uid| uid.parse().ok());
     }
+    options
 }
 
 /// Run a command on a remote backend. A `read` with texts larger than
@@ -247,22 +219,24 @@ fn execute_remote_with(
     }
 }
 
-/// One request through `/v1/execute`; with a `display` and a reading
-/// command under a fresh id whose progress is shown.
+/// One request through `/v1/execute`; with a `display` and a mutating
+/// command under a fresh id whose progress and waits are shown.
 fn execute_single(
     remote: &RemoteBackend,
     request: Request,
     display: Option<&ProgressDisplay>,
     warnings: &mut Vec<String>,
 ) -> Response {
-    let (Some(display), Some(graph), Some((inputs, split))) = (
+    let (Some(display), Some(graph), true) = (
         display,
         request.command.graph(),
-        read_inputs(&request.command),
+        request.command.is_mutation(),
     ) else {
         return remote.execute(request);
     };
-    let plan = plan_read(inputs, split).unwrap_or_default();
+    let plan = read_inputs(&request.command)
+        .and_then(|(inputs, split)| plan_read(inputs, split))
+        .unwrap_or_default();
     let graph = graph.to_string();
     let Request { id, command } = request;
     let wire = unique_request_id();
@@ -347,7 +321,9 @@ mod tests {
         let task = runtime.spawn(server.run(async {
             let _ = stopped.await;
         }));
-        let local = LocalBackend::new(dir.path().join("local"));
+        let mut options = ConnectOptions::new(dir.path().join("local"), PROGRAM, TenantKind::Cli);
+        options.daemon = context_api::DaemonMode::Off;
+        let local = context_api::connect(options).unwrap().backend();
 
         let inputs = vec![
             text("ab", "a"),
@@ -375,7 +351,7 @@ mod tests {
             local_report.vertex_count_after
         );
         assert!(remote_report.saved.is_some());
-        assert_eq!(export(&remote), export(&local));
+        assert_eq!(export(&remote), export(&*local));
 
         // An error stops the sequence and is returned as is.
         let response = execute_remote_with(

@@ -132,6 +132,14 @@ pub struct DaemonConfig {
     /// of the peer's (`SO_PEERCRED`).
     #[doc(hidden)]
     pub forge_peer_uid: Option<u32>,
+    /// Test hook: report this protocol version (`hello`, `/v1/health`,
+    /// `status`) and accept only it in `hello`, so clients meet a daemon of
+    /// another protocol while the protocol stays at 1.
+    #[doc(hidden)]
+    pub report_protocol: Option<u32>,
+    /// Test hook: report this build id instead of the binary's.
+    #[doc(hidden)]
+    pub report_build_id: Option<String>,
 }
 
 impl DaemonConfig {
@@ -151,6 +159,8 @@ impl DaemonConfig {
                 .filter(|dir| !dir.is_empty())
                 .map(PathBuf::from),
             forge_peer_uid: None,
+            report_protocol: None,
+            report_build_id: None,
         }
     }
 
@@ -230,6 +240,15 @@ pub struct DaemonArgs {
     /// WebSocket keep-alive interval (tests shorten it).
     #[arg(long, value_name = "DURATION", default_value = "15s", value_parser = parse_duration, hide = true)]
     pub keepalive: Duration,
+
+    /// Test hook: report this protocol version (see
+    /// `DaemonConfig::report_protocol`).
+    #[arg(long, value_name = "N", hide = true)]
+    pub report_protocol: Option<u32>,
+
+    /// Test hook: report this build id.
+    #[arg(long, value_name = "ID", hide = true)]
+    pub report_build_id: Option<String>,
 }
 
 impl DaemonArgs {
@@ -244,6 +263,8 @@ impl DaemonArgs {
         config.max_body = self.max_body;
         config.render_cap = Some(self.render_cap);
         config.keepalive = self.keepalive;
+        config.report_protocol = self.report_protocol;
+        config.report_build_id = self.report_build_id;
         config
     }
 }
@@ -396,6 +417,8 @@ impl Daemon {
             timing: config.timing.clone(),
             idle_exit: config.idle_exit,
             max_queued_per_tenant: config.max_queued_per_tenant,
+            report_protocol: config.report_protocol,
+            report_build_id: config.report_build_id.clone(),
         })?;
         let listener = PeerChecked {
             listener: bind_private(&socket)?,

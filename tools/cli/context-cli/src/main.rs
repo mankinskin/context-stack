@@ -1,12 +1,13 @@
 //! `context-cli`: standalone command-line tool on the context API.
 //!
-//! Every command builds a [`Request`] and runs it on a [`Backend`]
-//! (in process: [`LocalBackend`]); output is the `Response` JSON
-//! (`--format json`) or a text rendering of the result.
+//! Every command builds a [`Request`] and runs it on the backend of a
+//! [`Connection`] (`context_api::connect`: in process, the store's daemon or
+//! a server, chosen by `--daemon`/`--server`); output is the `Response`
+//! JSON (`--format json`) or a text rendering of the result.
 
 mod args;
 mod backend;
-#[cfg(any(feature = "server", feature = "mcp"))]
+#[cfg(unix)]
 mod daemon;
 mod error;
 mod input;
@@ -14,10 +15,12 @@ mod input;
 mod mcp;
 mod output;
 mod progress;
+#[cfg(any(feature = "server", feature = "mcp"))]
+mod runtime;
 #[cfg(feature = "server")]
 mod serve;
 mod shell;
-#[cfg(all(feature = "server", unix))]
+#[cfg(unix)]
 mod tokens;
 
 use std::{
@@ -36,14 +39,17 @@ use clap::{
     ArgMatches,
     CommandFactory,
     FromArgMatches,
+    parser::ValueSource,
 };
 use context_api::{
     Command,
     CommandResult,
+    Connection,
+    Lifetime,
     Outcome,
     Request,
     Response,
-    client::RemoteBackend,
+    TenantKind,
     types::{
         ExportFormat,
         Gate,
@@ -64,18 +70,13 @@ use crate::{
         OutputFormat,
         TopCommand,
     },
-    backend::{
-        Backend,
-        LocalBackend,
-        Selection,
-    },
-    progress::ProgressDisplay,
     error::{
         CliError,
         EXIT_COMMAND,
         EXIT_OK,
         exit_code,
     },
+    progress::ProgressDisplay,
 };
 
 /// Native `.ctx` files start with this magic.
@@ -85,19 +86,47 @@ fn main() -> ExitCode {
     let matches = Cli::command()
         .try_get_matches()
         .unwrap_or_else(|err| shell::exit_on_parse_error(err));
-    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    cli.daemon_explicit = on_command_line(&matches, "daemon");
+    if cli.daemon_explicit && on_command_line(&matches, "server") {
+        let err = CliError::usage("--server and --daemon exclude each other")
+            .with_hint("--server URL runs commands on that server; --daemon MODE chooses how the store's daemon is used");
+        return ExitCode::from(report_error(&err.response, err.exit, cli.output_format()));
+    }
     let sub = matches.subcommand().map(|(_, m)| m);
     let code = match &cli.command {
         TopCommand::Graph(command) => run(&cli, command, sub),
         TopCommand::Shell(args) => shell::run(&cli, args),
         #[cfg(feature = "server")]
         TopCommand::Serve(args) => serve::run(args.clone()),
-        #[cfg(all(feature = "server", unix))]
-        TopCommand::Daemon(args) => tokens::run(&cli.store, &args.command),
+        #[cfg(unix)]
+        TopCommand::Daemon(args) => daemon::run(&cli, &args.command),
+        #[cfg(unix)]
+        TopCommand::Lease(args) => daemon::lease(&cli, args),
+        #[cfg(unix)]
+        TopCommand::Release(args) => daemon::release(&cli, args),
+        #[cfg(unix)]
+        TopCommand::Close(args) => daemon::close(&cli, args),
         #[cfg(feature = "mcp")]
         TopCommand::Mcp(args) => mcp::run(&cli, args),
     };
     ExitCode::from(code)
+}
+
+/// Whether the argument `id` was given on the command line (global
+/// arguments may sit after a subcommand).
+fn on_command_line(
+    matches: &ArgMatches,
+    id: &str,
+) -> bool {
+    let here = matches
+        .try_get_raw(id)
+        .ok()
+        .flatten()
+        .is_some_and(|_| matches.value_source(id) == Some(ValueSource::CommandLine));
+    here || matches
+        .subcommand()
+        .is_some_and(|(_, sub)| on_command_line(sub, id))
 }
 
 /// What to do with a successful result besides printing it.
@@ -125,38 +154,42 @@ struct Prepared {
     input_bytes: usize,
 }
 
-/// The progress line of a reading command (stderr).
-fn start_display(command: &Command) -> ProgressDisplay {
-    let plan = backend::read_inputs(command)
-        .and_then(|(inputs, split)| context_api::plan_read(inputs, split));
-    ProgressDisplay::start(
-        plan,
-        Box::new(std::io::stderr()),
-        progress::terminal_width(),
-    )
+/// The feedback of a command on stderr: the progress line of a large read
+/// (on a terminal) and its waits.
+pub(crate) fn start_display(
+    command: &Command,
+    input_bytes: usize,
+    quiet: bool,
+) -> Option<ProgressDisplay> {
+    let reading = progress::enabled(quiet, input_bytes, std::io::stderr().is_terminal());
+    let plan = reading
+        .then(|| {
+            backend::read_inputs(command)
+                .and_then(|(inputs, split)| context_api::plan_read(inputs, split))
+        })
+        .flatten();
+    progress::display(quiet, plan, reading)
 }
 
-/// Run `request` locally or remotely with an optional progress line; the
-/// line is cleared before this returns. Warnings about missing progress
-/// are printed unless `quiet`.
-fn execute_with_progress(
-    backend: Target<'_>,
+/// Run `request` on the connection with an optional progress and wait
+/// display. Warnings about missing progress are printed unless `quiet`.
+pub(crate) fn execute(
+    connection: &Connection,
     request: Request,
-    progress: bool,
+    display: Option<&ProgressDisplay>,
     quiet: bool,
 ) -> Response {
-    let display = progress.then(|| start_display(&request.command));
     let mut warnings = Vec::new();
-    let response = match (backend, &display) {
-        (Target::Local(backend), Some(display)) =>
-            backend.execute_observed(request, display.sink()),
-        (Target::Local(backend), None) => backend.execute(request),
-        (Target::Remote(remote), display) =>
-            backend::execute_remote(remote, request, display.as_ref(), &mut warnings),
+    let response = match connection.remote() {
+        Some(remote) => backend::execute_remote(remote, request, display, &mut warnings),
+        None => {
+            let backend = connection.backend();
+            match display {
+                Some(display) => backend.execute_observed(request, display.sink()),
+                None => backend.execute(request),
+            }
+        },
     };
-    if let Some(display) = display {
-        display.finish();
-    }
     if !quiet {
         for warning in warnings {
             eprintln!("warning: no read progress: {warning}");
@@ -165,10 +198,27 @@ fn execute_with_progress(
     response
 }
 
-/// Where [`execute_with_progress`] runs a request.
-enum Target<'a> {
-    Local(&'a dyn Backend),
-    Remote(&'a RemoteBackend),
+/// Print the connection's notes (another daemon version) and the load-time
+/// hint, the hint once per `hinted`, unless `quiet`.
+pub(crate) fn print_notes(
+    connection: &Connection,
+    quiet: bool,
+    hinted: &mut bool,
+) {
+    let notes = connection.take_notes();
+    let hint = connection.load_hint();
+    if quiet {
+        return;
+    }
+    for note in notes {
+        eprintln!("note: {note}");
+    }
+    if let Some(hint) = hint
+        && !*hinted
+    {
+        *hinted = true;
+        eprintln!("hint: {hint}");
+    }
 }
 
 fn run(
@@ -188,35 +238,25 @@ fn run(
         Ok(prepared) => prepared,
         Err(err) => return report_error(&err.response, err.exit, format),
     };
-    let selection = Selection::choose(
-        cli.local,
-        cli.server.as_deref(),
-        cli.token.as_deref(),
-    );
-    let progress = progress::enabled(
-        cli.quiet,
-        prepared.input_bytes,
-        std::io::stderr().is_terminal(),
-    );
-    let request = Request::new(prepared.command);
-    let response = match selection {
-        Selection::Local => execute_with_progress(
-            Target::Local(&LocalBackend::new(cli.store.clone())),
-            request,
-            progress,
-            cli.quiet,
-        ),
-        Selection::Remote { url, token, .. } => execute_with_progress(
-            Target::Remote(&RemoteBackend::new(url, token)),
-            request,
-            progress,
-            cli.quiet,
-        ),
+    let display = start_display(&prepared.command, prepared.input_bytes, cli.quiet);
+    let mut options = backend::connect_options(cli, Lifetime::OneShot, TenantKind::Cli);
+    options.events = display.as_ref().map(ProgressDisplay::sink);
+    let connection = match context_api::connect(options) {
+        Ok(connection) => connection,
+        Err(error) => {
+            drop(display);
+            return report_error(&error, exit_code(error.kind), format);
+        },
     };
+    let response = execute(&connection, Request::new(prepared.command), display.as_ref(), cli.quiet);
+    if let Some(display) = display {
+        display.finish();
+    }
+    print_notes(&connection, cli.quiet, &mut false);
     finish(command.name(), response, &prepared.post, format)
 }
 
-fn report_error(
+pub(crate) fn report_error(
     error: &context_api::ErrorResponse,
     exit: u8,
     format: OutputFormat,

@@ -1179,6 +1179,149 @@ Decisions:
   idle exit and `unlisten`, `?token=` and the log, log tail, `configure
   save`), plus `context-cli/tests/client.rs` (`daemon token …`).
 
+**D4 (one connection path) — done.** Files: `context-api/src/{connect,client,daemon,host,session,lib}.rs`,
+`context-http/src/{daemon,state}.rs` (test hooks),
+`context-cli/src/{args,backend,daemon,main,mcp,output,progress,runtime,shell,tokens}.rs`
+(`runtime.rs` is the former `daemon.rs`), tests `context-cli/tests/{daemon,guard}.rs`.
+What D5 builds on:
+- **API** (`context_api::connect`, feature `client`): `connect(ConnectOptions)
+  -> Result<Connection, ErrorResponse>`; the connect error is the
+  `ErrorResponse` (kind, message, `hints`), which front ends print.
+  `ConnectOptions::new(store, program, tenant_kind)`, then:
+  `daemon: DaemonMode` (`Off|Auto|Connect|Start`, `FromStr`, `NAMES`),
+  `server`/`token` (an explicit server; no daemon logic), `tenant_name`,
+  `tenant_kind`, `lifetime: Lifetime` (`OneShot|LongLived`), `local:
+  LocalOptions {allow_fs, allow_graph_paths, render_cap, idle_evict}`, `wait`
+  (in process `SessionConfig::lock_wait`; on the daemon `?wait_ms=` on every
+  graph command), `start_timeout` (10 s), `self_hosts` (the caller runs
+  `daemon run` itself), `daemon_args` (flags of a daemon it starts),
+  `program` (named in hints), `events`, `load_hint_after` (1 s),
+  `accept_other_protocol`. `connect::daemon_running(store)` (a held
+  `.daemon.lock`) and `connect::parse_duration` are public.
+- **`Connection`:** `route()` (`InProcess`, `Daemon {socket, daemon:
+  DaemonInfo}`, `Server {url}`), `backend() -> Arc<dyn Backend>`, `remote()`
+  (the `RemoteBackend`, for streamed reads), `control(Control)`,
+  `register()`, `watch(Option<graph>, topics, on_event)`, `take_notes()`,
+  `load_hint()`, `close()` (an in-process session saves).
+- **Lifetime.** `OneShot`: in process `keep_open: false`, save on write; on
+  the daemon anonymous requests (no `hello`). `LongLived`: in process lease
+  mode (`keep_open`, `lease`, `idle_evict`); on the daemon the client
+  registers at `connect` and every request carries the tenant secret. On
+  `UnknownTenant` (also a 404 at the WebSocket handshake) it sends `hello`
+  once more and resends the request, which the daemon refused before it
+  ran; `take_notes` then says "registered again (pinned leases were lost)".
+  MCP (D5) uses `LongLived` with kind `mcp`.
+- **Events and waits.** A request's own events (`read_progress`, `wait`,
+  `wait_end`) come through `Backend::execute_observed(request, sink)`: on the
+  daemon or a server the client watches a WebSocket (topics `read_progress`
+  and `wait`) for the events tagged with a fresh wire id, and when the reply
+  arrives it still delivers what the socket already received; in process
+  the session's progress. Waits that belong to no observed request go to
+  `ConnectOptions::events`: the daemon starting or not answering yet
+  (`wait` with reason `daemon_start`, graph `""`, `eta_ms` the remaining
+  start timeout, at most once per second, then `wait_end`), and in-process
+  file locks (`file_lock`, holder pid, no estimate). `watch(None, …)` opens
+  a registered tenant's event channel without subscriptions (its pinned
+  leases last while it is open). Host change: the `wait`/`wait_end` of an
+  anonymous request go to `HostConfig::events` (subscribers of the `wait`
+  topic), as its read progress already did.
+- **Errors and hints**, built in `context-api`:
+  - `DaemonUnavailable`: `daemon unavailable for store S: <reason>`;
+    hints: details (the socket's error, `started <host> daemon run (pid
+    P)`), the last 8 lines of `.daemon.log` when a started daemon failed or
+    a running one does not answer, `to run without a daemon: P --daemon off
+    …`, `to troubleshoot: P daemon run --store S --foreground; P daemon
+    status`; plus `to start one` (mode `connect`) or `install context-http
+    … next to <exe> or on PATH` (no daemon host).
+  - `DaemonIncompatible`: daemon and client version, protocol and pid; hints:
+    why it is busy (tenants, loaded graphs), `to wait`, `to replace it now:
+    P daemon stop --force`, `--daemon off`.
+  - In process, `Locked` on a graph while the daemon runs: `graph g is
+    locked by the store daemon (pid P)`, hints: run without `--daemon off`,
+    `P close g`.
+  - An `invalid_input` naming an unknown field or variant (requests deny
+    unknown fields) gets a version hint naming the daemon's and the client's
+    versions and `daemon stop`.
+- **Socket checks** (`client::unix::connect_checked`, on every HTTP and
+  WebSocket connection to the socket, before anything is sent): the path is
+  a socket owned by the expected uid (lstat), and the peer runs as that uid
+  (`SO_PEERCRED` / `getpeereid`). A mismatch fails `connect` with
+  `DaemonUnavailable` at once.
+- **"Running" and probing.** A shared try-lock on `.daemon.lock`; the lock is
+  checked before the socket, so a free lock means no daemon and a socket left
+  there is never connected to. Lock held but no answer: wait up to the start
+  timeout, then `DaemonUnavailable` with the log tail.
+- **Start.** Create the store (0700) if missing, take
+  `.daemon.start.lock` (polled up to the start timeout), probe again, choose
+  the host (the caller if `self_hosts`, else `context-http` in the caller's
+  directory, else the first on `PATH`, made absolute), spawn `<host> daemon
+  run --store <canonical store> <daemon_args>` with `setsid`, stdin and
+  stdout on `/dev/null`, stderr appended to `.daemon.log` (0600), the store
+  as working directory and only `PATH`, `HOME`, `XDG_RUNTIME_DIR`,
+  `RUST_LOG`; wait until `/v1/health` answers; a thread reaps the child. If
+  the child exits and no daemon answers, it is spawned once more (a
+  concurrent probe of the lock can make a starting daemon see it taken),
+  then `DaemonUnavailable` with the log tail.
+- **Version check** on `/v1/health`: another protocol is replaced only in
+  mode `start` when idle (`status`: no loaded graph, no running or queued
+  request) by an unforced `shutdown`, a wait for the lock, and a start;
+  otherwise `DaemonIncompatible`. Same protocol, another version or
+  `build_id`: one note. `context_api::daemon::build_id()` is shared by the
+  daemon and the client. Test hooks (hidden): `daemon run --report-protocol N
+  --report-build-id ID` (`DaemonConfig::report_protocol`,
+  `report_build_id`); `Host::hello` compares with the reported protocol.
+- **CLI.** Global `--daemon` (env `CONTEXT_DAEMON`, default `auto`; replaces
+  `--local`), `--wait` and `--daemon-timeout` (env `CONTEXT_DAEMON_TIMEOUT`).
+  Subcommands `daemon start|stop|status|run|listen|unlisten|token`, `lease`,
+  `release`, `close`; shell `:daemon MODE`, `:local` (`:daemon off`),
+  `:status` (with the daemon's status), `:lease G [shared|exclusive]`,
+  `:release G`, `:close G`; `shell --graph-idle D` (`idle_evict`). Progress
+  and wait lines are drawn by one display per command (`progress.rs`); the
+  shell forwards connection waits through a `Relay`. Debug-build test hooks
+  (environment): `CONTEXT_TEST_NOT_A_DAEMON_HOST`, `CONTEXT_TEST_LOAD_HINT_MS`,
+  `CONTEXT_TEST_SOCKET_UID`.
+- **Choices where the plan was open:**
+  - `--daemon` on the command line wins over `CONTEXT_SERVER`; `--server`
+    and `--daemon` both on the command line are a usage error.
+  - `daemon stop` and `daemon status` connect with `accept_other_protocol`
+    (a note instead of `DaemonIncompatible`), so the hint `daemon stop
+    --force` works on an incompatible daemon; they ignore `--server`, like
+    `lease`, `release`, `close` and the other `daemon` commands.
+  - A one-shot `lease` registers a tenant for the command; without an event
+    channel the daemon caps the lease at `lease-idle`, which the output says.
+    `release` acts only for its own tenant (leases belong to the client), so
+    both are mainly useful in the shell, whose channel stays open.
+  - `daemon start` passes `--save`, `--lease-idle`, `--exclusive-idle`,
+    `--graph-idle`, `--idle-exit`, `--max-queued` to a daemon it starts; a
+    running daemon keeps its settings (a note says so).
+  - `context-cli daemon run` takes the flags of `context-http daemon run` as
+    trailing arguments, the store being the global `--store`.
+  - The in-process shell runs in lease mode, so `:save` is gone: every write
+    saves.
+  - Wait line: `waiting for G: write by KIND:NAME (~ETA left), N ahead`
+    (`N` is the event's `position`); without an estimate the time is
+    omitted; a pid holder is `pid N`, an anonymous one `an anonymous
+    client`; the daemon starting is `waiting for the daemon to start (~Ns
+    left)`. On a terminal it is redrawn in place, otherwise each new wait
+    is printed as a line; progress is drawn only on a terminal. Errors
+    carrying a holder print `held by: …` with its estimate.
+  - The load-time hint is printed once per command, and once per shell
+    session.
+  - `context-cli mcp` keeps its in-process and `--server` modes until D5.
+  - The guard (`tests/guard.rs`) scans `tools/*/*/src` without test modules
+    for `Session::new(`, `RemoteBackend::{new,unix}`, `UnixStream::connect(`,
+    `EventStream::connect`, `Agent::with_parts(`; it allows the daemon
+    crate's own client (`context-http/src/admin.rs`, `serve` attaching) and
+    `context-mcp/src/lib.rs`'s `Session` until D5, and fails on a stale
+    exception.
+- Tests: `context-cli/tests/daemon.rs` covers every bullet of the D4 row of
+  §8 (plus re-registration after a daemon restart and `--wait` in process);
+  `tests/guard.rs`; unit tests of the wait text and line mode
+  (`progress.rs`) and of the version hint (`client.rs`). Updated tests use
+  `--daemon off` where they used `--local`, and an in-process command that
+  meets `serve`'s lock now needs `--daemon off` (under `auto` it uses the
+  daemon).
+
 ## 11. Follow-ups
 
 - Remove the server URL of `ApiError::Locked`'s `holder`, which nothing

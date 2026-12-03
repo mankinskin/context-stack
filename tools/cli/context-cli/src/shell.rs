@@ -41,17 +41,21 @@ use clap::{
 };
 use context_api::{
     CommandResult,
+    ConnectOptions,
+    Connection,
+    Control,
+    ControlReply,
+    DaemonMode,
     Event,
+    LeaseMode,
+    Lifetime,
     Outcome,
     Request,
     Response,
-    SaveMode,
-    Session,
+    Route,
+    TenantKind,
     Topic,
-    client::{
-        EventWatcher,
-        RemoteBackend,
-    },
+    client::EventWatcher,
 };
 use rustyline::{
     Config,
@@ -73,21 +77,23 @@ use crate::{
         ShellArgs,
         ShellLine,
     },
-    backend::{
-        self,
-        Selection,
-    },
+    backend,
     error::{
         CliError,
         EXIT_IO,
         EXIT_OK,
+        exit_code,
     },
-    progress,
+    progress::{
+        self,
+        ProgressDisplay,
+        Relay,
+    },
 };
 
 const SHELL_COMMANDS: &[&str] = &[
-    ":format", ":server", ":local", ":events", ":save", ":status", ":help",
-    ":quit", "use", "exit", "quit",
+    ":format", ":server", ":daemon", ":local", ":events", ":status", ":lease",
+    ":release", ":close", ":help", ":quit", "use", "exit", "quit",
 ];
 
 const HELP: &str = "\
@@ -98,10 +104,15 @@ graph argument may be omitted:  search \"fox\" --view parents
   use <GRAPH>               set the default graph
   :format text|json         output format
   :server <URL>             run commands on a server (token: --token / CONTEXT_TOKEN)
-  :local                    run commands in process
-  :events on|off            print graph_changed / saved events of other clients (remote)
-  :save on-read|manual      when the local shell saves (always on exit)
-  :status                   show the current settings
+  :daemon off|auto|connect|start
+                            how the store's daemon is used (as --daemon)
+  :local                    run commands in process (:daemon off)
+  :events on|off            print graph_changed / saved events of other clients
+  :status                   show the settings (and the daemon's status)
+  :lease <GRAPH> [shared|exclusive]
+                            take a lease on a graph in the daemon
+  :release <GRAPH>          give it up
+  :close <GRAPH>            save and unload a graph in the daemon
   :help                     this text
   :quit, exit, Ctrl-D       leave the shell";
 
@@ -212,12 +223,11 @@ fn event_line(event: &Event) -> String {
 }
 
 enum Mode {
-    Local(Session),
-    Remote {
-        remote: RemoteBackend,
+    Open {
+        connection: Connection,
         watcher: Option<EventWatcher>,
     },
-    /// Between releasing one backend and setting up the next.
+    /// Between releasing one connection and setting up the next.
     Closed,
 }
 
@@ -228,16 +238,19 @@ enum Flow {
 }
 
 struct Shell {
-    store: PathBuf,
-    token: Option<String>,
+    /// How the current connection was made; settings change a copy.
+    options: ConnectOptions,
+    /// Forwards waits outside requests to the running command's display.
+    relay: Relay,
     quiet: bool,
     format: OutputFormat,
     graph: Option<String>,
-    save: SaveMode,
     mode: Mode,
     shared: Arc<Shared>,
     /// Exit code of the last failed command (scripts).
     last_error: u8,
+    /// The load-time hint was printed.
+    hinted: bool,
 }
 
 pub fn run(
@@ -245,33 +258,27 @@ pub fn run(
     args: &ShellArgs,
 ) -> u8 {
     let interactive = std::io::stdin().is_terminal();
-    let selection = Selection::choose(
-        cli.local,
-        cli.server.as_deref(),
-        cli.token.as_deref(),
-    );
+    let relay = Relay::default();
+    let mut options = backend::connect_options(cli, Lifetime::LongLived, TenantKind::Shell);
+    options.local.idle_evict = args.graph_idle;
+    options.events = Some(relay.sink());
     let shared = Arc::new(Shared {
         printer: Mutex::new(Box::new(|message| println!("{message}"))),
         events: AtomicBool::new(false),
         own: Mutex::new(OwnChanges::default()),
     });
     let mut shell = Shell {
-        store: cli.store.clone(),
-        token: cli.token.clone(),
+        options: options.clone(),
+        relay,
         quiet: cli.quiet,
         format: cli.format.unwrap_or(OutputFormat::Text),
         graph: args.graph.clone(),
-        save: SaveMode::OnWrite,
-        mode: Mode::Local(local_session(
-            cli.store.clone(),
-            SaveMode::OnWrite,
-        )),
+        mode: Mode::Closed,
         shared,
         last_error: EXIT_OK,
+        hinted: false,
     };
-    if let Selection::Remote { url, token, .. } = selection
-        && let Err(err) = shell.connect(RemoteBackend::new(url, token))
-    {
+    if let Err(err) = shell.switch(options) {
         return err.exit;
     }
     if interactive {
@@ -285,17 +292,6 @@ pub fn run(
     } else {
         shell.last_error
     }
-}
-
-/// A local session keeping graphs open between commands.
-fn local_session(
-    store: PathBuf,
-    save: SaveMode,
-) -> Session {
-    let mut config = backend::local_config(store);
-    config.keep_open = true;
-    config.save = save;
-    Session::new(config)
 }
 
 /// `$XDG_STATE_HOME/context-cli/history` (default `~/.local/state`).
@@ -373,17 +369,20 @@ impl Shell {
         }
     }
 
-    /// Release the backend; a local session saves its open graphs.
+    /// Release the connection; an in-process session saves its graphs.
     fn close(&mut self) -> u8 {
         match std::mem::replace(&mut self.mode, Mode::Closed) {
-            Mode::Local(session) => match session.shutdown() {
-                Ok(()) => EXIT_OK,
-                Err(err) => {
-                    eprintln!("error: saving on exit failed: {err}");
-                    EXIT_IO
-                },
+            Mode::Open { connection, watcher } => {
+                drop(watcher);
+                match connection.close() {
+                    Ok(()) => EXIT_OK,
+                    Err(err) => {
+                        eprintln!("error: saving on exit failed: {}", err.message);
+                        EXIT_IO
+                    },
+                }
             },
-            Mode::Remote { .. } | Mode::Closed => EXIT_OK,
+            Mode::Closed => EXIT_OK,
         }
     }
 
@@ -487,36 +486,28 @@ impl Shell {
                 return;
             },
         };
-        let progress = progress::enabled(
-            self.quiet,
-            prepared.input_bytes,
-            std::io::stderr().is_terminal(),
-        );
         // Change events of the graph a running mutation uses are ours.
         lock(&self.shared.own).busy = prepared
             .command
             .is_mutation()
             .then(|| prepared.command.graph().map(str::to_string))
             .flatten();
+        let display = crate::start_display(&prepared.command, prepared.input_bytes, self.quiet);
+        self.relay.set(display.as_ref().map(ProgressDisplay::sink));
         let request = Request::new(prepared.command);
         let response = match &self.mode {
-            Mode::Local(session) => crate::execute_with_progress(
-                crate::Target::Local(session),
-                request,
-                progress,
-                self.quiet,
-            ),
-            Mode::Remote { remote, .. } => crate::execute_with_progress(
-                crate::Target::Remote(remote),
-                request,
-                progress,
-                self.quiet,
-            ),
+            Mode::Open { connection, .. } =>
+                crate::execute(connection, request, display.as_ref(), self.quiet),
             Mode::Closed => Response::from_result(
                 None,
                 Err(context_api::ApiError::Internal("no backend".into())),
             ),
         };
+        self.relay.set(None);
+        if let Some(display) = display {
+            display.finish();
+        }
+        self.notes();
         self.record_own(&response);
         let code =
             crate::finish(command.name(), response, &prepared.post, format);
@@ -555,68 +546,131 @@ impl Shell {
             (":format", ["text"]) => self.format = OutputFormat::Text,
             (":format", ["json"]) => self.format = OutputFormat::Json,
             (":server", [url]) => {
-                let _ = self.connect(RemoteBackend::new(*url, self.token.clone()));
-            },
-            (":local", []) => {
-                if !matches!(self.mode, Mode::Local(_)) {
-                    self.close();
-                    self.mode =
-                        Mode::Local(local_session(self.store.clone(), self.save));
+                let mut options = self.options.clone();
+                options.server = Some(url.to_string());
+                if self.switch(options).is_ok() {
+                    self.status();
                 }
-                self.status();
             },
+            (":daemon", [mode]) => match mode.parse::<DaemonMode>() {
+                Ok(mode) => self.daemon(mode),
+                Err(err) => self.fail(CliError::usage(err)),
+            },
+            (":local", []) => self.daemon(DaemonMode::Off),
             (":events", [on @ ("on" | "off")]) => {
                 self.shared.events.store(*on == "on", Ordering::SeqCst);
                 if *on == "on" {
                     match (&self.mode, &self.graph) {
-                        (Mode::Local(_) | Mode::Closed, _) => eprintln!(
-                            "note: events of other clients exist only on a server (:server URL)"
+                        (Mode::Open { connection, .. }, _) if connection.is_in_process() => eprintln!(
+                            "note: events of other clients exist only on the daemon or a server (:daemon start, :server URL)"
                         ),
-                        (Mode::Remote { .. }, None) =>
+                        (Mode::Open { connection, .. }, None)
+                            if matches!(connection.route(), Route::Server { .. }) =>
                             eprintln!("note: events are shown for the default graph; set one with `use <GRAPH>`"),
                         _ => {},
                     }
                 }
             },
-            (":save", [policy @ ("on-read" | "manual")]) => {
-                let save = if *policy == "manual" {
-                    SaveMode::Manual
-                } else {
-                    SaveMode::OnWrite
-                };
-                match &self.mode {
-                    Mode::Local(_) | Mode::Closed => {
-                        self.save = save;
-                        // Saves dirty graphs, then reopens with the policy.
-                        let closed = self.close();
-                        if closed != EXIT_OK {
-                            self.last_error = closed;
-                        }
-                        self.mode =
-                            Mode::Local(local_session(self.store.clone(), save));
-                    },
-                    Mode::Remote { .. } => self.fail(CliError::invalid(
-                        "the server's --save policy applies in remote mode",
-                    )),
-                }
-            },
             (":status", []) => self.status(),
+            (":lease", [graph]) => self.control(lease(graph, LeaseMode::Shared, &self.options)),
+            (":lease", [graph, "shared"]) =>
+                self.control(lease(graph, LeaseMode::Shared, &self.options)),
+            (":lease", [graph, "exclusive"]) =>
+                self.control(lease(graph, LeaseMode::Exclusive, &self.options)),
+            (":release", [graph]) => self.control(Control::Release {
+                graph: graph.to_string(),
+            }),
+            (":close", [graph]) => self.control(Control::Close {
+                graph: graph.to_string(),
+                save: true,
+                wait_ms: self.options.wait.map(|wait| wait.as_millis() as u64),
+                force: false,
+            }),
             (name, _) => self.fail(
                 CliError::usage(format!("unknown or incomplete shell command '{}'", words.join(" ")))
                     .with_hint(if SHELL_COMMANDS.contains(&name) {
                         "see :help for the arguments"
                     } else {
-                        "shell commands: :format, :server, :local, :events, :save, :status, :help, :quit"
+                        "shell commands: :format, :server, :daemon, :local, :events, :status, :lease, :release, :close, :help, :quit"
                     }),
             ),
         }
         Flow::Continue
     }
 
+    /// Use the store's daemon in `mode` from now on.
+    fn daemon(
+        &mut self,
+        mode: DaemonMode,
+    ) {
+        let mut options = self.options.clone();
+        options.server = None;
+        options.daemon = mode;
+        if self.switch(options).is_ok() {
+            self.status();
+        }
+    }
+
+    /// Run a control of the daemon and print its reply.
+    fn control(
+        &mut self,
+        control: Control,
+    ) {
+        let reply = match &self.mode {
+            Mode::Open { connection, .. } => connection.control(control),
+            Mode::Closed => Err(context_api::ErrorResponse::from(&context_api::ApiError::Internal(
+                "no backend".into(),
+            ))),
+        };
+        match reply {
+            Ok(reply) => {
+                let text = match &reply {
+                    ControlReply::Lease { graph, mode, ttl_ms, .. } => format!(
+                        "leased {graph}: {}{}",
+                        match mode {
+                            LeaseMode::Shared => "shared",
+                            LeaseMode::Exclusive => "exclusive",
+                        },
+                        ttl_ms
+                            .map(|ttl| format!(", ends in {}", progress::approx(std::time::Duration::from_millis(ttl))))
+                            .unwrap_or_default()
+                    ),
+                    ControlReply::Released { graph } => format!("released {graph}"),
+                    ControlReply::Closed { graph, .. } => format!("closed {graph}"),
+                    other => format!("{other:?}"),
+                };
+                match self.format {
+                    OutputFormat::Text => println!("{text}"),
+                    OutputFormat::Json => println!(
+                        "{}",
+                        serde_json::to_string(&context_api::ControlResponse {
+                            id: None,
+                            outcome: context_api::ControlOutcome::Ok(reply),
+                        })
+                        .expect("replies serialize")
+                    ),
+                }
+            },
+            Err(error) => self.fail(CliError {
+                exit: exit_code(error.kind),
+                response: error,
+            }),
+        }
+    }
+
     fn status(&self) {
+        let Shell { options, .. } = self;
         let mode = match &self.mode {
-            Mode::Local(_) => format!("local (store {})", self.store.display()),
-            Mode::Remote { remote, .. } => format!("server {}", remote.url()),
+            Mode::Open { connection, .. } => match connection.route() {
+                Route::InProcess => format!(
+                    "in process (store {}, --daemon {})",
+                    options.store.display(),
+                    options.daemon
+                ),
+                Route::Daemon { socket, daemon } =>
+                    format!("daemon pid {} (socket {})", daemon.pid, socket.display()),
+                Route::Server { url } => format!("server {url}"),
+            },
             Mode::Closed => "closed".into(),
         };
         eprintln!(
@@ -632,47 +686,99 @@ impl Shell {
                 "off"
             },
         );
+        #[cfg(unix)]
+        if let Mode::Open { connection, .. } = &self.mode
+            && matches!(connection.route(), Route::Daemon { .. })
+            && let Ok(ControlReply::Status { status }) = connection.control(Control::Status {})
+        {
+            eprintln!("{}", crate::daemon::status_text(&status));
+        }
     }
 
-    /// Switch to a server after checking that it answers.
-    fn connect(
-        &mut self,
-        remote: RemoteBackend,
-    ) -> Result<(), CliError> {
-        if let Err(error) = remote.health() {
-            let err = CliError {
-                exit: crate::error::exit_code(error.kind),
-                response: error,
-            };
-            self.fail(err.clone());
-            return Err(err);
+    /// Print the connection's notes and the load-time hint (once).
+    fn notes(&mut self) {
+        if let Mode::Open { connection, .. } = &self.mode {
+            crate::print_notes(connection, self.quiet, &mut self.hinted);
         }
-        self.close();
-        self.mode = Mode::Remote {
-            remote,
+    }
+
+    /// Connect with `options` and switch to the new connection; the old
+    /// one stays if that fails. A server must answer first.
+    fn switch(
+        &mut self,
+        options: ConnectOptions,
+    ) -> Result<(), CliError> {
+        let display = progress::display(self.quiet, None, false);
+        self.relay.set(display.as_ref().map(ProgressDisplay::sink));
+        let connected = context_api::connect(options.clone()).and_then(|connection| {
+            if matches!(connection.route(), Route::Server { .. })
+                && let Some(remote) = connection.remote()
+            {
+                remote.health()?;
+            }
+            Ok(connection)
+        });
+        self.relay.set(None);
+        drop(display);
+        let connection = match connected {
+            Ok(connection) => connection,
+            Err(error) => {
+                let err = CliError {
+                    exit: exit_code(error.kind),
+                    response: error,
+                };
+                self.fail(err.clone());
+                return Err(err);
+            },
+        };
+        let closed = self.close();
+        if closed != EXIT_OK {
+            self.last_error = closed;
+        }
+        self.options = options;
+        self.mode = Mode::Open {
+            connection,
             watcher: None,
         };
+        self.notes();
         self.rewatch();
         Ok(())
     }
 
-    /// (Re)subscribe to the events of the default graph (remote mode).
+    /// (Re)open the event channel on the daemon (subscribed to the default
+    /// graph, if any), or the subscription of the default graph on a
+    /// server.
     fn rewatch(&mut self) {
-        let Mode::Remote { remote, watcher } = &mut self.mode else {
+        let Mode::Open { connection, watcher } = &mut self.mode else {
             return;
         };
         *watcher = None;
-        let Some(graph) = &self.graph else {
+        let on_daemon = matches!(connection.route(), Route::Daemon { .. });
+        if connection.is_in_process() || (self.graph.is_none() && !on_daemon) {
             return;
-        };
+        }
         let shared = self.shared.clone();
         let topics = [Topic::GraphChanged, Topic::Saved];
-        match remote.watch(graph, &topics, move |event| shared.on_event(event)) {
+        match connection.watch(self.graph.as_deref(), &topics, move |event| shared.on_event(event)) {
             Ok(new) => *watcher = Some(new),
             Err(err) if !self.quiet =>
                 eprintln!("warning: no event subscription: {}", err.message),
             Err(_) => {},
         }
+    }
+}
+
+/// A `lease` control of the shell.
+fn lease(
+    graph: &str,
+    mode: LeaseMode,
+    options: &ConnectOptions,
+) -> Control {
+    Control::Lease {
+        graph: graph.to_string(),
+        mode,
+        wait_ms: options.wait.map(|wait| wait.as_millis() as u64),
+        ttl_ms: None,
     }
 }
 
@@ -832,7 +938,7 @@ impl Completer for ShellHelper {
                 None => self.commands.clone(),
                 Some(":format") => vec!["text".into(), "json".into()],
                 Some(":events") => vec!["on".into(), "off".into()],
-                Some(":save") => vec!["on-read".into(), "manual".into()],
+                Some(":daemon") => DaemonMode::NAMES.iter().map(|mode| mode.to_string()).collect(),
                 Some(command) if word.starts_with('-') =>
                     self.flags.get(command).cloned().unwrap_or_default(),
                 Some(_) => Vec::new(),
