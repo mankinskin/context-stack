@@ -541,12 +541,17 @@ impl Daemon {
                 Ok(result) => result,
                 Err(_) => {
                     server.abort();
+                    let _ = (&mut server).await;
                     Ok(Ok(()))
                 },
             },
         };
+        // Wait for the aborted tasks to drop their handles on the host:
+        // while one lives, graphs that failed to save keep their locks.
         reaper.abort();
         autosave.abort();
+        let _ = reaper.await;
+        let _ = autosave.await;
         if let Err(err) = std::fs::remove_file(&socket) {
             tracing::warn!(%err, "cannot remove the socket");
         }

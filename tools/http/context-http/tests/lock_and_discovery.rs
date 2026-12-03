@@ -658,7 +658,16 @@ async fn a_forced_shutdown_exits_naming_unsaved_graphs() {
     }
     assert!(!sock.0.exists());
     std::fs::remove_dir(&blocker).unwrap();
-    GraphStore::new(&store).open("g", OpenMode::Exclusive).expect("the graph lock is released");
+    // A process spawned by a parallel test inherits every open lock file
+    // until its exec, so the release can lag behind the exit.
+    let start = Instant::now();
+    loop {
+        match GraphStore::new(&store).open("g", OpenMode::Exclusive) {
+            Ok(_) => break,
+            Err(error) => assert!(start.elapsed() < WAIT, "the graph lock is released: {error:?}"),
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     assert_eq!(input_count(&store, "g"), 1, "the read was not saved");
 }
 
@@ -1296,7 +1305,18 @@ async fn per_client_tokens_work_independently_and_revocation_ends_tenants() {
     // Permissions: query, write and delete are separate.
     let exec = |credential: &str, request: Value| {
         let (addr, credential) = (addr.clone(), credential.to_string());
-        async move { post(&addr, "/v1/execute", Some(&credential), request).await }
+        async move {
+            // A process spawned by a parallel test holds inherited graph
+            // locks until its exec; `locked` is then transient.
+            let start = Instant::now();
+            loop {
+                let (code, reply) = post(&addr, "/v1/execute", Some(&credential), request.clone()).await;
+                if reply["error"]["kind"] != "locked" || start.elapsed() > WAIT {
+                    return (code, reply);
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
     };
     let (code, reply) = exec(&alpha, create("g", "abcabc")).await;
     assert_eq!(code, 200, "{reply}");
