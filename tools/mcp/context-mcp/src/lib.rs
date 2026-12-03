@@ -9,33 +9,41 @@
 //! MCP client ──stdio──► ContextServer (rmcp tools)
 //!                           │ spawn_blocking
 //!                           ▼
-//!                  Box<dyn Backend + Send>   ← local Session (stage 5)
-//!                                            ← RemoteBackend (proxy, stage 4)
+//!                  Arc<dyn Backend>   ← DaemonClient: `context_api::connect`,
+//!                                       lazily, on the first graph tool call
+//!                                     ← any other Backend (`with_backend`)
 //! ```
 //!
-//! stdout is reserved for MCP JSON-RPC; log to stderr only.
+//! The server is only a client of the store daemon (`--daemon`, default
+//! `start`; plan §5.5): it holds no graph unless it runs with
+//! `--daemon off`, and it hosts no daemon. stdout is reserved for MCP
+//! JSON-RPC; log to stderr only.
 //!
 //! Plan: `context-api/agents/plans/20261126_PLAN_CONTEXT_TOOLS/05_MCP.md`.
 
 mod budget;
+mod client;
 mod params;
 mod server;
 
-use std::path::PathBuf;
-
-use context_api::{
-    SaveMode,
-    Session,
-    SessionConfig,
+use std::{
+    path::PathBuf,
+    time::Duration,
 };
+
+use context_api::DaemonMode;
 use rmcp::{
     ServiceExt,
     transport::stdio,
 };
 
 pub use self::{
+    client::DaemonClient,
     params::*,
-    server::ContextServer,
+    server::{
+        Controls,
+        ContextServer,
+    },
 };
 
 /// Default output budget of one tool result in bytes.
@@ -48,8 +56,15 @@ pub const DEFAULT_RENDER_CAP: usize = 200;
 pub struct McpConfig {
     /// Directory of `<name>.ctx` graphs.
     pub store_dir: PathBuf,
-    /// `files` inputs are allowed below this directory (relative paths are
-    /// resolved against it); `None` refuses file inputs.
+    /// How the server uses the store daemon (`--daemon`).
+    pub daemon: DaemonMode,
+    /// How long a first call waits for a daemon to start or answer.
+    pub start_timeout: Duration,
+    /// Name this server registers with at the daemon (`None`: `pid-<pid>`).
+    pub tenant_name: Option<String>,
+    /// `files` inputs are read by this server below this directory (relative
+    /// paths are resolved against it) and sent as text; `None` refuses file
+    /// inputs.
     pub allow_fs: Option<PathBuf>,
     /// Maximum size of one tool result in bytes; larger results are
     /// truncated item-wise.
@@ -64,30 +79,14 @@ impl McpConfig {
     pub fn new(store_dir: impl Into<PathBuf>) -> Self {
         Self {
             store_dir: store_dir.into(),
+            daemon: DaemonMode::Start,
+            start_timeout: context_api::connect::DEFAULT_START_TIMEOUT,
+            tenant_name: None,
             allow_fs: None,
             max_output: DEFAULT_MAX_OUTPUT,
             allow_delete: false,
             render_cap: Some(DEFAULT_RENDER_CAP),
         }
-    }
-
-    /// The configuration of the local [`Session`]: graphs stay cached
-    /// between tool calls but are locked only while a write runs (lease
-    /// mode), and every write is saved immediately. Agent hosts start one
-    /// server per session, so several servers share a store.
-    pub fn session_config(&self) -> SessionConfig {
-        let mut config = SessionConfig::new(self.store_dir.clone());
-        config.keep_open = true;
-        config.lease = true;
-        config.save = SaveMode::OnWrite;
-        config.allow_fs = self.allow_fs.clone();
-        config.render_cap = self.render_cap;
-        config
-    }
-
-    /// A local session over the configured store.
-    pub fn local_session(&self) -> Session {
-        Session::new(self.session_config())
     }
 }
 
@@ -99,17 +98,25 @@ impl Default for McpConfig {
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
-/// Serve the tools over stdio (local mode) until the client disconnects.
+/// Serve the tools over stdio until the client disconnects. Nothing is
+/// connected before the first graph tool call.
 pub async fn run_stdio(config: McpConfig) -> Result<(), BoxError> {
-    tracing::info!(store = %config.store_dir.display(), "context-mcp serving on stdio");
+    tracing::info!(
+        store = %config.store_dir.display(),
+        daemon = %config.daemon,
+        "context-mcp serving on stdio"
+    );
     serve_stdio(ContextServer::new(config)).await
 }
 
 /// Serve a configured server (e.g. [`ContextServer::with_backend`] over a
-/// remote backend: proxy mode) over stdio until the client disconnects.
+/// remote backend: proxy mode) over stdio until the client disconnects,
+/// then release its leases ([`ContextServer::shutdown`]).
 pub async fn serve_stdio(server: ContextServer) -> Result<(), BoxError> {
-    let service = server.serve(stdio()).await?;
-    service.waiting().await?;
+    let service = server.clone().serve(stdio()).await?;
+    let waited = service.waiting().await;
+    server.shutdown().await;
+    waited?;
     Ok(())
 }
 

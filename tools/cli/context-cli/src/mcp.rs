@@ -1,7 +1,9 @@
-//! `context-cli mcp`: the MCP server on stdio, in process or as a proxy of
-//! a running server (`--server`).
+//! `context-cli mcp`: the MCP server on stdio, a client of the store daemon
+//! (`--daemon`, default `start`), or a proxy of an explicit server
+//! (`--server`).
 
 use context_api::{
+    DaemonMode,
     Lifetime,
     TenantKind,
 };
@@ -20,15 +22,20 @@ use crate::{
 };
 
 /// `--server` (unless `--daemon` is on the command line) makes a proxy;
-/// otherwise the tools run in process. The daemon modes of MCP are task D5
-/// of the daemon plan.
+/// otherwise the server connects to the store daemon lazily, by `--daemon`
+/// (default `start`, not the `auto` of the other commands: agent chats share
+/// one loaded graph), exactly as the `context-mcp` binary does.
 pub fn run(
     cli: &Cli,
     args: &McpArgs,
 ) -> u8 {
     runtime::init_logging("context_mcp=info");
+    let explicit = cli.daemon_explicit || std::env::var_os("CONTEXT_DAEMON").is_some();
     let config = McpConfig {
         store_dir: cli.store.clone(),
+        daemon: if explicit { cli.daemon } else { DaemonMode::Start },
+        start_timeout: cli.daemon_timeout,
+        tenant_name: None,
         allow_fs: args.allow_fs.clone(),
         max_output: args.max_output,
         allow_delete: args.allow_delete,

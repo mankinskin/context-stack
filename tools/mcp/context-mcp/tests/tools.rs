@@ -10,6 +10,7 @@ use std::{
 };
 
 use context_api::{
+    DaemonMode,
     Request,
     command::DRY_RUN_REMOVED,
     Session,
@@ -206,7 +207,11 @@ async fn call_text(
 
 fn store() -> (tempfile::TempDir, McpConfig) {
     let dir = tempfile::tempdir().unwrap();
-    let config = McpConfig::new(dir.path().join("store"));
+    // The tool tests run in process; the daemon modes have their own tests.
+    let config = McpConfig {
+        daemon: DaemonMode::Off,
+        ..McpConfig::new(dir.path().join("store"))
+    };
     (dir, config)
 }
 
@@ -247,6 +252,9 @@ async fn list_tools_schemas() {
         "context_render",
         "context_execute",
         "context_help",
+        "context_daemon",
+        "context_open_graph",
+        "context_close_graph",
     ] {
         assert!(names.contains(&expected), "missing {expected} in {names:?}");
     }

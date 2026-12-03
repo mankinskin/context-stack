@@ -6,6 +6,8 @@
 			"args": [
 				"--store",
 				"/workspaces/context-stack/.context-engine",
+				"--daemon",
+				"start",
 				"--allow-fs",
 				"/workspaces/context-stack"
 			],

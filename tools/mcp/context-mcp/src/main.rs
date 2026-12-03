@@ -2,9 +2,22 @@
 //!
 //! stdout is reserved for MCP JSON-RPC; all logs go to stderr.
 
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    time::Duration,
+};
 
-use clap::Parser;
+use clap::{
+    Parser,
+    builder::{
+        PossibleValuesParser,
+        TypedValueParser,
+    },
+};
+use context_api::{
+    DaemonMode,
+    connect::parse_duration,
+};
 use context_mcp::{
     DEFAULT_MAX_OUTPUT,
     DEFAULT_RENDER_CAP,
@@ -16,13 +29,36 @@ use context_mcp::{
 #[command(
     name = "context-mcp",
     version,
-    about = "MCP server for context-engine graphs (stdio)"
+    about = "MCP server for context-engine graphs (stdio), a client of the store daemon"
 )]
 struct Args {
     /// Directory of the graph store.
     #[arg(long, env = "CONTEXT_STORE", default_value = ".context-engine")]
     store: PathBuf,
-    /// Allow `files` inputs below this directory.
+    /// Use the store's daemon: `start` (the default) connects on the first
+    /// graph tool call and starts it if none runs, `connect` needs a running
+    /// one, `auto` uses one if it runs and else keeps graphs in this process,
+    /// `off` keeps them in this process.
+    #[arg(
+        long,
+        env = "CONTEXT_DAEMON",
+        value_name = "MODE",
+        default_value = "start",
+        value_parser = PossibleValuesParser::new(DaemonMode::NAMES)
+            .map(|mode| mode.parse::<DaemonMode>().expect("a listed mode"))
+    )]
+    daemon: DaemonMode,
+    /// How long the first call waits for a daemon to start or answer.
+    #[arg(
+        long,
+        env = "CONTEXT_DAEMON_TIMEOUT",
+        value_name = "DURATION",
+        default_value = "10s",
+        value_parser = parse_duration
+    )]
+    daemon_timeout: Duration,
+    /// Read `files` inputs below this directory (this server reads them and
+    /// sends their text).
     #[arg(long, value_name = "DIR")]
     allow_fs: Option<PathBuf>,
     /// Maximum size of one tool result, e.g. 32768, 64KiB, 1MiB.
@@ -51,6 +87,9 @@ async fn main() {
     let args = Args::parse();
     let config = McpConfig {
         store_dir: args.store,
+        daemon: args.daemon,
+        start_timeout: args.daemon_timeout,
+        tenant_name: None,
         allow_fs: args.allow_fs,
         max_output: args.max_output,
         allow_delete: args.allow_delete,

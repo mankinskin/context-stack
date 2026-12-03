@@ -1,12 +1,15 @@
 //! Tool parameters. Doc comments become the JSON schema descriptions the
 //! agent sees.
 
-use context_api::types::{
-    LabelWidth,
-    RenderFormat,
-    SearchView,
-    Span,
-    Split,
+use context_api::{
+    LeaseMode,
+    types::{
+        LabelWidth,
+        RenderFormat,
+        SearchView,
+        Span,
+        Split,
+    },
 };
 use schemars::JsonSchema;
 use serde::{
@@ -111,4 +114,50 @@ pub struct RenderParams {
     /// Maximum label length of vertices: chars (default 80) or `"full"`.
     #[serde(default)]
     pub label_width: Option<LabelWidth>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DaemonAction {
+    /// Report whether the store's daemon runs, and its clients, leases and
+    /// loaded graphs. Never starts a daemon.
+    Status,
+    /// Connect now, starting the daemon if none runs.
+    Start,
+    /// Stop the daemon; refused while other clients hold leases.
+    Stop,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct DaemonParams {
+    /// `status` (default), `start` or `stop`.
+    #[serde(default = "default_action")]
+    pub action: DaemonAction,
+}
+
+fn default_action() -> DaemonAction {
+    DaemonAction::Status
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct OpenParams {
+    /// Graph to load and keep loaded for this server.
+    pub graph: String,
+    /// `shared` (default): other clients keep using the graph. `exclusive`:
+    /// others get `busy` until it is released (it also expires when idle).
+    #[serde(default)]
+    pub mode: Option<LeaseMode>,
+    /// Release the graph automatically after this many seconds.
+    #[serde(default)]
+    pub ttl: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CloseParams {
+    /// Graph to give up.
+    pub graph: String,
+    /// Also save and unload the graph from the daemon (waits for requests
+    /// that are running), so that another tool can use its file.
+    #[serde(default)]
+    pub unload: bool,
 }

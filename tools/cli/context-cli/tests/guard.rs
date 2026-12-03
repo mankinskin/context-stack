@@ -22,18 +22,11 @@ const FORBIDDEN: [&str; 7] = [
 ];
 
 /// `(file, construction, why)` that may stay.
-const ALLOWED: [(&str, &str, &str); 2] = [
-    (
-        "http/context-http/src/admin.rs",
-        "UnixStream::connect(",
-        "the daemon crate's own client: `serve` attaching to the daemon of its store",
-    ),
-    (
-        "mcp/context-mcp/src/lib.rs",
-        "Session::new(",
-        "the in-process MCP server until it connects through `connect` (task D5)",
-    ),
-];
+const ALLOWED: [(&str, &str, &str); 1] = [(
+    "http/context-http/src/admin.rs",
+    "UnixStream::connect(",
+    "the daemon crate's own client: `serve` attaching to the daemon of its store",
+)];
 
 fn sources(
     dir: &Path,

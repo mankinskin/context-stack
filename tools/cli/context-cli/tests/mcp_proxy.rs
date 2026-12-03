@@ -16,6 +16,7 @@ use std::{
 
 use common::ServerProcess;
 use context_api::{
+    DaemonMode,
     Event,
     Topic,
     client::RemoteBackend,
@@ -85,7 +86,11 @@ async fn mcp_proxy() {
     let server = ServerProcess::start(remote_dir.path(), &[]);
 
     let local =
-        connect(ContextServer::new(McpConfig::new(local_dir.path()))).await;
+        connect(ContextServer::new(McpConfig {
+            daemon: DaemonMode::Off,
+            ..McpConfig::new(local_dir.path())
+        }))
+        .await;
     // The proxy's own store is unused: every call goes to the server.
     let proxy_config = McpConfig::new(local_dir.path().join("unused"));
     let remote = RemoteBackend::new(server.url.clone(), Some(server.token().into()));

@@ -27,13 +27,17 @@ cargo run -p context-mcp -- --store ./.context-engine --allow-fs .
 | Flag | Default | Meaning |
 |---|---|---|
 | `--store DIR` | `./.context-engine` (env `CONTEXT_STORE`) | directory of `<name>.ctx` graphs |
+| `--daemon MODE` | `start` (env `CONTEXT_DAEMON`) | `off`, `auto`, `connect` or `start`: the server is a client of the store daemon and connects on the first graph tool call (`start` starts `context-http` if none runs); `off` keeps graphs in this process |
+| `--daemon-timeout D` | `10s` (env `CONTEXT_DAEMON_TIMEOUT`) | how long a first call waits for the daemon |
 | `--allow-fs DIR` | off | allow `files` inputs below `DIR`; relative paths resolve against it |
 | `--max-output SIZE` | `32KiB` | byte budget of one tool result (`32768`, `64KiB`, `1MiB`) |
 | `--allow-delete` | off | register `context_delete_graph`; allow `overwrite: true` and log deletion |
 | `--render-cap N` | `200` | hard vertex cap of `context_render` |
 
-Graphs stay open (and file-locked) while the server runs; every read is
-saved immediately. Graphs are addressed by store name only (no paths).
+Graphs are held by the store daemon, shared by all agents (tools
+`context_daemon`, `context_open_graph`, `context_close_graph`); with
+`--daemon off` they stay open in this process (file lock taken only while a
+write runs) and every read is saved immediately. Graphs are addressed by store name only (no paths).
 
 ## Client configuration
 

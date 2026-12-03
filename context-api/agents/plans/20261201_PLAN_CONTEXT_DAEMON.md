@@ -1373,6 +1373,69 @@ What D5 builds on:
   meets `serve`'s lock now needs `--daemon off` (under `auto` it uses the
   daemon).
 
+**D5 (MCP as a client) — done.** Files: `context-mcp/src/{client,lib,main,params,server}.rs`
+(`client.rs` is new), `context-mcp/Cargo.toml` (`context-api` with feature
+`client`; no `context-http`), `context-cli/src/mcp.rs`, `.mcp.json`
+(`--daemon start`), tests `context-mcp/tests/{daemon,tools}.rs`,
+`context-cli/tests/{guard,mcp_proxy}.rs` (the `context-mcp` exception is gone).
+What D7 and DOC rely on:
+- **Binary and config.** `context-mcp --daemon off|auto|connect|start`
+  (env `CONTEXT_DAEMON`, default `start`), `--daemon-timeout` (env
+  `CONTEXT_DAEMON_TIMEOUT`, default 10 s), `--allow-fs`, `--max-output`,
+  `--allow-delete`, `--render-cap`. No `daemon` subcommand and no dependency
+  on `context-http`; the daemon it starts is the `context-http` next to the
+  binary or on `PATH`. `McpConfig` gained `daemon`, `start_timeout` and
+  `tenant_name` (default `pid-<pid>`; the name other tenants see in waits:
+  `mcp:pid-1234`). `context-cli mcp` takes `--daemon` (default `start` for
+  it, not `auto`) and still proxies `--server`.
+- **`ContextServer`.** `new(config)` builds a `DaemonClient` (backend and
+  `Controls`); `with_backend(backend, config)` serves the same tools over any
+  `Backend` (proxy, or D7's daemon `Session`). Without
+  `with_controls(Arc<dyn Controls>)`, `context_daemon`, `context_open_graph`
+  and `context_close_graph` return an error. `Controls` (`daemon(action)`,
+  `control(Control)`, `take_notes()`, `shutdown()`) is the seam a host
+  implements for its own tenant. `serve_stdio(server)` serves any server and
+  calls `server.shutdown()` at the end (releases leases).
+- **Tools added:** `context_daemon {action: status|start|stop}` (`status`
+  never starts a daemon: `ok.daemon` has `running`, `mode`, `store`,
+  `connected`, `socket`, and `status` or a `hint`), `context_open_graph
+  {graph, mode, ttl}` (a pinned lease), `context_close_graph {graph,
+  unload}` (`release`, or `close` with save, which waits for running
+  requests). `context_delete_graph` is unchanged (`--allow-delete`, checked
+  in the client).
+- **Connection.** `DaemonClient` connects lazily before the first graph tool
+  call (`ConnectOptions`, kind `mcp`, `LongLived`), so starting the server
+  touches no store. Before every call a lost event channel or an unreachable
+  daemon makes it `reconnect()`/connect anew; a request that failed with
+  `Io` "cannot reach …" (not sent) is repeated once, an uncertain `Io` (sent,
+  then broken) is returned as is and never retried. Failed start attempts
+  are spaced 2 s (mode `start`): a call inside the interval returns the
+  previous error. Errors are `isError` results with the API's `hints` plus a
+  hint for `--daemon off` in `.mcp.json`; the server keeps serving and holds
+  no graph. Reconnect and re-`hello` notes become extra `note: …` text
+  blocks after the result.
+- **Progress.** A call with a progress token gets `notifications/progress`
+  from its own request's events only: read progress (`input 2/5 · ETA …`)
+  and waits as messages without total (`waiting for the daemon to start (~8s
+  left)`, `waiting for g: write by mcp:pid-1234 (~1m 10s left), 1 ahead`;
+  no time when there is no estimate). Read progress of one client never
+  reaches another.
+- **Policies in the client.** `files` are read by the MCP server under its
+  `--allow-fs` (relative paths below it; `..` and absolute paths outside are
+  `forbidden`) and sent as texts labelled with the path; the daemon never
+  sees `Input::File`. `--allow-delete` and `--max-output` as before; graph
+  names must be plain store names.
+- **End of the process.** `shutdown()` releases the graphs the server used
+  and closes the connection; the daemon outlives it. The tenant itself stays
+  listed (without event channel) until its idle time; only its leases are
+  released.
+- **Tests.** `context-mcp/tests/daemon.rs` drives the real binary with a raw
+  JSON-RPC client (every stdout line must parse): one test per D5 bullet of
+  §8 (`--daemon off` runs the in-process tests of `tests/tools.rs`, which use
+  `McpConfig { daemon: Off }`). They need `context-http` next to the binary
+  (built on demand by the test if absent). Unloaded graphs disappear from
+  the daemon's `status`.
+
 ## 11. Follow-ups
 
 - Remove the server URL of `ApiError::Locked`'s `holder`, which nothing
