@@ -23,6 +23,7 @@ pub mod command;
 pub mod control;
 pub mod error;
 pub mod event;
+pub mod host;
 mod ops;
 pub mod progress;
 pub mod session;
@@ -80,6 +81,16 @@ pub use self::{
         EventSink,
         ReadPhase,
         Topic,
+    },
+    host::{
+        Caller,
+        Clock,
+        ExecOptions,
+        Host,
+        HostConfig,
+        HostTiming,
+        SystemClock,
+        TenantId,
     },
     progress::{
         Eta,

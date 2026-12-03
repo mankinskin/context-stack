@@ -839,6 +839,50 @@ unchanged). Choices where the plan was open:
   logs that format them as strings. `context-http` maps the new kinds to 409/404/503, the CLI shell
   ignores the new events until D4.
 
+**D2 (session support) — done.** `context-api/src/host.rs`: `Host` wraps
+the daemon's `Session` (always `keep_open`, exclusive file locks while
+loaded) and is what D3 drives: `hello`/`authenticate`/`touch`,
+`open_channel`/`close_channel`/`end_tenant`, `execute(Caller, Request,
+ExecOptions{wait_ms, on_event})`, `control` (hello, lease, release, load,
+close; other controls are `Unsupported` there), `lease`/`release`/`load`/
+`close`, `graph_status`, `tenants`, `reap` (expiries and idle unloads, to
+be called periodically), `is_idle`, `set_graph_idle`, and `backend(Caller)`
+(a `Backend` for the MCP handlers). `HostTiming` and an injectable `Clock`
+shorten `lease-idle`, `exclusive-idle`, `graph-idle` and the wait-event
+interval in tests. Locking: one mutex for all coordination state, never
+held across graph operations, sinks or session calls; requests are admitted
+under it (queries join the running set, writes take FIFO tickets) and run
+without it; waiters re-check under the mutex before sleeping on one
+condition variable that every change notifies. `Session` loads and creates
+graphs under a per-path lock instead of the map lock, and gains `is_open`,
+`load`, `unload`, `open_vertex_count`. `Locked` names the holder pid from
+`/proc/locks` in every mode. Choices where the plan was open:
+- An implicit lease expires `lease-idle` after the tenant's last request
+  on *that graph*. A pinned lease without an open channel is capped at
+  `lease-idle` from its grant; with a channel it lasts until `release`,
+  `ttl` or the tenant's end.
+- An expired exclusive lease is removed (lazily, at the next check), so
+  `close {force}` behaves like `close`; before `exclusive-idle` both get
+  `Busy`.
+- The queue is FIFO; `close`, `delete` and overwriting `new`/`create`/
+  `import` are exclusive operations in it. Once such a ticket (or a lease
+  upgrade) is first and no write runs, it drains: new requests of others
+  wait, or get `Closed` for a close, whose start also fails all tickets
+  queued before it with `Closed`. Writes queued ahead of a close still run.
+- `wait_ms` of graph commands is an `ExecOptions` parameter (D3 chooses how
+  it travels) and bounds each wait phase. Without it a writer queues as
+  long as needed but gets `Busy` at once while another tenant holds an
+  exclusive lease; loading, unloading and draining waits are never `Busy`.
+- `position` counts the running write. A queued read costs its chars at
+  the last measured read rate, else the running read's live rate; a lease
+  upgrade has no estimate (queries have none); loads start at 19 MB/2.2 s;
+  save rates come from the saving phase of reads and from closes.
+- Request events (progress, `wait`, `wait_end`) go to `on_event`, else to
+  the tenant's channels; `graph_changed` and `saved` go to all tenants
+  leasing the graph, `graph_busy` to all but its holder, and all of them
+  to `HostConfig::events`.
+- The per-tenant queue limit (default 4) is enforced in the host.
+
 ## 11. Follow-ups
 
 - Remove the deprecated `?token=` query parameter of `/v1/ws`

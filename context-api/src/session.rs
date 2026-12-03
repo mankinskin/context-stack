@@ -193,6 +193,9 @@ pub struct Session {
     store: GraphStore,
     events: Option<EventSink>,
     graphs: Mutex<HashMap<PathBuf, Arc<GraphSlot>>>,
+    /// One lock per graph path, held while the graph is loaded or created,
+    /// so `graphs` is not held during a load (other graphs stay usable).
+    loading: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
 }
 
 impl Session {
@@ -202,6 +205,7 @@ impl Session {
             config,
             events: None,
             graphs: Mutex::new(HashMap::new()),
+            loading: Mutex::new(HashMap::new()),
         }
     }
 
@@ -342,6 +346,56 @@ impl Session {
         locations
     }
 
+    /// Whether this session holds the graph in memory.
+    pub fn is_open(
+        &self,
+        location: &GraphLocation,
+    ) -> bool {
+        // No clone of the slot: a clone would make `release_slot` see it as busy.
+        lock(&self.graphs).contains_key(&location.path)
+    }
+
+    /// Vertices of a graph held in memory.
+    pub fn open_vertex_count(
+        &self,
+        location: &GraphLocation,
+    ) -> Option<usize> {
+        let graphs = lock(&self.graphs);
+        graphs.get(&location.path).map(|slot| slot.graph.read().vertex_count())
+    }
+
+    /// Load a graph into memory (a kept-open session keeps it).
+    pub fn load(
+        &self,
+        graph: &str,
+    ) -> Result<(), ApiError> {
+        self.slot(graph, OpenMode::Shared).map(drop)
+    }
+
+    /// Save a graph held in memory if `save` and dirty, then drop it and
+    /// its file lock (once running commands release it). A failed save
+    /// keeps the graph. Not held: nothing to do.
+    pub fn unload(
+        &self,
+        graph: &str,
+        save: bool,
+    ) -> Result<Option<SaveReport>, ApiError> {
+        let location = self.store.resolve(graph)?;
+        let Some(slot) = self.open_slot(&location) else {
+            return Ok(None);
+        };
+        let mut saved = None;
+        {
+            let mut open = lock(&slot.open);
+            if save && open.is_dirty() {
+                saved = Some(self.save_open(&mut open)?);
+                slot.publish(&open);
+            }
+        }
+        self.drop_slot(&slot);
+        Ok(saved)
+    }
+
     fn forget(
         &self,
         graph: &str,
@@ -393,10 +447,11 @@ impl Session {
             }
             return Ok(slot);
         }
-        let mut graphs = lock(&self.graphs);
-        if let Some(slot) = graphs.get(&location.path) {
+        let path_lock = self.path_lock(&location);
+        let _loading = lock(&path_lock);
+        if let Some(slot) = self.open_slot(&location) {
             // Opened concurrently; kept-open slots are exclusive.
-            return Ok(slot.clone());
+            return Ok(slot);
         }
         let open = if self.leased() {
             self.store.load(graph)?
@@ -407,9 +462,17 @@ impl Session {
         };
         let slot = Arc::new(GraphSlot::new(open));
         if self.config.keep_open {
-            graphs.insert(location.path, slot.clone());
+            lock(&self.graphs).insert(location.path, slot.clone());
         }
         Ok(slot)
+    }
+
+    /// The lock serializing loads and creations of one graph.
+    fn path_lock(
+        &self,
+        location: &GraphLocation,
+    ) -> Arc<Mutex<()>> {
+        lock(&self.loading).entry(location.path.clone()).or_default().clone()
     }
 
     /// Lease mode: reload a cached graph that another process saved. Skipped
@@ -496,7 +559,7 @@ impl Session {
     }
 
     /// Graph references that are paths must be allowed by the config.
-    fn check_graph_ref(
+    pub(crate) fn check_graph_ref(
         &self,
         graph: &str,
     ) -> Result<(), ApiError> {
@@ -541,6 +604,8 @@ impl Session {
         save: bool,
     ) -> Result<Arc<GraphSlot>, ApiError> {
         let location = self.store.resolve(graph)?;
+        let path_lock = self.path_lock(&location);
+        let _creating = lock(&path_lock);
         if self.open_slot(&location).is_some() {
             if !overwrite {
                 return Err(ApiError::GraphExists {
@@ -549,7 +614,6 @@ impl Session {
             }
             self.release_slot(&location)?;
         }
-        let mut graphs = lock(&self.graphs);
         let mut open = if save {
             self.store.create(graph, overwrite)?
         } else {
@@ -560,7 +624,7 @@ impl Session {
         }
         let slot = Arc::new(GraphSlot::new(open));
         if self.config.keep_open {
-            graphs.insert(location.path, slot.clone());
+            lock(&self.graphs).insert(location.path, slot.clone());
         }
         Ok(slot)
     }
