@@ -355,7 +355,9 @@ impl DaemonClient {
         if on_daemon && healthy {
             return Ok(());
         }
-        self.establish(&mut state, !on_daemon, None)
+        // Always in mode `start`: reconnecting in `auto` or `connect` after
+        // a stop or crash would run in process or fail instead.
+        self.establish(&mut state, true, None)
     }
 
     fn stop(&self) -> Result<Value, ErrorResponse> {

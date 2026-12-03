@@ -696,6 +696,37 @@ fn connect_without_a_daemon_is_an_error_and_starts_nothing() {
 }
 
 #[test]
+fn start_after_a_stop_starts_a_daemon_in_auto_and_connect_mode() {
+    for mode in ["auto", "connect"] {
+        let store = Store::new();
+        // Another server starts the daemon; this one attaches to it in `mode`.
+        let mut starter = Mcp::spawn(store.path(), &[]);
+        assert!(!starter.call("context_read", read_args("g", "abcabca")).is_error);
+        let mut mcp = Mcp::spawn(store.path(), &["--daemon", mode]);
+        let attached = mcp.call("context_search", json!({"graph": "g", "query": "bca"}));
+        assert!(!attached.is_error, "{mode}: {:?}", attached.texts);
+        let status = mcp.call("context_daemon", json!({"action": "status"}));
+        assert_eq!(status.value["ok"]["daemon"]["connected"], true, "{mode}");
+        let first = store.pid();
+        starter.end();
+
+        let stopped = mcp.call("context_daemon", json!({"action": "stop"}));
+        assert!(!stopped.is_error, "{mode}: {:?}", stopped.texts);
+        assert!(!store.running(), "{mode}");
+
+        let again = mcp.call("context_daemon", json!({"action": "start"}));
+        assert!(!again.is_error, "{mode}: {:?}", again.texts);
+        assert!(store.running(), "{mode}");
+        assert_ne!(store.pid(), first, "{mode}");
+        let status = mcp.call("context_daemon", json!({"action": "status"}));
+        assert_eq!(status.value["ok"]["daemon"]["running"], true, "{mode}");
+        assert_eq!(status.value["ok"]["daemon"]["connected"], true, "{mode}");
+        let search = mcp.call("context_search", json!({"graph": "g", "query": "bca"}));
+        assert!(!search.is_error, "{mode}: {:?}", search.texts);
+    }
+}
+
+#[test]
 fn ending_stdio_releases_the_servers_leases() {
     let store = Store::new();
     let mut a = Mcp::spawn(store.path(), &[]);
