@@ -26,14 +26,12 @@ pub enum ApiError {
     #[error("graph '{graph}' already exists")]
     GraphExists { graph: String },
 
-    /// Another process holds the graph's lock; `holder` is the server URL
-    /// from the graph's discovery file, if one is running, `pid` the
-    /// holding process if the kernel names it. `eta_ms` is absent when the
-    /// wait cannot be estimated.
-    #[error("graph '{graph}' is locked by another process{}", holder.as_ref().map(|h| format!(" (server {h})")).unwrap_or_default())]
+    /// Another process holds the graph's lock; `pid` is the holding process
+    /// if the kernel names it. `eta_ms` is absent when the wait cannot be
+    /// estimated.
+    #[error("graph '{graph}' is locked by another process")]
     Locked {
         graph: String,
-        holder: Option<String>,
         pid: Option<u32>,
         eta_ms: Option<u64>,
     },
@@ -176,8 +174,6 @@ impl ApiError {
             ApiError::GraphNotFound { graph } => Some(format!(
                 "create it with `context-cli new {graph}` or pass --create to read"
             )),
-            ApiError::Locked { holder: Some(url), .. } =>
-                Some(format!("run the command against the server: --server {url}")),
             ApiError::TooLarge { .. } => Some(
                 "render a subgraph with --root \"<text>\" [--depth N], or pass --force"
                     .into(),

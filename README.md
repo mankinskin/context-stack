@@ -28,9 +28,10 @@ The user-facing executable is `context-cli` (`cargo install --path tools/cli/con
 
 ```bash
 context-cli create notes -f notes/ --recursive --glob '*.md'
-context-cli search notes "brown fox" --view occurrences
-context-cli serve notes &          # later commands use the running server
+context-cli search notes "brown fox" --view parents
+context-cli serve notes &          # the store's daemon in the background; later commands reach it through its socket
 context-cli shell notes
+context-cli daemon stop            # ends the daemon (Ctrl-C ends a foreground serve)
 ```
 
 ## Workspace Commands

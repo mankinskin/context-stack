@@ -547,7 +547,9 @@ impl Daemon {
             },
         };
         // Wait for the aborted tasks to drop their handles on the host:
-        // while one lives, graphs that failed to save keep their locks.
+        // while one lives, graphs that failed to save keep their locks. The
+        // wait does not cover a `spawn_blocking` closure that is already
+        // running: it keeps its handle until it returns.
         reaper.abort();
         autosave.abort();
         let _ = reaper.await;

@@ -300,7 +300,6 @@ impl GraphStore {
     ) -> ApiError {
         ApiError::Locked {
             graph: location.name.clone(),
-            holder: None,
             pid: lock_holder(&location.lock_path()),
             eta_ms: None,
         }
@@ -767,7 +766,7 @@ mod tests {
     fn locks_conflict() {
         let (_dir, store) = store();
         let g = store.create("g", false).unwrap();
-        assert!(matches!(store.open("g", OpenMode::Shared), Err(ApiError::Locked { holder: None, .. })));
+        assert!(matches!(store.open("g", OpenMode::Shared), Err(ApiError::Locked { .. })));
         drop(g);
         let a = store.open("g", OpenMode::Shared).unwrap();
         let mut b = store.open("g", OpenMode::Shared).unwrap();

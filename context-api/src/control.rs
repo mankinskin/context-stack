@@ -1007,7 +1007,6 @@ mod tests {
 
         let locked = ErrorResponse::from(&ApiError::Locked {
             graph: "g".into(),
-            holder: None,
             pid: Some(47102),
             eta_ms: None,
         });
