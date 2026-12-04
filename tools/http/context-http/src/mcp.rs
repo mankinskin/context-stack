@@ -120,13 +120,15 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Longest tenant name of a session (characters).
-const MAX_TENANT_NAME: usize = 64;
+/// Longest client name in a session's tenant name (characters).
+const MAX_CLIENT_NAME: usize = 64;
 
-/// The client's name as printable ASCII: control and non-ASCII characters
-/// are dropped.
+/// The client's name as printable ASCII of at most [`MAX_CLIENT_NAME`]
+/// characters: control and non-ASCII characters are dropped. The token name
+/// before it is never cut, so tokens stay distinguishable.
 fn clean_client_name(name: &str) -> String {
-    name.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()).collect::<String>().trim().to_string()
+    let printable: String = name.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()).collect();
+    printable.trim().chars().take(MAX_CLIENT_NAME).collect::<String>().trim_end().to_string()
 }
 
 /// What the rmcp service calls into during one HTTP request: the request's
@@ -305,8 +307,7 @@ impl Sessions {
             };
             (entry.tenant, base)
         };
-        let name: String = format!("{base}:{client}").chars().take(MAX_TENANT_NAME).collect();
-        let _ = host.rename_tenant(tenant, &name);
+        let _ = host.rename_tenant(tenant, &format!("{base}:{client}"));
     }
 
     /// Remove a session and end its tenant: its leases are released.

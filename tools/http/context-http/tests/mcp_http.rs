@@ -1174,13 +1174,22 @@ async fn client_names_are_cleaned_and_limited() {
         assert_eq!(raw.initialize_as(json!(name)).await.status, StatusCode::OK);
         raws.push(raw);
     }
+    // Only the client part is limited; a long token name is never cut.
+    let long_token = "t".repeat(60);
+    let other = harness.sock.issue(&long_token, &["query"]).await;
+    let mut raw = Raw::new(harness.url(), Some(&other));
+    assert_eq!(raw.initialize_as(json!("Claude Desktop")).await.status, StatusCode::OK);
+    raws.push(raw);
     let status = harness.sock.status().await;
     let mut names = mcp_names(&status);
     names.sort();
-    let truncated = format!("mcp-http:laptop:{}", "x".repeat(64 - "mcp-http:laptop:".len()));
-    assert_eq!(truncated.chars().count(), 64);
     // An empty cleaned name keeps the name of the registration.
-    let mut expected = vec!["mcp-http:laptop".to_string(), "mcp-http:laptop:badname".to_string(), truncated];
+    let mut expected = vec![
+        "mcp-http:laptop".to_string(),
+        "mcp-http:laptop:badname".to_string(),
+        format!("mcp-http:laptop:{}", "x".repeat(64)),
+        format!("mcp-http:{long_token}:Claude Desktop"),
+    ];
     expected.sort();
     assert_eq!(names, expected, "{status}");
 

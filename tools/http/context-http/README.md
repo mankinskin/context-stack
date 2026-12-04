@@ -285,7 +285,7 @@ what a call may do.
 
 - **Sessions.** `initialize` starts a session. It is a tenant of kind
   `mcp-http` bound to the token, named `mcp-http:<token name>:<clientInfo.name>`
-  once `initialize` is parsed (printable ASCII, at most 64 characters; one
+  once `initialize` is parsed (the client name as printable ASCII, at most 64 characters; one
   token per client keeps names apart), and the response's `Mcp-Session-Id` names it
   on later requests. The session ends with the tenant's lifetime rule: a
   `DELETE` ends it at once and releases its leases; a session with no request
