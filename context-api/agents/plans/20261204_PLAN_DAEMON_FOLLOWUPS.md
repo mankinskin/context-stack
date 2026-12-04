@@ -1,6 +1,6 @@
 # Plan: store daemon follow-ups
 
-**Date:** 2026-12-04 · **Status:** 📋 ready for delegation ·
+**Date:** 2026-12-04 · **Status:** 🚧 F1–F8 done; M and DOC open ·
 **Builds on:** [20261201_PLAN_CONTEXT_DAEMON](20261201_PLAN_CONTEXT_DAEMON.md)
 (done; its manual check §9 is pending) ·
 **Scope:** transports only: `context-api` (control, error, host tenant
@@ -482,4 +482,15 @@ daemon plan's §9 and check that a closed chat's tenant disappears from
 
 ## 8. Results
 
-(empty)
+| Task | Commits | Reviews |
+|------|---------|---------|
+| F1 | aab56df | code: no findings |
+| F2 | 78b31d4 | code: no findings |
+| F5 | 31a8816, cfa013e (stale `?token=` text in the daemon plan) | code: one stale doc, fixed; security: no findings |
+| F6 | e6e95e3 | fails when the lock is dropped after the answer; 50 runs pass |
+| F7 | ef0335d | cause: features unified per `-p` selection, and debuginfo of `context-trace-macros` differing between `build --all-targets` and `test -p`; fixed with workspace feature unification (`.cargo/config.toml`) and `debug = false` for the proc-macro. `context-http` stays at 16 build directories (was 46–76) |
+| F8 | 069d895, 10e5c21, 12ecffa | security (MEDIUM): lock and log in a store others can write to followed planted symlinks → all daemon files of such a store live in `/tmp/context-engine-<uid>/` (Q4); code: a `chmod` of the store hid the running daemon → both places are probed; code (HIGH): lock location depended on `XDG_RUNTIME_DIR`, allowing two daemons → the directory is environment-independent |
+| F3 | 39c4f7a, d594406 | security: no findings; code: `max_tenants_per_token` was required in replies, so new clients could not read an older daemon's `status` → optional |
+| F4 | 1a81a63, 7522ed8 | code: the 64-character cap cut long token names → it limits only the client part |
+
+Open: M (after the manual check of the daemon plan's §9) and DOC.
