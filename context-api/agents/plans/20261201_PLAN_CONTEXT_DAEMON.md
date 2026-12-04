@@ -1537,17 +1537,10 @@ replaced by the lease and file-lock behaviour.
 
 ## 11. Follow-ups
 
-- Remove the server URL of `ApiError::Locked`'s `holder`, which nothing
-  writes since D3 (`store::ServerInfo` is gone).
+Planned in [20261204_PLAN_DAEMON_FOLLOWUPS](20261204_PLAN_DAEMON_FOLLOWUPS.md):
+removing `ApiError::Locked`'s `holder` and the `?token=` parameter of
+`/v1/ws`, ending a tenant when its client exits, a tenant limit per token,
+`/v1/mcp` tenant names from `clientInfo`, daemon events in MCP, the root
+`README.md`, a lock-release test, and stale build directories.
 
-- Remove the deprecated `?token=` query parameter of `/v1/ws`
-  (`routes.rs:293`) in the release after this plan ships (§5.6, §5.10).
-- Windows named pipes for the daemon modes (§5.1).
-- `context-cli mcp --help` prints `--daemon` `[default: auto]`, but the mode
-  is `start` unless `--daemon` or `CONTEXT_DAEMON` is given (`args/mod.rs`,
-  `mcp.rs`). Make the clap default and the code agree.
-- The root `README.md` still shows `context-cli search notes "brown fox" --view
-  occurrences` (removed view) and describes `serve` as the server that later
-  commands use; it is outside §7's list.
-- `context-cli mcp --allow-fs` help says "(local mode)", but proxy mode reads
-  `files` under it too (the context-cli README's MCP section).
+Not planned yet: Windows named pipes for the daemon modes (§5.1).
