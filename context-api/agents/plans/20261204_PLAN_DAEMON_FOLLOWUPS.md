@@ -386,10 +386,12 @@ when `initialize` has been parsed; the name becomes
 
 **Q4. Store mode (F8, G9): private runtime socket.** Create store
 directories with mode `0700` on every path (in process too), and when an
-existing store is writable by others, place the socket in a private
-runtime directory (`$XDG_RUNTIME_DIR/context-engine/`, or
-`/tmp/context-engine-<uid>/` with mode `0700` and an owner check), the same
-fallback `socket_path_in` already uses for long paths. The daemon lock,
+existing store is writable by others, place the socket in the private
+directory `/tmp/context-engine-<uid>/` (mode `0700`, owner check). This
+directory does not depend on the environment, so clients with and without
+`$XDG_RUNTIME_DIR` (a desktop terminal, cron, ssh, `docker exec`) find the
+same lock. `$XDG_RUNTIME_DIR` is used only for the long-path socket of a
+private store, whose lock and log stay in the store. The daemon lock,
 the start lock and the log move there too (named by the store hash), so no
 file the daemon opens lies in a directory that others can write to (a
 planted `.daemon.log` symlink would otherwise redirect the log into a
