@@ -201,10 +201,10 @@ pub fn daemon_paths(store: &Path) -> Result<DaemonPaths, ApiError> {
 /// `tmp` (the base of the fallback directory), the primary first.
 ///
 /// *In the store*: `.daemon.lock`, `.daemon.start.lock`, `.daemon.log` and
-/// the socket `.daemon.sock` (if its path fits `sun_path`; else the socket
-/// of the other place). *Outside*: `<runtime>/context-engine/` or, without
-/// a runtime directory, `<tmp>/context-engine-<uid>/`, with `<first 16 hex
-/// digits of sha256(canonical store)>` plus `.sock`, `.lock`,
+/// the socket `.daemon.sock` (if its path fits `sun_path`; else
+/// `<runtime>/context-engine/<hash>.sock`). *Outside*:
+/// `<tmp>/context-engine-<uid>/`, never chosen by the environment, with
+/// `<hash>` (the first 16 hex digits of sha256(canonical store)) plus `.sock`, `.lock`,
 /// `.start.lock` or `.log`. A store that only this user can change (see
 /// [`is_private`]) keeps its files in the store and is the primary; any
 /// other store moves everything to the directory outside, where no other
@@ -221,25 +221,27 @@ pub fn daemon_candidates_with(
     let private = is_private(&store)?;
     let digest = Sha256::digest(store.as_os_str().as_encoded_bytes());
     let name: String = digest[..8].iter().map(|byte| format!("{byte:02x}")).collect();
-    let dir = match runtime {
-        Some(runtime) => runtime.join("context-engine"),
-        None => tmp.join(format!("context-engine-{}", current_uid())),
-    };
+    // Never from the environment: clients with and without XDG_RUNTIME_DIR
+    // must see the same locks, or two daemons could run for one store.
+    let dir = tmp.join(format!("context-engine-{}", current_uid()));
     let outside = DaemonPaths {
         socket: dir.join(format!("{name}.sock")),
         lock: dir.join(format!("{name}.lock")),
         start_lock: dir.join(format!("{name}.start.lock")),
         log: dir.join(format!("{name}.log")),
-        private_dir: Some(dir),
+        private_dir: Some(dir.clone()),
     };
     let socket = store.join(SOCKET_FILE);
     let fits = socket.as_os_str().len() < SUN_PATH_LEN;
+    // The socket of a store whose path is too long; its lock and log stay
+    // in the store, so the environment only decides where it is found.
+    let long_dir = runtime.map_or_else(|| dir.clone(), |runtime| runtime.join("context-engine"));
     let inside = DaemonPaths {
-        socket: if fits { socket.clone() } else { outside.socket.clone() },
+        socket: if fits { socket.clone() } else { long_dir.join(format!("{name}.sock")) },
         lock: store.join(LOCK_FILE),
         start_lock: store.join(START_LOCK_FILE),
         log: store.join(LOG_FILE),
-        private_dir: (!fits).then(|| outside.private_dir.clone()).flatten(),
+        private_dir: (!fits).then_some(long_dir),
     };
     if private && !fits && runtime.is_none() {
         return Err(ApiError::DaemonUnavailable {
@@ -386,9 +388,10 @@ mod tests {
     }
 
     #[test]
-    fn a_store_that_others_can_write_to_uses_the_runtime_dir() {
+    fn a_store_that_others_can_write_to_uses_the_private_tmp_dir() {
         let runtime = Path::new("/run/user/1000");
         let tmp = Path::new("/nonexistent-tmp");
+        let fallback = tmp.join(format!("context-engine-{}", current_uid()));
         let private = store_with_mode(0o700);
         let inside = private.path().canonicalize().unwrap().join(SOCKET_FILE);
         let outside = socket_path_with(private.path(), Some(runtime), tmp).unwrap();
@@ -397,7 +400,7 @@ mod tests {
         for mode in [0o770, 0o707, 0o777] {
             let shared = store_with_mode(mode);
             let socket = socket_path_with(shared.path(), Some(runtime), tmp).unwrap();
-            assert_eq!(socket.parent().unwrap(), runtime.join("context-engine"), "mode {mode:o}");
+            assert_eq!(socket.parent().unwrap(), fallback, "mode {mode:o}");
             let all = sockets(daemon_candidates_with(shared.path(), Some(runtime), tmp).unwrap());
             assert_eq!(
                 all,
@@ -434,7 +437,7 @@ mod tests {
     fn a_store_that_others_can_write_to_keeps_no_daemon_file() {
         let tmp = tempfile::tempdir().unwrap();
         let runtime = tmp.path().join("run");
-        let outside = runtime.join("context-engine");
+        let outside = tmp.path().join(format!("context-engine-{}", current_uid()));
 
         let shared = store_with_mode(0o777);
         let store = shared.path().canonicalize().unwrap();
@@ -458,6 +461,22 @@ mod tests {
         assert_eq!(all[0].lock, store.join(LOCK_FILE));
         assert_eq!(all[0].log, store.join(LOG_FILE));
         assert_eq!(all[1].lock, outside.join(format!("{name}.lock")));
+    }
+
+    /// A client with `XDG_RUNTIME_DIR` and one without (cron, ssh,
+    /// `docker exec`) must see the same locks.
+    #[test]
+    fn the_runtime_dir_does_not_move_the_locks_of_a_shared_store() {
+        let tmp = tempfile::tempdir().unwrap();
+        let runtime = tmp.path().join("run");
+        let shared = store_with_mode(0o777);
+        let with = daemon_candidates_with(shared.path(), Some(&runtime), tmp.path()).unwrap();
+        let without = daemon_candidates_with(shared.path(), None, tmp.path()).unwrap();
+        assert_eq!(with, without);
+        let private = store_with_mode(0o700);
+        let with = daemon_candidates_with(private.path(), Some(&runtime), tmp.path()).unwrap();
+        let without = daemon_candidates_with(private.path(), None, tmp.path()).unwrap();
+        assert_eq!(with, without);
     }
 
     #[test]

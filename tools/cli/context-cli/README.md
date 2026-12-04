@@ -275,9 +275,10 @@ directory outside the store when others can write to the store):
   `CONTEXT_TOKEN`: a token of the server). `--daemon` on the command line
   wins over `CONTEXT_SERVER`; `--server` and `--daemon` on one command line
   are a usage error.
-- The daemon is reached through its socket (`<store>/.daemon.sock`, or under
-  `$XDG_RUNTIME_DIR` for long store paths or a store that others can write
-  to, which also keeps the lock and the log there); the client refuses a socket owned
+- The daemon is reached through its socket (`<store>/.daemon.sock`; under
+  `$XDG_RUNTIME_DIR` for long store paths; in `/tmp/context-engine-<uid>/`
+  for a store that others can write to, which also keeps the lock and the
+  log there); the client refuses a socket owned
   by another user or served by a process of another user before sending
   anything.
 - Hosts: a daemon runs in a binary with `daemon run`: `context-cli` (built

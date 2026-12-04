@@ -8,8 +8,9 @@
 //!   held. Holding it, a leftover socket is stale
 //!   and is removed before binding.
 //! - **Socket:** [`context_api::daemon::daemon_candidates_with`]: in the
-//!   store, or in a private runtime directory (with the lock and the log)
-//!   when the store path is long or others can write to the store; created with mode 0600 under umask 0077, in a
+//!   store, under the runtime directory when the store path is long, or in
+//!   `/tmp/context-engine-<uid>/` (with the lock and the log) when others
+//!   can write to the store; created with mode 0600 under umask 0077, in a
 //!   directory that only the daemon's user can write to; connections from
 //!   other uids are dropped on accept.
 //! - **No file access:** the session has no `allow_fs` and refuses graph

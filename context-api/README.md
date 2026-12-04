@@ -129,9 +129,10 @@ The render gate defaults to 64 vertices and 4 096 label characters;
 When other users can write to the store (it is not owned by the user, or
 its mode has `& 022`), the four daemon files are not in it, so that nobody
 can plant a symlink there: they are `<sha256(store)[..16]>.sock`, `.lock`,
-`.start.lock` and `.log` in `$XDG_RUNTIME_DIR/context-engine/` or, without
-it, `/tmp/context-engine-<uid>/` (mode 0700, refused if another user owns
-or can write to it). Clients and new daemons look at both places, so a
+`.start.lock` and `.log` in `/tmp/context-engine-<uid>/` (mode 0700,
+refused if another user owns or can write to it). This directory never
+depends on the environment, so clients with and without `$XDG_RUNTIME_DIR`
+find the same daemon. Clients and new daemons look at both places, so a
 `chmod` of the store while a daemon runs hides nothing.
 
 - There is no discovery file: a client finds the daemon through its socket

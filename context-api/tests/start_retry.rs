@@ -67,7 +67,9 @@ fn a_shared_store_gets_no_client_files_and_no_followed_symlink() {
     assert_eq!(err.kind, ErrorKind::DaemonUnavailable, "{err}");
 
     assert_eq!(std::fs::read_to_string(&victim).unwrap(), "victim\n");
-    let outside = runtime.join("context-engine");
+    // SAFETY: getuid has no preconditions and cannot fail.
+    let uid = unsafe { libc::getuid() };
+    let outside = dir.path().join("tmp").join(format!("context-engine-{uid}"));
     let mut names: Vec<String> = std::fs::read_dir(&outside)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())

@@ -489,8 +489,9 @@ fn chmod(
 }
 
 /// A store that others can write to (a codespace's `/workspaces`) works:
-/// the socket, lock and log go to the private runtime directory and the
-/// store keeps no daemon file.
+/// the socket, lock and log go to the private `context-engine-<uid>`
+/// directory, also when a runtime directory is set, and the store keeps no
+/// daemon file.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_store_that_others_can_write_to_keeps_no_daemon_file() {
     let dir = tempfile::tempdir().unwrap();
@@ -500,10 +501,12 @@ async fn a_store_that_others_can_write_to_keeps_no_daemon_file() {
     std::fs::create_dir(&store).unwrap();
     chmod(&store, 0o777);
 
+    let base = dir.path().join("tmp");
     let mut config = DaemonConfig::new(&store);
     config.runtime_dir = Some(runtime.clone());
+    config.fallback_dir = Some(base.clone());
+    let outside = base.join(format!("context-engine-{}", uid()));
     let daemon = TestDaemon::start_in(dir, config).await;
-    let outside = runtime.join("context-engine");
     assert!(daemon.sock.0.starts_with(&outside), "{}", daemon.sock.0.display());
     daemon.sock.ready().await;
     assert_eq!(mode(&daemon.sock.0), 0o600);
@@ -511,7 +514,7 @@ async fn a_store_that_others_can_write_to_keeps_no_daemon_file() {
     assert_eq!(files(&store), Vec::<String>::new());
     let name = daemon.sock.0.file_stem().unwrap().to_str().unwrap().to_string();
     assert_eq!(files(&outside), [format!("{name}.lock"), format!("{name}.sock")]);
-    context_http::open_log_with(&store, Some(&runtime), Path::new("/nonexistent")).unwrap();
+    context_http::open_log_with(&store, Some(&runtime), &base).unwrap();
     assert_eq!(files(&store), Vec::<String>::new());
     assert_eq!(mode(&outside.join(format!("{name}.log"))), 0o600);
     daemon.stop().await;
@@ -544,7 +547,10 @@ async fn planted_symlinks_in_a_shared_store_are_not_followed() {
         .stderr(Stdio::piped())
         .spawn()
         .expect("daemon process starts");
+    // A spawned daemon has no fallback hook: its files are in the real
+    // `/tmp/context-engine-<uid>/`, named by this store's hash.
     let socket = socket_path_in(&store, Some(&runtime)).unwrap();
+    assert_eq!(socket.parent().unwrap(), Path::new(&format!("/tmp/context-engine-{}", uid())));
     Sock(socket.clone()).ready().await;
     terminate(&child);
     assert!(wait_exit(&mut child).success());
@@ -552,6 +558,9 @@ async fn planted_symlinks_in_a_shared_store_are_not_followed() {
     assert_eq!(std::fs::read_to_string(&victim).unwrap(), "victim\n");
     assert_eq!(files(&store), [".daemon.lock", ".daemon.log", ".daemon.start.lock"]);
     let log = std::fs::read_to_string(socket.with_extension("log")).unwrap();
+    for extension in ["sock", "lock", "log"] {
+        let _ = std::fs::remove_file(socket.with_extension(extension));
+    }
     assert!(log.contains("daemon listening"), "{log}");
 }
 
@@ -1118,21 +1127,22 @@ async fn other_uids_and_open_socket_dirs_are_refused() {
     let dir = tempfile::tempdir().unwrap();
     let store = dir.path().join("store");
     std::fs::create_dir(&store).unwrap();
-    // The socket directory is the runtime directory's `context-engine`
-    // (the store is not private), and others may write to it.
+    // The socket directory is `context-engine-<uid>` (the store is not
+    // private), and others may write to it.
     chmod(&store, 0o777);
-    let runtime = dir.path().join("run");
-    std::fs::create_dir_all(runtime.join("context-engine")).unwrap();
-    chmod(&runtime.join("context-engine"), 0o777);
+    let base = dir.path().join("tmp");
+    let outside = base.join(format!("context-engine-{}", uid()));
+    std::fs::create_dir_all(&outside).unwrap();
+    chmod(&outside, 0o777);
     let mut config = DaemonConfig::new(&store);
-    config.runtime_dir = Some(runtime.clone());
+    config.fallback_dir = Some(base.clone());
     match Daemon::bind(config).await {
         Err(Error::Config(message)) => assert!(message.contains("writable by other users"), "{message}"),
         Err(other) => panic!("{other}"),
         Ok(_) => panic!("a socket directory writable by others must be refused"),
     }
     assert!(!store.join(".daemon.sock").exists());
-    assert_eq!(files(&runtime.join("context-engine")), Vec::<String>::new());
+    assert_eq!(files(&outside), Vec::<String>::new());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

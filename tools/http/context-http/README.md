@@ -226,9 +226,11 @@ not private).
   one.
 - Socket `<store>/.daemon.sock`, or
   `$XDG_RUNTIME_DIR/context-engine/<sha256(store)[..16]>.sock` when that
-  path does not fit a socket address or other users can write to the store
-  (not owned by the user, or mode `& 022`); without `$XDG_RUNTIME_DIR` the
-  latter case uses `/tmp/context-engine-<uid>/` (created with mode 0700)
+  path does not fit a socket address. When other users can write to the
+  store (not owned by the user, or mode `& 022`), the socket is
+  `/tmp/context-engine-<uid>/<sha256(store)[..16]>.sock` (created with mode
+  0700; never chosen by the environment, so clients with and without
+  `$XDG_RUNTIME_DIR` find the same daemon)
   (`context_api::daemon::socket_path`). In that case the lock, the client's
   start lock and the log move there too, named like the socket
   (`<hash>.lock`, `<hash>.start.lock`, `<hash>.log`), so another user cannot
