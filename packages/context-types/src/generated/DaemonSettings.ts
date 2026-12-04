@@ -10,6 +10,7 @@ export type DaemonSettings = { graph_idle_ms: number, idle_exit_ms: number, save
  */
 save_interval_ms: number | null, 
 /**
- * Live tenants one token may have.
+ * Live tenants one token may have; absent from daemons without a
+ * limit.
  */
-max_tenants_per_token: number, };
+max_tenants_per_token: number | null, };

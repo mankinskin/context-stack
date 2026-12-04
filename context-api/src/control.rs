@@ -361,8 +361,11 @@ ts_export! {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts-gen", ts(type = "number | null"))]
         pub save_interval_ms: Option<u64>,
-        /// Live tenants one token may have.
-        pub max_tenants_per_token: u32,
+        /// Live tenants one token may have; absent from daemons without a
+        /// limit.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts-gen", ts(type = "number | null"))]
+        pub max_tenants_per_token: Option<u32>,
     }
 
     /// Reply of `status`.
@@ -533,7 +536,7 @@ mod tests {
             idle_exit_ms: 900_000,
             save: DaemonSave::Interval,
             save_interval_ms: Some(30_000),
-            max_tenants_per_token: 64,
+            max_tenants_per_token: Some(64),
         }
     }
 
@@ -901,6 +904,16 @@ mod tests {
             serde_json::to_value(&hello).unwrap()["tenant_secret"],
             json!("s3cret-value")
         );
+    }
+
+    /// A daemon from before the tenant limit sends settings without it.
+    #[test]
+    fn settings_without_a_tenant_limit_are_read() {
+        let mut value = serde_json::to_value(ControlReply::Status { status: status() }).unwrap();
+        value["status"]["settings"].as_object_mut().unwrap().remove("max_tenants_per_token");
+        let reply: ControlReply = serde_json::from_value(value).unwrap();
+        let ControlReply::Status { status } = reply else { panic!("{reply:?}") };
+        assert_eq!(status.settings.max_tenants_per_token, None);
     }
 
     #[test]

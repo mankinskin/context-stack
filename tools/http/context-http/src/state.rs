@@ -1043,7 +1043,7 @@ impl AppState {
             idle_exit_ms: into_millis(self.idle_exit()),
             save: save.policy,
             save_interval_ms: (save.policy == DaemonSave::Interval).then(|| into_millis(save.interval)),
-            max_tenants_per_token: self.inner.daemon.max_tenants_per_token.load(Ordering::Relaxed),
+            max_tenants_per_token: Some(self.inner.daemon.max_tenants_per_token.load(Ordering::Relaxed)),
         }
     }
 
