@@ -261,7 +261,8 @@ WebSocket, `Sec-WebSocket-Protocol`; see the
 
 Every command obtains its backend from `context_api::connect`; the result
 depends only on the flags and on whether the store's daemon runs (it runs
-while `<store>/.daemon.lock` is held):
+while its lock is held: `<store>/.daemon.lock`, or the lock in the private
+directory outside the store when others can write to the store):
 
 | `--daemon` | daemon running | no daemon |
 |---|---|---|
@@ -275,7 +276,8 @@ while `<store>/.daemon.lock` is held):
   wins over `CONTEXT_SERVER`; `--server` and `--daemon` on one command line
   are a usage error.
 - The daemon is reached through its socket (`<store>/.daemon.sock`, or under
-  `$XDG_RUNTIME_DIR` for long store paths); the client refuses a socket owned
+  `$XDG_RUNTIME_DIR` for long store paths or a store that others can write
+  to, which also keeps the lock and the log there); the client refuses a socket owned
   by another user or served by a process of another user before sending
   anything.
 - Hosts: a daemon runs in a binary with `daemon run`: `context-cli` (built
@@ -284,7 +286,7 @@ while `<store>/.daemon.lock` is held):
   `context-http` on `PATH`. `context-mcp` hosts none. Without a host,
   `--daemon start` fails with `daemon unavailable` and the install hint.
 - `--daemon start` (and `daemon start`) spawns `daemon run` of the host in its own session, with
-  stdin/stdout on `/dev/null`, stderr in `<store>/.daemon.log`, the store as
+  stdin/stdout on `/dev/null`, stderr in the daemon log (`<store>/.daemon.log`), the store as
   working directory and only `PATH`, `HOME`, `XDG_RUNTIME_DIR` and `RUST_LOG`
   in its environment. Clients starting at once start one daemon. The daemon
   exits when idle (`--idle-exit`, 15 min).

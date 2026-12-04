@@ -333,7 +333,12 @@ impl DaemonClient {
             report["socket"] = json!(socket);
         }
         if running {
-            report["status"] = self.daemon_status()?;
+            let status = self.daemon_status()?;
+            // The socket of the daemon that runs, wherever it was started.
+            if let Some(socket) = status["socket"].as_str().filter(|socket| !socket.is_empty()) {
+                report["socket"] = json!(socket);
+            }
+            report["status"] = status;
         } else {
             report["hint"] = json!(match self.options.daemon {
                 DaemonMode::Start => "the first graph tool call starts one; or call context_daemon with action start",

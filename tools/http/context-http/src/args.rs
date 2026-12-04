@@ -93,6 +93,7 @@ impl ServeArgs {
             cors_origins: self.cors_origins,
             static_dir: self.static_dir,
             keepalive: crate::DEFAULT_KEEPALIVE,
+            socket_dirs: None,
         }
     }
 }

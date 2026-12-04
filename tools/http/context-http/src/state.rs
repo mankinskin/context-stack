@@ -25,10 +25,7 @@ use std::{
 };
 
 use context_api::{
-    daemon::{
-        log_path,
-        BinaryIdentity,
-    },
+    daemon::BinaryIdentity,
     host::{
         Caller,
         ExecOptions,
@@ -274,6 +271,7 @@ impl Exit {
 /// Settings of a store daemon, beyond those of every server.
 pub(crate) struct DaemonSetup {
     pub socket: PathBuf,
+    pub log: PathBuf,
     pub timing: HostTiming,
     pub idle_exit: Duration,
     pub max_queued_per_tenant: usize,
@@ -308,6 +306,7 @@ struct Listener {
 
 struct DaemonRuntime {
     socket: PathBuf,
+    log: PathBuf,
     save: Mutex<SaveState>,
     /// The period the autosave task runs with; `None`: it sleeps.
     autosave: watch::Sender<Option<Duration>>,
@@ -419,6 +418,7 @@ impl AppState {
         let (autosave, _) = watch::channel((policy == DaemonSave::Interval).then_some(interval));
         let daemon = DaemonRuntime {
             socket: setup.socket,
+            log: setup.log,
             save: Mutex::new(SaveState { policy, interval }),
             autosave,
             idle_exit: Mutex::new(setup.idle_exit),
@@ -722,7 +722,7 @@ impl AppState {
         {
             return;
         }
-        let path = log_path(&self.inner.config.store_dir);
+        let path = self.inner.daemon.log.clone();
         let Some(tail) = read_tail(&path, LOG_TAIL_LINES) else { return };
         error.hints.push(format!("the end of the daemon log {}:\n{tail}", path.display()));
     }

@@ -126,6 +126,14 @@ The render gate defaults to 64 vertices and 4 096 label characters;
 <store>/.daemon.log            the daemon's log, mode 0600: no input text, tokens or secrets
 ```
 
+When other users can write to the store (it is not owned by the user, or
+its mode has `& 022`), the four daemon files are not in it, so that nobody
+can plant a symlink there: they are `<sha256(store)[..16]>.sock`, `.lock`,
+`.start.lock` and `.log` in `$XDG_RUNTIME_DIR/context-engine/` or, without
+it, `/tmp/context-engine-<uid>/` (mode 0700, refused if another user owns
+or can write to it). Clients and new daemons look at both places, so a
+`chmod` of the store while a daemon runs hides nothing.
+
 - There is no discovery file: a client finds the daemon through its socket
   (derived from the store) or through an explicit server URL.
 
@@ -169,14 +177,14 @@ idle unloads. Every front end reaches it through `context_api::connect`
 - `ConnectOptions` names the store, the `connect::DaemonMode` (`off`, `auto`,
   `connect` or `start`), an explicit `server` with its `token`, the tenant
   kind and the `Lifetime` (`OneShot` or `LongLived`). A daemon is running
-  while `<store>/.daemon.lock` is held (`connect::daemon_running`).
+  while a daemon lock is held, in either place (`connect::daemon_running`).
 - The `Connection` gives the `Backend` (in process, on the daemon or on a
   server) and, on the daemon, `control`, `open_channel`, `reconnect` and the
   events of the tenant.
 - A failing daemon is an `ErrorResponse` with hints; no mode falls back to
   an in-process run after it.
-- `context_api::daemon::{socket_path, lock_path, log_path}` derive the paths
-  of a store.
+- `context_api::daemon::{daemon_candidates, daemon_paths}` derive the
+  `DaemonPaths` (socket, lock, start lock, log) of a store.
 
 ## Features
 

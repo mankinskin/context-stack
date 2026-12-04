@@ -2,12 +2,14 @@
 //! one process per store directory, serving the routes of
 //! [`crate::daemon_router`] on the store's Unix socket with the admin scope.
 //!
-//! - **Single instance:** an exclusive flock on `<store>/.daemon.lock` for
-//!   the whole life of the daemon. Holding it, a leftover socket is stale
+//! - **Single instance:** an exclusive flock on `<store>/.daemon.lock` (or
+//!   the lock outside a store that others can write to) for the whole life
+//!   of the daemon; it refuses to start while the other place's lock is
+//!   held. Holding it, a leftover socket is stale
 //!   and is removed before binding.
-//! - **Socket:** [`context_api::daemon::socket_path_in`]: in the store, or
-//!   in a private runtime directory when the store path is long or others
-//!   can write to the store; created with mode 0600 under umask 0077, in a
+//! - **Socket:** [`context_api::daemon::daemon_candidates_with`]: in the
+//!   store, or in a private runtime directory (with the lock and the log)
+//!   when the store path is long or others can write to the store; created with mode 0600 under umask 0077, in a
 //!   directory that only the daemon's user can write to; connections from
 //!   other uids are dropped on accept.
 //! - **No file access:** the session has no `allow_fs` and refuses graph
@@ -27,7 +29,7 @@
 //!   an unforced `shutdown` then keep the daemon running (admitting again,
 //!   the error in `status`) and retry later, while a forced shutdown exits
 //!   and logs the graphs it could not save.
-//! - **Log:** `<store>/.daemon.log` (mode 0600) records requests by kind,
+//! - **Log:** `<store>/.daemon.log` or the log outside the store (mode 0600) records requests by kind,
 //!   graph, size and tenant public id, never input text, headers or
 //!   secrets.
 
@@ -40,7 +42,6 @@ use std::{
     io,
     os::unix::fs::{
         FileTypeExt,
-        MetadataExt,
         OpenOptionsExt,
         PermissionsExt,
     },
@@ -54,10 +55,11 @@ use std::{
 use context_api::{
     daemon::{
         BinaryIdentity,
+        check_private_dir,
         create_store,
-        lock_path,
-        log_path,
-        socket_path_with,
+        daemon_candidates,
+        daemon_candidates_with,
+        DaemonPaths,
     },
     host::{
         Caller,
@@ -180,6 +182,10 @@ impl DaemonConfig {
         config.render_cap = server.render_cap;
         config.keepalive = server.keepalive;
         config.static_dir = server.static_dir.clone();
+        if let Some((runtime, tmp)) = &server.socket_dirs {
+            config.runtime_dir = runtime.clone();
+            config.fallback_dir = Some(tmp.clone());
+        }
         config
     }
 
@@ -272,15 +278,35 @@ impl DaemonArgs {
     }
 }
 
-/// Open `<store>/.daemon.log` for appending (mode 0600), creating the
-/// store if needed.
+/// Open the daemon log of `store` (see [`daemon_candidates_with`]) for
+/// appending (mode 0600), creating the store and, when the log is outside
+/// it, its private directory if needed.
 pub fn open_log(store: &Path) -> io::Result<File> {
     create_store(store)?;
+    open_paths_log(daemon_candidates(store))
+}
+
+/// [`open_log`] with an explicit `runtime` directory and base `tmp` of the
+/// fallback directory.
+pub fn open_log_with(
+    store: &Path,
+    runtime: Option<&Path>,
+    tmp: &Path,
+) -> io::Result<File> {
+    create_store(store)?;
+    open_paths_log(daemon_candidates_with(store, runtime, tmp))
+}
+
+fn open_paths_log(candidates: Result<Vec<DaemonPaths>, context_api::ApiError>) -> io::Result<File> {
+    let paths = candidates
+        .map_err(|err| io::Error::other(err.to_string()))?
+        .swap_remove(0);
+    paths.prepare()?;
     OpenOptions::new()
         .create(true)
         .append(true)
         .mode(0o600)
-        .open(log_path(store))
+        .open(&paths.log)
 }
 
 fn current_uid() -> u32 {
@@ -288,26 +314,21 @@ fn current_uid() -> u32 {
     unsafe { libc::getuid() }
 }
 
-/// Refuse a socket directory that another user could write to (and so
-/// replace the socket in).
-fn check_socket_dir(dir: &Path) -> Result<(), Error> {
-    let meta = std::fs::metadata(dir)?;
-    if meta.uid() != current_uid() {
-        return Err(Error::Config(format!(
-            "the socket directory {} belongs to uid {}, not to this user",
-            dir.display(),
-            meta.uid()
-        )));
+/// Whether another daemon holds the lock at `path`, which is never created
+/// and never followed (a symlink there counts as no lock).
+fn other_lock_held(path: &Path) -> Result<bool, Error> {
+    let file = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+        // A symlink is no lock of ours: someone planted it.
+        Err(err) if err.raw_os_error() == Some(libc::ELOOP) => return Ok(false),
+        Err(err) => return Err(err.into()),
+    };
+    match FileExt::try_lock_shared(&file) {
+        Ok(()) => Ok(false),
+        Err(err) if err.kind() == fs2::lock_contended_error().kind() => Ok(true),
+        Err(err) => Err(err.into()),
     }
-    if meta.mode() & 0o022 != 0 {
-        return Err(Error::Config(format!(
-            "the socket directory {} is writable by other users (mode {:o}); restrict it, e.g. `chmod go-w {}`",
-            dir.display(),
-            meta.mode() & 0o7777,
-            dir.display()
-        )));
-    }
-    Ok(())
 }
 
 /// Bind `socket` with mode 0600: umask 0077 during `bind`, so the socket is
@@ -370,32 +391,41 @@ pub struct Daemon {
 }
 
 impl Daemon {
-    /// Take the store's daemon lock, check the socket directory, remove a
-    /// stale socket and bind a new one.
+    /// Take the store's daemon lock (and check that no daemon holds the
+    /// lock of the other place), check the daemon directory, remove a stale
+    /// socket and bind a new one.
     pub async fn bind(config: DaemonConfig) -> Result<Self, Error> {
         create_store(&config.store_dir)?;
         let store = config.store_dir.canonicalize()?;
         // Before the lock file: a store whose socket path cannot work
-        // leaves no `.daemon.lock` behind.
+        // leaves no lock file behind.
         let tmp = config.fallback_dir.as_deref().unwrap_or(Path::new("/tmp"));
-        let socket = socket_path_with(&store, config.runtime_dir.as_deref(), tmp)
+        let mut candidates = daemon_candidates_with(&store, config.runtime_dir.as_deref(), tmp)
             .map_err(|err| Error::Daemon(ErrorResponse::from(&err)))?;
-        let lock_file = lock_path(&store);
+        let paths = candidates.remove(0);
+        paths.prepare().map_err(|err| Error::Config(err.to_string()))?;
         let lock = OpenOptions::new()
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
             .mode(0o600)
-            .open(&lock_file)?;
+            .open(&paths.lock)?;
         if lock.try_lock_exclusive().is_err() {
-            return Err(Error::AlreadyRunning(store, lock_file));
+            return Err(Error::AlreadyRunning(store, paths.lock));
         }
-        let dir = socket.parent().unwrap_or(&store);
-        if dir != store {
+        // A `chmod` of the store since another daemon started moved the
+        // primary place: that daemon holds the lock of the other one.
+        for other in &candidates {
+            if other_lock_held(&other.lock)? {
+                return Err(Error::AlreadyRunning(store, other.lock.clone()));
+            }
+        }
+        let socket = paths.socket.clone();
+        if let Some(dir) = socket.parent().filter(|dir| *dir != store) {
             create_store(dir)?;
+            check_private_dir(dir).map_err(|err| Error::Config(err.to_string()))?;
         }
-        check_socket_dir(dir)?;
         match std::fs::symlink_metadata(&socket) {
             Ok(meta) if meta.file_type().is_socket() => {
                 // Its daemon is gone: we hold the lock.
@@ -415,6 +445,7 @@ impl Daemon {
         server.store_dir = store;
         let state = AppState::build(server, DaemonSetup {
             socket: socket.clone(),
+            log: paths.log,
             timing: config.timing.clone(),
             idle_exit: config.idle_exit,
             max_queued_per_tenant: config.max_queued_per_tenant,

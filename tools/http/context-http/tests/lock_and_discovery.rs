@@ -489,10 +489,10 @@ fn chmod(
 }
 
 /// A store that others can write to (a codespace's `/workspaces`) works:
-/// the socket goes to the private runtime directory, the lock and the log
-/// stay in the store.
+/// the socket, lock and log go to the private runtime directory and the
+/// store keeps no daemon file.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_store_that_others_can_write_to_gets_its_socket_in_the_runtime_dir() {
+async fn a_store_that_others_can_write_to_keeps_no_daemon_file() {
     let dir = tempfile::tempdir().unwrap();
     let runtime = dir.path().join("run");
     std::fs::DirBuilder::new().mode(0o700).create(&runtime).unwrap();
@@ -503,14 +503,56 @@ async fn a_store_that_others_can_write_to_gets_its_socket_in_the_runtime_dir() {
     let mut config = DaemonConfig::new(&store);
     config.runtime_dir = Some(runtime.clone());
     let daemon = TestDaemon::start_in(dir, config).await;
-    assert!(daemon.sock.0.starts_with(runtime.join("context-engine")), "{}", daemon.sock.0.display());
+    let outside = runtime.join("context-engine");
+    assert!(daemon.sock.0.starts_with(&outside), "{}", daemon.sock.0.display());
     daemon.sock.ready().await;
     assert_eq!(mode(&daemon.sock.0), 0o600);
-    assert_eq!(mode(&runtime.join("context-engine")), 0o700);
-    assert_eq!(files(&store), [".daemon.lock"]);
-    context_http::open_log(&store).unwrap();
-    assert_eq!(files(&store), [".daemon.lock", ".daemon.log"]);
+    assert_eq!(mode(&outside), 0o700);
+    assert_eq!(files(&store), Vec::<String>::new());
+    let name = daemon.sock.0.file_stem().unwrap().to_str().unwrap().to_string();
+    assert_eq!(files(&outside), [format!("{name}.lock"), format!("{name}.sock")]);
+    context_http::open_log_with(&store, Some(&runtime), Path::new("/nonexistent")).unwrap();
+    assert_eq!(files(&store), Vec::<String>::new());
+    assert_eq!(mode(&outside.join(format!("{name}.log"))), 0o600);
     daemon.stop().await;
+}
+
+/// Another user with write access to a shared store cannot make the daemon
+/// append its log to a file of someone else by planting a symlink where the
+/// log or the lock would be.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn planted_symlinks_in_a_shared_store_are_not_followed() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("run");
+    std::fs::DirBuilder::new().mode(0o700).create(&runtime).unwrap();
+    let store = dir.path().join("store");
+    std::fs::create_dir(&store).unwrap();
+    chmod(&store, 0o777);
+    let victim = dir.path().join("bashrc");
+    std::fs::write(&victim, "victim\n").unwrap();
+    for name in [".daemon.log", ".daemon.lock", ".daemon.start.lock"] {
+        std::os::unix::fs::symlink(&victim, store.join(name)).unwrap();
+    }
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_context-http"))
+        .args(["daemon", "run", "--store"])
+        .arg(&store)
+        .env("XDG_RUNTIME_DIR", &runtime)
+        .env_remove("RUST_LOG")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("daemon process starts");
+    let socket = socket_path_in(&store, Some(&runtime)).unwrap();
+    Sock(socket.clone()).ready().await;
+    terminate(&child);
+    assert!(wait_exit(&mut child).success());
+
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "victim\n");
+    assert_eq!(files(&store), [".daemon.lock", ".daemon.log", ".daemon.start.lock"]);
+    let log = std::fs::read_to_string(socket.with_extension("log")).unwrap();
+    assert!(log.contains("daemon listening"), "{log}");
 }
 
 /// Without `$XDG_RUNTIME_DIR` the fallback directory is created with mode
@@ -572,6 +614,103 @@ async fn a_client_finds_a_daemon_whose_store_changed_mode() {
     daemon.stop().await;
 }
 
+/// Without `$XDG_RUNTIME_DIR`, a `chmod` of the store in either direction
+/// while the daemon runs hides neither the daemon from a client nor from
+/// `serve`, and no second daemon starts for the store.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_chmod_of_the_store_does_not_hide_the_daemon() {
+    for (before, after) in [(0o700, 0o777), (0o777, 0o700)] {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("tmp");
+        std::fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
+        let store = dir.path().join("store");
+        std::fs::create_dir(&store).unwrap();
+        chmod(&store, before);
+        let mut config = DaemonConfig::new(&store);
+        config.runtime_dir = None;
+        config.fallback_dir = Some(base.clone());
+        let daemon = TestDaemon::start_in(dir, config.clone()).await;
+        let sock = daemon.sock.clone();
+        sock.ready().await;
+        chmod(&store, after);
+
+        let dirs = (None, base.clone());
+        let found = {
+            let (store, dirs) = (store.clone(), dirs.clone());
+            tokio::task::spawn_blocking(move || {
+                let mut options =
+                    context_api::connect::ConnectOptions::new(&store, "test", context_api::TenantKind::Cli);
+                options.daemon = context_api::connect::DaemonMode::Connect;
+                options.socket_dirs = Some(dirs);
+                context_api::connect::connect(options).map(|connection| match connection.route() {
+                    context_api::connect::Route::Daemon { socket, .. } => socket.clone(),
+                    other => panic!("{other:?}"),
+                })
+            })
+            .await
+            .unwrap()
+        };
+        assert_eq!(found.unwrap_or_else(|err| panic!("{before:o} to {after:o}: {err}")), sock.0);
+
+        let mut server = ServerConfig::new(&store);
+        server.addr = "127.0.0.1:0".parse().unwrap();
+        server.token = Some("t".into());
+        server.socket_dirs = Some(dirs);
+        let (stop, stopped) = oneshot::channel::<()>();
+        let attached = tokio::spawn(context_http::serve(server, async move {
+            let _ = stopped.await;
+        }));
+        let start = Instant::now();
+        let status = loop {
+            let status = sock.status().await;
+            if !status["listeners"].as_array().unwrap().is_empty() {
+                break status;
+            }
+            assert!(start.elapsed() < WAIT, "serve did not attach ({before:o} to {after:o})");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        assert_eq!(status["tokens"][0]["name"], "default", "{status:#}");
+        stop.send(()).unwrap();
+        attached.await.unwrap().unwrap_or_else(|err| panic!("{err}"));
+        daemon.stop().await;
+    }
+}
+
+/// A daemon refuses to start while a daemon holds the lock of the other
+/// place (the store was made private or shared since).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_daemon_refuses_when_the_other_places_lock_is_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("tmp");
+    std::fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
+    let store = dir.path().join("store");
+    std::fs::create_dir(&store).unwrap();
+    let mut config = DaemonConfig::new(&store);
+    config.runtime_dir = None;
+    config.fallback_dir = Some(base.clone());
+
+    for mode in [0o700, 0o777] {
+        chmod(&store, mode);
+        let candidates =
+            context_api::daemon::daemon_candidates_with(&store, None, &base).unwrap();
+        // The lock of the place that is not the primary.
+        let other = &candidates[1].lock;
+        std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+        chmod(other.parent().unwrap(), 0o700);
+        let lock = std::fs::File::create(other).unwrap();
+        lock.try_lock_exclusive().unwrap();
+        match Daemon::bind(config.clone()).await {
+            Err(Error::AlreadyRunning(_, path)) => assert_eq!(&path, other, "mode {mode:o}"),
+            Err(other) => panic!("mode {mode:o}: {other}"),
+            Ok(_) => panic!("mode {mode:o}: a second daemon must not start"),
+        }
+        drop(lock);
+        assert!(!candidates[0].socket.exists(), "no socket was bound");
+        let daemon = TestDaemon::start_in(tempfile::tempdir().unwrap(), config.clone()).await;
+        daemon.stop().await;
+    }
+}
+
 /// `binary_replaced` follows the file the daemon watches, on `/health`,
 /// `hello` and `status`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -608,15 +747,12 @@ async fn a_configuration_error_is_logged_once() {
     let dir = tempfile::tempdir().unwrap();
     let store = dir.path().join("store");
     std::fs::create_dir(&store).unwrap();
-    chmod(&store, 0o777);
-    let runtime = dir.path().join("run");
-    std::fs::create_dir(&runtime).unwrap();
-    std::fs::create_dir(runtime.join("context-engine")).unwrap();
-    chmod(&runtime.join("context-engine"), 0o777);
+    chmod(&store, 0o700);
+    std::fs::write(store.join(".daemon.sock"), "").unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_context-http"))
         .args(["daemon", "run", "--store"])
         .arg(&store)
-        .env("XDG_RUNTIME_DIR", &runtime)
+        .env_remove("XDG_RUNTIME_DIR")
         .env_remove("RUST_LOG")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -626,7 +762,7 @@ async fn a_configuration_error_is_logged_once() {
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stderr.is_empty(), "{}", String::from_utf8_lossy(&output.stderr));
     let log = std::fs::read_to_string(store.join(".daemon.log")).unwrap();
-    assert_eq!(log.matches("writable by other users").count(), 1, "{log}");
+    assert_eq!(log.matches("is not a socket").count(), 1, "{log}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

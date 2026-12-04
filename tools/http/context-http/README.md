@@ -216,23 +216,29 @@ curl -s --unix-socket .context-engine/.daemon.sock http://localhost/v1/status | 
 
 `context-cli daemon start` spawns `daemon run` of the host binary (`context-cli`
 or `context-http`, see the CLI README); `context-http daemon run` runs it in the
-foreground. Its logs go to `<store>/.daemon.log`.
+foreground. Its logs go to `<store>/.daemon.log` (see below when the store is
+not private).
 
 - One daemon per store: it holds an exclusive flock on
   `<store>/.daemon.lock` for its whole life; a second one exits with
-  `a daemon already runs`. A socket left by a killed daemon is removed by
-  the next one.
+  `a daemon already runs`, also when a daemon holds the lock of the other
+  place (below). A socket left by a killed daemon is removed by the next
+  one.
 - Socket `<store>/.daemon.sock`, or
   `$XDG_RUNTIME_DIR/context-engine/<sha256(store)[..16]>.sock` when that
   path does not fit a socket address or other users can write to the store
   (not owned by the user, or mode `& 022`); without `$XDG_RUNTIME_DIR` the
   latter case uses `/tmp/context-engine-<uid>/` (created with mode 0700)
-  (`context_api::daemon::socket_path`). The lock and the log stay in the
-  store. Stores are created with mode 0700 on every path. Exit code 75
+  (`context_api::daemon::socket_path`). In that case the lock, the client's
+  start lock and the log move there too, named like the socket
+  (`<hash>.lock`, `<hash>.start.lock`, `<hash>.log`), so another user cannot
+  plant a symlink for the daemon to follow; a private store keeps all four
+  files in itself. Clients, `serve` and new daemons look at both places, so a
+  `chmod` of the store while a daemon runs hides nothing. Stores are created with mode 0700 on every path. Exit code 75
   (`EXIT_ALREADY_RUNNING`) means another daemon holds the lock, 1 any other
   failure. `/v1/health`, `hello` and `status` report `binary_replaced`: the
   daemon's executable was replaced (e.g. by `cargo install`) since it
-  started. Mode 0600 (bound under umask 0077); the daemon refuses a socket directory
+  started. Mode 0600 (bound under umask 0077); the daemon refuses a daemon directory
   that other users can write to, and drops connections of other uids.
 - No file access: `{"kind":"file"}` inputs and graph references by path are
   refused; clients read files and send text.

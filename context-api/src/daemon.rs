@@ -3,10 +3,15 @@
 //! compute the same paths without reading any state file:
 //!
 //! ```text
-//! <store>/.daemon.lock   flock held by the daemon for its whole life
-//! <store>/.daemon.sock   its Unix socket (or under $XDG_RUNTIME_DIR, below)
-//! <store>/.daemon.log    its log
+//! <store>/.daemon.lock        flock held by the daemon for its whole life
+//! <store>/.daemon.start.lock  flock held while a client starts the daemon
+//! <store>/.daemon.sock        its Unix socket
+//! <store>/.daemon.log         its log
 //! ```
+//!
+//! When the store is not private (another user can write to it), all four
+//! are instead `<hash>.lock`, `.start.lock`, `.sock` and `.log` in a
+//! private directory outside the store ([`daemon_candidates_with`]).
 
 use std::{
     io,
@@ -27,19 +32,10 @@ use crate::error::ApiError;
 pub const LOCK_FILE: &str = ".daemon.lock";
 pub const SOCKET_FILE: &str = ".daemon.sock";
 pub const LOG_FILE: &str = ".daemon.log";
+pub const START_LOCK_FILE: &str = ".daemon.start.lock";
 
 /// Size of `sun_path` on Linux; a socket path needs its bytes plus a NUL.
 pub const SUN_PATH_LEN: usize = 108;
-
-/// The single-instance lock of the store's daemon.
-pub fn lock_path(store: &Path) -> PathBuf {
-    store.join(LOCK_FILE)
-}
-
-/// The daemon's log.
-pub fn log_path(store: &Path) -> PathBuf {
-    store.join(LOG_FILE)
-}
 
 /// Exit code of `daemon run` when another daemon holds the store's lock
 /// (`EX_TEMPFAIL`): the only failure a client retries.
@@ -124,80 +120,128 @@ impl BinaryIdentity {
     }
 }
 
-/// The daemon socket of `store` (which must exist): the first of
-/// [`socket_candidates`].
-pub fn socket_path(store: &Path) -> Result<PathBuf, ApiError> {
+/// The files of one place where a store's daemon may live.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DaemonPaths {
+    pub socket: PathBuf,
+    /// The single-instance lock of the daemon.
+    pub lock: PathBuf,
+    /// The lock that serializes clients starting the daemon.
+    pub start_lock: PathBuf,
+    pub log: PathBuf,
+    /// The directory outside the store that holds some of these files.
+    private_dir: Option<PathBuf>,
+}
+
+impl DaemonPaths {
+    /// Create the directory outside the store that holds these files (mode
+    /// 0700) and refuse one that another user owns or can write to: nobody
+    /// else can then replace a file in it, or plant a symlink for the
+    /// daemon or a client to follow. The store itself is left alone.
+    pub fn prepare(&self) -> io::Result<()> {
+        match &self.private_dir {
+            Some(dir) => {
+                create_store(dir)?;
+                check_private_dir(dir)
+            },
+            None => Ok(()),
+        }
+    }
+}
+
+/// Refuse `dir` unless this user owns it and nobody else can write to it.
+pub fn check_private_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(dir)?;
+        if meta.uid() != current_uid() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("the daemon directory {} belongs to uid {}, not to this user", dir.display(), meta.uid()),
+            ));
+        }
+        if meta.mode() & 0o022 != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "the daemon directory {} is writable by other users (mode {:o}); restrict it, e.g. `chmod go-w {}`",
+                    dir.display(),
+                    meta.mode() & 0o7777,
+                    dir.display()
+                ),
+            ));
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        Ok(())
+    }
+}
+
+/// The places a daemon of `store` (which must exist) may live, the one a
+/// new daemon uses first (see [`daemon_candidates_with`]). `XDG_RUNTIME_DIR`
+/// is read from the environment, the fallback base is `/tmp`.
+pub fn daemon_candidates(store: &Path) -> Result<Vec<DaemonPaths>, ApiError> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR")
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from);
-    socket_path_in(store, runtime.as_deref())
+    daemon_candidates_with(store, runtime.as_deref(), Path::new("/tmp"))
 }
 
-/// Every socket path a daemon of `store` may use, the one a new daemon
-/// binds first (see [`socket_path_in`]); a client looks for a running
-/// daemon at all of them, so a `chmod` of the store while a daemon runs
-/// does not hide it.
-pub fn socket_candidates(store: &Path) -> Result<Vec<PathBuf>, ApiError> {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
-        .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from);
-    socket_candidates_with(store, runtime.as_deref(), Path::new("/tmp"))
+/// The place where a new daemon of `store` goes: the first of
+/// [`daemon_candidates`].
+pub fn daemon_paths(store: &Path) -> Result<DaemonPaths, ApiError> {
+    daemon_candidates(store).map(|mut paths| paths.swap_remove(0))
 }
 
-/// [`socket_path`] with an explicit runtime directory, and `/tmp` as the
-/// fallback base (see [`socket_path_with`]).
-pub fn socket_path_in(
-    store: &Path,
-    runtime: Option<&Path>,
-) -> Result<PathBuf, ApiError> {
-    socket_path_with(store, runtime, Path::new("/tmp"))
-}
-
-/// [`socket_path_in`] with an explicit base `tmp` of the fallback
-/// directory. The socket is `<canonical store>/.daemon.sock` if the store
-/// is private (owned by this user, not writable by group or others) and
-/// the path fits `sun_path`. Otherwise it is
-/// `<runtime>/context-engine/<first 16 hex digits of sha256(canonical
-/// store)>.sock`; without a runtime directory, a store that is not private
-/// uses `<tmp>/context-engine-<uid>/<same name>`. The daemon creates these
-/// directories with mode 0700 and refuses one that another user owns or
-/// can write to. A private store whose path is too long and no runtime
-/// directory is an error with hints.
-pub fn socket_path_with(
+/// Both places a daemon of `store` may live, with explicit `runtime` and
+/// `tmp` (the base of the fallback directory), the primary first.
+///
+/// *In the store*: `.daemon.lock`, `.daemon.start.lock`, `.daemon.log` and
+/// the socket `.daemon.sock` (if its path fits `sun_path`; else the socket
+/// of the other place). *Outside*: `<runtime>/context-engine/` or, without
+/// a runtime directory, `<tmp>/context-engine-<uid>/`, with `<first 16 hex
+/// digits of sha256(canonical store)>` plus `.sock`, `.lock`,
+/// `.start.lock` or `.log`. A store that only this user can change (see
+/// [`is_private`]) keeps its files in the store and is the primary; any
+/// other store moves everything to the directory outside, where no other
+/// user can plant a symlink or replace a file. Clients and new daemons
+/// look at both places, so a `chmod` of the store while a daemon runs does
+/// not hide it, or let a second one start. A private store whose socket
+/// path is too long and no runtime directory is an error with hints.
+pub fn daemon_candidates_with(
     store: &Path,
     runtime: Option<&Path>,
     tmp: &Path,
-) -> Result<PathBuf, ApiError> {
-    socket_candidates_with(store, runtime, tmp).map(|mut paths| paths.swap_remove(0))
-}
-
-/// [`socket_candidates`] with explicit `runtime` and `tmp` (primary first).
-pub fn socket_candidates_with(
-    store: &Path,
-    runtime: Option<&Path>,
-    tmp: &Path,
-) -> Result<Vec<PathBuf>, ApiError> {
+) -> Result<Vec<DaemonPaths>, ApiError> {
     let store = store.canonicalize()?;
     let private = is_private(&store)?;
+    let digest = Sha256::digest(store.as_os_str().as_encoded_bytes());
+    let name: String = digest[..8].iter().map(|byte| format!("{byte:02x}")).collect();
+    let dir = match runtime {
+        Some(runtime) => runtime.join("context-engine"),
+        None => tmp.join(format!("context-engine-{}", current_uid())),
+    };
+    let outside = DaemonPaths {
+        socket: dir.join(format!("{name}.sock")),
+        lock: dir.join(format!("{name}.lock")),
+        start_lock: dir.join(format!("{name}.start.lock")),
+        log: dir.join(format!("{name}.log")),
+        private_dir: Some(dir),
+    };
     let socket = store.join(SOCKET_FILE);
-    let inside = (socket.as_os_str().len() < SUN_PATH_LEN).then_some(socket.clone());
-    let outside = if runtime.is_some() || !private {
-        let digest = Sha256::digest(store.as_os_str().as_encoded_bytes());
-        let name: String = digest[..8].iter().map(|byte| format!("{byte:02x}")).collect();
-        let dir = match runtime {
-            Some(runtime) => runtime.join("context-engine"),
-            None => tmp.join(format!("context-engine-{}", current_uid())),
-        };
-        Some(dir.join(format!("{name}.sock")))
-    } else {
-        None
+    let fits = socket.as_os_str().len() < SUN_PATH_LEN;
+    let inside = DaemonPaths {
+        socket: if fits { socket.clone() } else { outside.socket.clone() },
+        lock: store.join(LOCK_FILE),
+        start_lock: store.join(START_LOCK_FILE),
+        log: store.join(LOG_FILE),
+        private_dir: (!fits).then(|| outside.private_dir.clone()).flatten(),
     };
-    let paths: Vec<PathBuf> = if private {
-        inside.into_iter().chain(outside).collect()
-    } else {
-        outside.into_iter().chain(inside).collect()
-    };
-    if paths.is_empty() {
+    if private && !fits && runtime.is_none() {
         return Err(ApiError::DaemonUnavailable {
             store: store.display().to_string(),
             reason: format!(
@@ -212,7 +256,64 @@ pub fn socket_candidates_with(
             ],
         });
     }
-    Ok(paths)
+    Ok(if private { vec![inside, outside] } else { vec![outside, inside] })
+}
+
+/// The daemon socket of `store` (which must exist): that of the first of
+/// [`daemon_candidates`].
+pub fn socket_path(store: &Path) -> Result<PathBuf, ApiError> {
+    daemon_paths(store).map(|paths| paths.socket)
+}
+
+/// Every socket path a daemon of `store` may use, the one a new daemon
+/// binds first (see [`daemon_candidates_with`]).
+pub fn socket_candidates(store: &Path) -> Result<Vec<PathBuf>, ApiError> {
+    daemon_candidates(store).map(sockets)
+}
+
+/// [`socket_path`] with an explicit runtime directory, and `/tmp` as the
+/// fallback base (see [`socket_path_with`]).
+pub fn socket_path_in(
+    store: &Path,
+    runtime: Option<&Path>,
+) -> Result<PathBuf, ApiError> {
+    socket_path_with(store, runtime, Path::new("/tmp"))
+}
+
+/// [`socket_path`] with an explicit `runtime` and base `tmp` of the
+/// fallback directory (see [`daemon_candidates_with`]). The daemon creates
+/// the directory outside the store with mode 0700 and refuses one that
+/// another user owns or can write to.
+pub fn socket_path_with(
+    store: &Path,
+    runtime: Option<&Path>,
+    tmp: &Path,
+) -> Result<PathBuf, ApiError> {
+    daemon_candidates_with(store, runtime, tmp).map(|mut paths| paths.swap_remove(0).socket)
+}
+
+/// The log of `candidates` that was written last, if any exists: where the
+/// daemon that runs (or ran last) logs.
+pub fn newest_log(candidates: Vec<DaemonPaths>) -> Option<PathBuf> {
+    candidates
+        .into_iter()
+        .filter_map(|paths| {
+            let modified = std::fs::metadata(&paths.log).and_then(|meta| meta.modified()).ok()?;
+            Some((modified, paths.log))
+        })
+        .max()
+        .map(|(_, log)| log)
+}
+
+/// The distinct sockets of `candidates`, in order.
+pub fn sockets(candidates: Vec<DaemonPaths>) -> Vec<PathBuf> {
+    let mut sockets: Vec<PathBuf> = Vec::new();
+    for paths in candidates {
+        if !sockets.contains(&paths.socket) {
+            sockets.push(paths.socket);
+        }
+    }
+    sockets
 }
 
 /// The uid of this process.
@@ -297,14 +398,14 @@ mod tests {
             let shared = store_with_mode(mode);
             let socket = socket_path_with(shared.path(), Some(runtime), tmp).unwrap();
             assert_eq!(socket.parent().unwrap(), runtime.join("context-engine"), "mode {mode:o}");
-            let all = socket_candidates_with(shared.path(), Some(runtime), tmp).unwrap();
+            let all = sockets(daemon_candidates_with(shared.path(), Some(runtime), tmp).unwrap());
             assert_eq!(
                 all,
                 [socket, shared.path().canonicalize().unwrap().join(SOCKET_FILE)],
                 "the client also looks in the store"
             );
         }
-        let all = socket_candidates_with(private.path(), Some(runtime), tmp).unwrap();
+        let all = sockets(daemon_candidates_with(private.path(), Some(runtime), tmp).unwrap());
         assert_eq!(all[0], inside);
         assert_eq!(all.len(), 2, "{all:?}");
     }
@@ -327,6 +428,57 @@ mod tests {
         chmod(&long, 0o700);
         chmod(shared.path(), 0o700);
         assert!(socket_path_with(&long, None, tmp.path()).is_err());
+    }
+
+    #[test]
+    fn a_store_that_others_can_write_to_keeps_no_daemon_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let runtime = tmp.path().join("run");
+        let outside = runtime.join("context-engine");
+
+        let shared = store_with_mode(0o777);
+        let store = shared.path().canonicalize().unwrap();
+        let all = daemon_candidates_with(&store, Some(&runtime), tmp.path()).unwrap();
+        let name = all[0].socket.file_stem().unwrap().to_str().unwrap().to_string();
+        assert_eq!(name.len(), 16);
+        assert_eq!(all[0].socket, outside.join(format!("{name}.sock")));
+        assert_eq!(all[0].lock, outside.join(format!("{name}.lock")));
+        assert_eq!(all[0].start_lock, outside.join(format!("{name}.start.lock")));
+        assert_eq!(all[0].log, outside.join(format!("{name}.log")));
+        assert_eq!(all[1].lock, store.join(LOCK_FILE));
+        assert_eq!(all[1].start_lock, store.join(START_LOCK_FILE));
+        assert_eq!(all[1].log, store.join(LOG_FILE));
+        all[0].prepare().unwrap();
+        assert_eq!(std::fs::metadata(&outside).unwrap().mode() & 0o777, 0o700);
+
+        // A private store keeps everything in itself, and still knows the
+        // place outside.
+        chmod(&store, 0o700);
+        let all = daemon_candidates_with(&store, Some(&runtime), tmp.path()).unwrap();
+        assert_eq!(all[0].lock, store.join(LOCK_FILE));
+        assert_eq!(all[0].log, store.join(LOG_FILE));
+        assert_eq!(all[1].lock, outside.join(format!("{name}.lock")));
+    }
+
+    #[test]
+    fn both_places_are_candidates_without_a_runtime_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fallback = tmp.path().join(format!("context-engine-{}", current_uid()));
+        let store = store_with_mode(0o700);
+        let inside = store.path().canonicalize().unwrap().join(SOCKET_FILE);
+        let all = daemon_candidates_with(store.path(), None, tmp.path()).unwrap();
+        assert_eq!(sockets(all.clone())[0], inside);
+        assert_eq!(all[1].lock.parent(), Some(fallback.as_path()), "a private store is also looked for outside");
+
+        chmod(store.path(), 0o777);
+        let all = daemon_candidates_with(store.path(), None, tmp.path()).unwrap();
+        assert_eq!(all[0].lock.parent(), Some(fallback.as_path()));
+        assert_eq!(all[1].socket, inside);
+
+        // Another user's directory is refused.
+        std::fs::create_dir(&fallback).unwrap();
+        chmod(&fallback, 0o777);
+        assert!(all[0].prepare().is_err());
     }
 
     #[test]

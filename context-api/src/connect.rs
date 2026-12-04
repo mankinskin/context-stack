@@ -10,8 +10,10 @@
 //! | `connect` | the daemon                | `DaemonUnavailable`             |
 //! | `start`   | the daemon                | start it, then use it           |
 //!
-//! "Running" means that `<store>/.daemon.lock` is held (checked before the
-//! socket path is derived). Lock held but the socket does not answer: the
+//! "Running" means that the daemon lock is held (checked before the socket
+//! path is derived): `<store>/.daemon.lock` or, when the store is not
+//! private, the lock in the private directory outside it; both places are
+//! checked ([`crate::daemon::daemon_candidates_with`]). Lock held but the socket does not answer: the
 //! daemon is starting or broken, and the client waits up to the start
 //! timeout, then fails; a lock that becomes free meanwhile means that the
 //! daemon stopped, which is an error too (mode `start` starts a new one).
@@ -23,7 +25,7 @@
 //! registers again and reopens the event channel; requests are resent only
 //! when they cannot have run (see [`crate::client`]).
 //!
-//! **Starting** (mode `start`): under `<store>/.daemon.start.lock` the client
+//! **Starting** (mode `start`): under the start lock (`.daemon.start.lock`, next to the daemon lock) the client
 //! probes again, then spawns `<host> daemon run --store <store>` (the caller's
 //! own binary if it hosts the daemon, else `context-http` next to it, else on
 //! `PATH`) in a new session, with stdin and stdout on `/dev/null`, stderr in
@@ -79,14 +81,14 @@ use crate::{
         RemoteBackend,
     },
     control::DaemonInfo,
+    daemon::DaemonPaths,
 };
 
 /// How long a client waits for a daemon to start or to answer.
 pub const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(10);
 /// In-process loads longer than this print the load-time hint (§6).
 pub const LOAD_HINT_AFTER: Duration = Duration::from_secs(1);
-/// The lock that serializes clients starting the daemon.
-pub const START_LOCK_FILE: &str = ".daemon.start.lock";
+pub use crate::daemon::START_LOCK_FILE;
 /// The daemon host looked up next to the caller and on `PATH`.
 pub const HOST_BINARY: &str = "context-http";
 /// The only environment variables a spawned daemon gets.
@@ -212,6 +214,11 @@ pub struct ConnectOptions {
     /// found next to the caller or on `PATH`.
     #[doc(hidden)]
     pub host: Option<PathBuf>,
+    /// Test hook: the runtime directory (`$XDG_RUNTIME_DIR`) and the base
+    /// of the `context-engine-<uid>` fallback directory (`/tmp`) in which
+    /// the daemon's files are looked for, instead of the environment's.
+    #[doc(hidden)]
+    pub socket_dirs: Option<(Option<PathBuf>, PathBuf)>,
 }
 
 impl ConnectOptions {
@@ -241,6 +248,7 @@ impl ConnectOptions {
             accept_other_protocol: false,
             expect_uid: None,
             host: None,
+            socket_dirs: None,
         }
     }
 }
@@ -539,23 +547,52 @@ pub fn connect(options: ConnectOptions) -> Result<Connection, ErrorResponse> {
     }
 }
 
-/// Whether the store's daemon runs: `<store>/.daemon.lock` is held. A
-/// missing lock file (or store) means no daemon.
+/// Whether the store's daemon runs: its lock is held, in the store or in
+/// the directory outside it. A missing lock file (or store) means no
+/// daemon.
 pub fn daemon_running(store: &Path) -> std::io::Result<bool> {
-    use fs2::FileExt;
-    let file = match std::fs::File::open(crate::daemon::lock_path(store)) {
-        Ok(file) => file,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(err) => return Err(err),
-    };
-    match FileExt::try_lock_shared(&file) {
-        Ok(()) => {
-            let _ = FileExt::unlock(&file);
-            Ok(false)
-        },
-        Err(err) if err.kind() == fs2::lock_contended_error().kind() => Ok(true),
-        Err(err) => Err(err),
+    any_locked(crate::daemon::daemon_candidates(store))
+}
+
+/// Open a lock file for reading, never through a symlink (someone planted
+/// it: `ELOOP`).
+fn open_lock(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
     }
+    options.open(path)
+}
+
+fn any_locked(candidates: Result<Vec<DaemonPaths>, ApiError>) -> std::io::Result<bool> {
+    use fs2::FileExt;
+    let candidates = match candidates {
+        Ok(candidates) => candidates,
+        // No store, or a socket that cannot exist: no daemon.
+        Err(ApiError::DaemonUnavailable { .. }) => return Ok(false),
+        Err(ApiError::Io(err)) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(std::io::Error::other(err.to_string())),
+    };
+    for paths in candidates {
+        let file = match open_lock(&paths.lock) {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            #[cfg(unix)]
+            Err(err) if err.raw_os_error() == Some(libc::ELOOP) => continue,
+            Err(err) => return Err(err),
+        };
+        match FileExt::try_lock_shared(&file) {
+            Ok(()) => {
+                let _ = FileExt::unlock(&file);
+            },
+            Err(err) if err.kind() == fs2::lock_contended_error().kind() => return Ok(true),
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(false)
 }
 
 /// The in-process session of `options`, configured by the lifetime.
@@ -694,8 +731,7 @@ mod daemon {
         Lifetime,
         Route,
         SPAWN_ENV,
-        START_LOCK_FILE,
-        daemon_running,
+        any_locked,
         in_process,
         response,
     };
@@ -715,12 +751,14 @@ mod daemon {
         },
         control::DaemonInfo,
         daemon::{
+            DaemonPaths,
             EXIT_ALREADY_RUNNING,
+            LOCK_FILE,
             create_store,
-            lock_path,
-            log_path,
-            socket_candidates,
-            socket_path,
+            daemon_candidates,
+            daemon_candidates_with,
+            newest_log,
+            sockets,
         },
     };
 
@@ -803,6 +841,27 @@ mod daemon {
         options.expect_uid.unwrap_or_else(unix::current_uid)
     }
 
+    /// Both places of the store's daemon files, the primary first.
+    fn candidates(options: &ConnectOptions) -> Result<Vec<DaemonPaths>, ApiError> {
+        match &options.socket_dirs {
+            Some((runtime, tmp)) => daemon_candidates_with(&options.store, runtime.as_deref(), tmp),
+            None => daemon_candidates(&options.store),
+        }
+    }
+
+    /// Whether a daemon's lock is held in either place.
+    fn running(options: &ConnectOptions) -> io::Result<bool> {
+        any_locked(candidates(options))
+    }
+
+    /// The daemon lock of the store, for messages.
+    fn lock_text(options: &ConnectOptions) -> String {
+        match candidates(options) {
+            Ok(paths) => paths[0].lock.display().to_string(),
+            Err(_) => options.store.join(LOCK_FILE).display().to_string(),
+        }
+    }
+
     fn store_text(options: &ConnectOptions) -> String {
         options
             .store
@@ -812,9 +871,10 @@ mod daemon {
             .to_string()
     }
 
-    /// The last lines of `.daemon.log`, indented, if there are any.
-    fn log_tail(store: &Path) -> Option<String> {
-        let path = log_path(store);
+    /// The last lines of the daemon log (in either place, the one that was
+    /// written last), indented, if there are any.
+    fn log_tail(options: &ConnectOptions) -> Option<String> {
+        let path = newest_log(candidates(options).ok()?)?;
         let file = File::open(&path).ok()?;
         let lines: Vec<String> = io::BufReader::new(file).lines().map_while(Result::ok).collect();
         let tail = &lines[lines.len().saturating_sub(LOG_TAIL)..];
@@ -839,7 +899,7 @@ mod daemon {
         let store = store_text(options);
         let program = &options.program;
         let mut hints = details;
-        if log && let Some(tail) = log_tail(&options.store) {
+        if log && let Some(tail) = log_tail(options) {
             hints.push(tail);
         }
         hints.push(format!("to run without a daemon: {program} --daemon off …"));
@@ -892,7 +952,7 @@ mod daemon {
             options,
             format!(
                 "the daemon held {} and stopped before it answered",
-                lock_path(&options.store).display()
+                lock_text(options)
             ),
             last.into_iter()
                 .chain([format!("to start it again: {} daemon start, or use --daemon start", options.program)])
@@ -940,15 +1000,15 @@ mod daemon {
         wait: &mut StartWait,
     ) -> Result<Probe, ErrorResponse> {
         let running = |options: &ConnectOptions| {
-            daemon_running(&options.store).map_err(|err| {
-                unavailable(options, format!("cannot check {}: {err}", lock_path(&options.store).display()), Vec::new(), false)
+            running(options).map_err(|err| {
+                unavailable(options, format!("cannot check {}: {err}", lock_text(options)), Vec::new(), false)
             })
         };
         // Lock free: no daemon, and a socket left there is stale.
         if !running(options)? {
             return Ok(Probe::Absent);
         }
-        let sockets = socket_candidates(&options.store).map_err(response)?;
+        let sockets = sockets(candidates(options).map_err(response)?);
         let mut last = None;
         loop {
             // The lock was held: if it is free now, that daemon stopped.
@@ -967,7 +1027,7 @@ mod daemon {
                     options,
                     format!(
                         "the daemon holds {} but does not answer within {} s",
-                        lock_path(&options.store).display(),
+                        lock_text(options),
                         options.start_timeout.as_secs_f64()
                     ),
                     last.into_iter().collect(),
@@ -1019,18 +1079,19 @@ mod daemon {
     }
 
     /// `<host> daemon run --store <store>`: a new session, stdin and stdout
-    /// on `/dev/null`, stderr appended to `.daemon.log`, working directory
+    /// on `/dev/null`, stderr appended to the daemon log, working directory
     /// the store, and only [`SPAWN_ENV`] in its environment.
     fn spawn(
         host: &Path,
         store: &Path,
+        paths: &DaemonPaths,
         options: &ConnectOptions,
     ) -> io::Result<Child> {
         let log = OpenOptions::new()
             .create(true)
             .append(true)
             .mode(0o600)
-            .open(log_path(store))?;
+            .open(&paths.log)?;
         let mut command = std::process::Command::new(host);
         command
             .args(["daemon", "run", "--store"])
@@ -1062,11 +1123,10 @@ mod daemon {
     /// Take the start lock (other clients may start the daemon meanwhile).
     fn start_lock(
         options: &ConnectOptions,
-        store: &Path,
+        path: &Path,
         deadline: Instant,
         wait: &mut StartWait,
     ) -> Result<File, ErrorResponse> {
-        let path = store.join(START_LOCK_FILE);
         let file = OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -1108,18 +1168,22 @@ mod daemon {
             .store
             .canonicalize()
             .map_err(|err| unavailable(options, format!("cannot resolve the store: {err}"), Vec::new(), false))?;
-        let _start_lock = start_lock(options, &store, deadline, wait)?;
+        let paths = candidates(options).map_err(response)?.swap_remove(0);
+        paths
+            .prepare()
+            .map_err(|err| unavailable(options, format!("cannot use the daemon directory: {err}"), Vec::new(), false))?;
+        let _start_lock = start_lock(options, &paths.start_lock, deadline, wait)?;
         if let Probe::Running(socket, health) = probe(options, deadline, wait)? {
             return Ok((socket, health));
         }
-        let socket = socket_path(&store).map_err(response)?;
+        let socket = paths.socket.clone();
         let host = host(options)?;
         let started = format!("`{} daemon run`", host.display());
         // A daemon exits at once when its lock is taken; the lock is only
         // probed for an instant, so one retry covers that race. Any other
         // failure is a configuration error that a second start repeats.
         for attempt in 0..2 {
-            let mut child = spawn(&host, &store, options).map_err(|err| {
+            let mut child = spawn(&host, &store, &paths, options).map_err(|err| {
                 unavailable(options, format!("cannot start {started}: {err}"), Vec::new(), false)
             })?;
             let pid = child.id();
@@ -1223,7 +1287,7 @@ mod daemon {
             return Err(error);
         }
         let deadline = Instant::now() + options.start_timeout;
-        while daemon_running(&options.store).unwrap_or(false) {
+        while running(options).unwrap_or(false) {
             if Instant::now() >= deadline {
                 return Err(unavailable(
                     options,

@@ -6,14 +6,19 @@
 
 use std::{
     future::Future,
-    path::Path,
+    path::{
+        Path,
+        PathBuf,
+    },
     time::Duration,
 };
 
 use context_api::{
     daemon::{
-        log_path,
-        socket_path,
+        daemon_candidates,
+        daemon_candidates_with,
+        sockets,
+        DaemonPaths,
     },
     Control,
     ControlReply,
@@ -55,18 +60,36 @@ fn unexpected(reply: &ControlReply) -> Error {
     ))
 }
 
-/// Wait for the daemon's socket to answer (the daemon holds the lock a
-/// moment before it listens).
-async fn wait_for(socket: &Path) -> Result<context_api::DaemonStatus, Error> {
+/// Wait for the daemon to answer on one of `sockets` (the daemon holds the
+/// lock a moment before it listens; one started before a `chmod` of the
+/// store is at the other place).
+async fn wait_for(sockets: &[PathBuf]) -> Result<(PathBuf, context_api::DaemonStatus), Error> {
     let deadline = tokio::time::Instant::now() + SOCKET_WAIT;
     loop {
-        match admin::call(socket, Control::Status {}).await {
-            Ok(ControlReply::Status { status }) => return Ok(status),
-            Ok(other) => return Err(unexpected(&other)),
-            Err(error) if tokio::time::Instant::now() >= deadline => return Err(Error::Daemon(error)),
-            Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+        let mut failure = None;
+        for socket in sockets {
+            match admin::call(socket, Control::Status {}).await {
+                Ok(ControlReply::Status { status }) => return Ok((socket.clone(), status)),
+                Ok(other) => return Err(unexpected(&other)),
+                Err(error) => {
+                    failure.get_or_insert(error);
+                },
+            }
+        }
+        match failure {
+            Some(error) if tokio::time::Instant::now() >= deadline => return Err(Error::Daemon(error)),
+            _ => tokio::time::sleep(Duration::from_millis(50)).await,
         }
     }
+}
+
+/// The log of the daemon that answers on `socket`.
+fn log_of(
+    candidates: &[DaemonPaths],
+    socket: &Path,
+) -> PathBuf {
+    let ours = || candidates.iter().filter(|paths| paths.socket == socket);
+    ours().find(|paths| paths.log.exists()).or_else(|| ours().next()).map(|paths| paths.log.clone()).unwrap_or_default()
 }
 
 /// Attach to the running daemon of `config.store_dir` until `shutdown`.
@@ -75,8 +98,12 @@ pub(crate) async fn attach(
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), Error> {
     let store = config.store_dir.canonicalize()?;
-    let socket = socket_path(&store).map_err(|err| Error::Daemon(ErrorResponse::from(&err)))?;
-    let status = wait_for(&socket).await?;
+    let candidates = match &config.socket_dirs {
+        Some((runtime, tmp)) => daemon_candidates_with(&store, runtime.as_deref(), tmp),
+        None => daemon_candidates(&store),
+    }
+    .map_err(|err| Error::Daemon(ErrorResponse::from(&err)))?;
+    let (socket, status) = wait_for(&sockets(candidates.clone())).await?;
     tracing::info!(pid = status.daemon.pid, "attaching to the running daemon");
 
     let call = |control: Control| {
@@ -141,7 +168,7 @@ pub(crate) async fn attach(
     announce(&format!("http://{addr}"), status.daemon.pid, generated.then_some(token.as_str()))?;
     tracing::info!(%addr, "listening through the running daemon");
 
-    let log = tokio::spawn(show_log(log_path(&store)));
+    let log = tokio::spawn(show_log(log_of(&candidates, &socket)));
     let outcome = tokio::select! {
         _ = shutdown => Ok(()),
         outcome = watch(&socket, &addr) => outcome,

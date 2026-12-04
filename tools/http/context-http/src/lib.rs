@@ -58,6 +58,7 @@ use context_api::{
 #[cfg(unix)]
 pub use self::daemon::{
     open_log,
+    open_log_with,
     run_daemon,
     Daemon,
     DaemonArgs,
@@ -118,6 +119,11 @@ pub struct ServerConfig {
     pub static_dir: Option<PathBuf>,
     /// WebSocket ping interval; a peer silent for two intervals is dropped.
     pub keepalive: Duration,
+    /// Test hook: the runtime directory and the base of the fallback
+    /// directory of the daemon's files instead of `$XDG_RUNTIME_DIR` and
+    /// `/tmp`.
+    #[doc(hidden)]
+    pub socket_dirs: Option<(Option<PathBuf>, PathBuf)>,
 }
 
 impl ServerConfig {
@@ -133,6 +139,7 @@ impl ServerConfig {
             cors_origins: Vec::new(),
             static_dir: None,
             keepalive: DEFAULT_KEEPALIVE,
+            socket_dirs: None,
         }
     }
 

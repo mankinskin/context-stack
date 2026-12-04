@@ -344,7 +344,11 @@ fn stop(
             let error = context_api::ErrorResponse::from(&context_api::ApiError::Internal(format!(
                 "the daemon did not exit within {} s; see {}",
                 STOP_WAIT.as_secs(),
-                context_api::daemon::log_path(&cli.store).display()
+                context_api::daemon::daemon_candidates(&cli.store)
+                    .ok()
+                    .and_then(context_api::daemon::newest_log)
+                    .unwrap_or_else(|| cli.store.join(context_api::daemon::LOG_FILE))
+                    .display()
             )));
             return failed(error, format);
         }
