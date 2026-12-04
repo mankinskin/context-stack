@@ -54,7 +54,7 @@ Close the gaps the daemon plan left open:
 | G7 | Two context-http tests retry on `locked` for up to 60 s, because a child spawned by a parallel test holds a copy of a lock fd between fork and exec. The retries would also hide a production bug where `delete` or `new overwrite` answers before the daemon dropped its own fd. A comment in `daemon.rs` claims that awaiting the aborted tasks drops their `Host`, but a running `spawn_blocking` closure keeps it until it returns. | `context-http/tests/lock_and_discovery.rs`, `context-http/src/daemon.rs` |
 | G8 | `target/debug/build/<crate>/<hash>/` keeps one directory per build of each tool test binary (about 160 for `context-http`); the tool crates reached 27 GB. Only `cargo clean -p context-http -p context-cli -p context-mcp -p context-api` frees it. | nightly cargo build-dir layout |
 | G9 | A store directory created in process (`--daemon off`, `create_dir_all` in `context-api/src/store/mod.rs`) inherits the parent's mode or default ACL; under `/workspaces` in a codespace it is `777`. The daemon then refuses it (`check_socket_dir`), so every `--daemon start` client fails until the user runs `chmod go-w`. Only the daemon start path creates the store with `0700` (`connect.rs`, `DirBuilder` in `start`). | `context-api/src/store/mod.rs`, `context-api/src/connect.rs`, `context-api/src/daemon.rs` (`socket_path_in`), `context-http/src/daemon.rs` (`check_socket_dir`) |
-| G10 | Every connection to the daemon reports "the daemon runs version 0.1.0 (build A); this client is version 0.1.0 (build B)", even when all binaries come from one commit: `build_id()` hashes the size and mtime of the *running* executable, and `context-mcp`, `context-cli` and `context-http` are different executables. The CLI prints it on every command, MCP once per connection. | `context-api/src/daemon.rs` (`build_id`), `context-api/src/connect.rs` (version note) |
+| G10 | Every connection to the daemon reports "the daemon runs version 0.1.0 (build A); this client is version 0.1.0 (build B)", even when all binaries come from one commit: `build_id()` hashes the size and mtime of the *running* executable, and `context-mcp`, `context-cli` and `context-http` are different executables. The CLI prints it on every command, MCP once per connection. | `context-api/src/{daemon,connect,control,client}.rs` (`build_id`, version note), `tools/http/context-http/src/{state,routes,daemon}.rs` |
 | G11 | The wait estimate for an exclusive lease ignores its ttl: a lease with `ttl` 2 min is reported as "~5m left" (the exclusive idle time), while `status` already uses the earlier of the two. | `context-api/src/host.rs` (`lease_estimate`, ~line 645, vs. the `status` computation ~line 2643) |
 | G12 | A failed daemon start is reported twice over: (a) `connect::start` spawns the host a second time even when the first exited with a configuration error (the retry is meant for the lock race only); (b) `context-http`'s `main` writes each fatal error both with `tracing::error!` and `eprintln!`, and both go to `.daemon.log`, so each line appears twice per attempt (4 lines in total); (c) the MCP error result carries the log tail in `hint` and again as `hints[0]` (`hint` is the compatibility copy of the first hint). | `context-api/src/connect.rs` (`start`, retry loop), `context-http/src/main.rs`, `context-mcp/src/server.rs` (error result) |
 | G13 | `context_daemon stop` reports `"connected": true` next to `"running": false`: `is_connected()` only checks that a connection object exists, also when it is marked stale. | `context-mcp/src/client.rs` (`is_connected`, `report`) |
@@ -98,8 +98,10 @@ context-cli --store $S list                          # the note again, on every 
 context-cli --store $S daemon stop
 ```
 
-Expected after the fix: no note when the client and the daemon come from
-the same build.
+Expected after the fix: no note while the daemon's binary is unchanged.
+After `cargo install --path tools/http/context-http` (with the daemon
+still running), the next command notes that the daemon's binary was
+replaced.
 
 **G11 (ttl ignored in estimates).**
 
@@ -203,23 +205,49 @@ Line numbers are those of commit `f6df45c` and only guide the search.
   `connect::attach` (`connect.rs` ~1247) compares it with the id of the
   client's own executable (`context-cli` or `context-mcp`). Those are
   always different files, so the note appears on every connection.
-- *Fix.* Compare like with like. Add `build_id_of(path)` (`build_id()`
-  becomes `build_id_of(current_exe)`). In `attach`, compare the daemon's id
-  with `build_id_of(host(&options)?)`, the binary this client would start.
-  When no host is found, compare only the versions. The note then means
-  exactly what it should: "a restart would run a different binary". The
-  new text:
-  > the daemon (pid N) runs an older build than `<host path>`; restart it
-  > with `<program> daemon stop` to use the new one
+- *Purpose of the check.* `PROTOCOL_VERSION` already decides whether a
+  client and a daemon are compatible, and `CARGO_PKG_VERSION` notes a
+  release mismatch. The build check exists for one case only: after
+  `cargo install`, the old daemon keeps running old code (with a public
+  listener it never exits on idle). The client should say "restart the
+  daemon to use the new binary". Comparing ids of different executables
+  cannot answer that, and neither can any per-executable id (size/mtime or
+  the ELF build id). Cargo and rustc expose no build hash at compile time,
+  and a `build.rs` is not wanted.
+- *Fix: the daemon reports whether its binary was replaced* (decided).
+  1. Remove `build_id()` and its uses:
+     - `DaemonInfo.build_id` (`control.rs` ~248);
+     - `Health.build_id` (`client.rs` ~101);
+     - `AppState` (`state.rs` ~394);
+     - `/health` (`routes.rs` ~499);
+     - the test hooks `report_build_id` (context-http `daemon.rs`
+       ~142/251/423, `state.rs` ~279).
 
-  This is preferred over a compile-time id (a `build.rs` with the git
-  commit): that id needs git at build time, misses uncommitted changes and
-  adds a build script to every consumer of `context-api`.
-- *Tests* (`connect.rs` unit tests):
-  - Same host file: no note.
-  - After touching the host file (new mtime): a note.
-  - Different `CARGO_PKG_VERSION` (the `report_build_id`/version test hook):
-    a note.
+     The protocol stays at version 1 (the release has not shipped).
+  2. At startup, the daemon records its executable path (`current_exe()`)
+     and the file's identity (device, inode, size, mtime) in
+     `BinaryIdentity` (`context-api/src/daemon.rs`).
+     `BinaryIdentity::replaced()` stats the path again. It returns true
+     when the path is gone or any of the fields differs. `cargo install`
+     replaces the file, which changes the inode.
+  3. `DaemonInfo` and `Health` get `binary_replaced: bool`
+     (`#[serde(default)]`). It is computed on every `/health`, `hello` and
+     `status`, at the cost of one `stat`.
+  4. `connect::attach` (`connect.rs` ~1247) keeps the version note. In
+     place of the build note, it notes:
+     > the daemon (pid N) runs a binary that was replaced since it started
+     > (`<path>`); restart it with `<program> daemon stop`
+
+     `daemon status` and `context_daemon` show the flag.
+- *Tests.*
+  - `daemon.rs` unit tests on a temporary file: not replaced after
+    recording; replaced after a rename-over, after rewriting it with a new
+    size or mtime, and after removing it.
+  - context-http test with an injected `BinaryIdentity` that points to a
+    temporary file: `/health` reports `binary_replaced: false`, then `true`
+    after the file is replaced.
+  - `connect.rs`: no note for `false`, one note for `true`, and the version
+    note for a different version.
 
 **G11: the estimate ignores the ttl.**
 
@@ -403,7 +431,7 @@ disjoint files and may run in parallel.
 | F5 | 1 | G4 | Remove `deprecated_query_token` and its warning; a `?token=` request is treated as having no token (401). Update the docs that mention the deprecation and the daemon plan's §11. | `context-http/src/routes.rs` (WebSocket auth only), `context-http/tests/*` (the `?token=` tests), the READMEs and `05_MCP.md` lines about it | Haiku 5.5 |
 | F6 | 1 | G7 | A test without child processes (its own test binary, so no parallel test spawns children) that checks, for `delete`, `new` with `overwrite` and `close`, that an exclusive `flock` on the graph file succeeds immediately after the daemon answered. | `context-http/tests/lock_release.rs` (new) | Sonnet 5.5 |
 | F7 | 1 | G8 | Find why each build of the tool test binaries gets a new `build/<crate>/<hash>` directory (changing fingerprint inputs, `RUSTFLAGS`/env differences between runs, or the nightly build-dir layout). Fix the cause in the workspace configuration if possible; else add a documented cleanup command. | `Cargo.toml`, `.cargo/config.toml`, `README.md` (build section) | Sonnet 5.5 |
-| F8 | 2 | G9–G14 | Fix the live-test problems as designed in §2.2 (reproductions in §2.1): G9 one `create_store` (`0700`) for every path, the socket in a private runtime directory when the store is not private, and probing both candidates; G10 `build_id_of(host binary)` instead of the client's own executable; G11 one `Lease::expires_in` for estimates and `status`; G12 exit code `EXIT_ALREADY_RUNNING` (75) gates the retry, no `eprintln!` beside `tracing::error!`, and no `hint` beside `hints` in MCP results; G13 one `State::live()` for `backend()` and `is_connected()`; G14 a pinned-lease set in `RemoteBackend` and `Busy { reason }` with a message per reason. Each with a test that fails before the fix. | `context-api/src/{daemon,connect,host,error,client,session,control}.rs`, `context-api/src/store/mod.rs`, `tools/http/context-http/src/{main,daemon,lib,state}.rs`, `tools/mcp/context-mcp/src/{client,server}.rs`, tests | Sonnet 5.5 |
+| F8 | 2 | G9–G14 | Fix the live-test problems as designed in §2.2 (reproductions in §2.1): G9 one `create_store` (`0700`) for every path, the socket in a private runtime directory when the store is not private, and probing both candidates; G10 remove `build_id`; the daemon reports `binary_replaced` (identity of its executable recorded at start, checked per `/health`/`hello`/`status`); G11 one `Lease::expires_in` for estimates and `status`; G12 exit code `EXIT_ALREADY_RUNNING` (75) gates the retry, no `eprintln!` beside `tracing::error!`, and no `hint` beside `hints` in MCP results; G13 one `State::live()` for `backend()` and `is_connected()`; G14 a pinned-lease set in `RemoteBackend` and `Busy { reason }` with a message per reason. Each with a test that fails before the fix. | `context-api/src/{daemon,connect,host,error,client,session,control}.rs`, `context-api/src/store/mod.rs`, `tools/http/context-http/src/{main,daemon,lib,state,routes}.rs`, `tools/mcp/context-mcp/src/{client,server}.rs`, tests | Sonnet 5.5 |
 | F3 | 3 | G2 | Tenant limit per token (§4.2, Q2). | `context-http/src/{state,mcp,daemon,admin}.rs`, `context-cli/src/args/mod.rs` (`daemon run`/`serve` flag), `context-api/src/control.rs` (`Configure` field, `ErrorKind`), tests | Sonnet 5.5 |
 | F4 | 4 | G3 | `Host::rename_tenant`; `/v1/mcp` renames on `initialize`. | `context-api/src/host.rs` (registry only), `context-http/src/mcp.rs`, tests | Sonnet 5.5 |
 | M | after F4 | — | Fix the findings of the daemon plan's manual check (§9 there); one task per finding, appended here. | as found | by finding |
@@ -430,7 +458,7 @@ context-api`, never a full clean).
 | F5 | `/v1/ws?token=<valid>` without a header is 401; header and subprotocol auth still work; no doc mentions `?token=`. |
 | F6 | The test fails when the daemon answers before dropping its fd (check by temporarily moving the drop after the answer), and passes 50 times in a row. |
 | F7 | Two consecutive `cargo test -p context-http` runs with a one-line source change in between leave one build directory per test binary (or the documented cleanup removes the old ones); measured `du -sh target` before and after. |
-| F8 | Each reproduction of §2.1 shows the expected result, as an automated test: a store created in process has mode `0700`; a `--daemon start` client works on a store that others can write to, with its socket in the private runtime directory, and the daemon still refuses a runtime directory that others can write to or that another user owns; no build note for binaries of one build, a note for a different build; a 2 min exclusive lease reports ≤ 2 min; one start attempt and one log line for a configuration error, and no `hint` beside `hints` in MCP results; `connected: false` after `stop`; no "pinned leases were lost" without pinned leases; the lease `Busy` message names the lease. |
+| F8 | Each reproduction of §2.1 shows the expected result, as an automated test: a store created in process has mode `0700`; a `--daemon start` client works on a store that others can write to, with its socket in the private runtime directory, and the daemon still refuses a runtime directory that others can write to or that another user owns; no build note while the daemon's binary is unchanged, a note after it was replaced; a 2 min exclusive lease reports ≤ 2 min; one start attempt and one log line for a configuration error, and no `hint` beside `hints` in MCP results; `connected: false` after `stop`; no "pinned leases were lost" without pinned leases; the lease `Busy` message names the lease. |
 
 Manual (for a human, after the agents): repeat steps 8, 9 and 14 of the
 daemon plan's §9 and check that a closed chat's tenant disappears from
