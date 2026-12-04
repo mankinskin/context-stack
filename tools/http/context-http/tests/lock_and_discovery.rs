@@ -867,7 +867,7 @@ async fn tenant_secrets_count_only_in_the_authorization_header() {
     sock.lease(&secret, "g", "shared").await;
 
     // In a query string it is not looked at: the WebSocket is anonymous.
-    let mut ws = sock.ws(None, &format!("?token={secret}")).await;
+    let mut ws = sock.ws(None, &format!("?secret={secret}")).await;
     ws.send(Message::Text(json!({ "id": 1, "control": "lease", "graph": "g", "mode": "exclusive" }).to_string().into()))
         .await
         .unwrap();
@@ -944,7 +944,7 @@ async fn the_log_has_no_input_text_or_credentials() {
         .execute(Some(&secret), json!({ "command": "search", "graph": "g", "query": "zebra input" }))
         .await;
     assert_eq!(code, 200, "{reply}");
-    drop(sock.ws(None, "?token=query-credential").await);
+    drop(sock.ws(None, "?secret=query-credential").await);
     let (code, reply) = sock.send("POST", "/v1/daemon/shutdown", Some(&secret), json!({ "force": true })).await;
     assert_eq!(code, 200, "{reply}");
     assert!(wait_exit(&mut child).success());
@@ -1549,7 +1549,7 @@ async fn serve_never_exits_when_idle_and_unlisten_restores_the_idle_exit() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_query_token_still_authenticates_but_is_deprecated_and_never_logged() {
+async fn a_query_token_is_no_credential_and_is_never_logged() {
     let dir = tempfile::tempdir().unwrap();
     let store = dir.path().join("store");
     let mut child = spawn_daemon(&store, &[]);
@@ -1566,19 +1566,24 @@ async fn the_query_token_still_authenticates_but_is_deprecated_and_never_logged(
         .await;
     assert_eq!(code, 200, "{issued}");
 
-    let mut ws = Ws::connect(&format!("ws://{addr}/v1/ws?token=query-token-value")).await;
+    // A valid token in the query string, and no header: no credential.
+    let refused = tokio_tungstenite::connect_async(format!("ws://{addr}/v1/ws?token=query-token-value")).await;
+    match refused {
+        Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {
+            assert_eq!(response.status(), 401);
+        },
+        other => panic!("the query token must be refused with 401, got {:?}", other.map(|(_, r)| r.status())),
+    }
+    // The same token in the header still authenticates.
+    let mut ws = Ws::connect_with(&format!("ws://{addr}/v1/ws"), Some("query-token-value")).await;
     ws.send(json!({ "id": 1, "command": "list" })).await;
     let (_, reply) = ws.until_id(1).await;
     assert!(reply.get("ok").is_some(), "{reply}");
-    assert!(tokio_tungstenite::connect_async(format!("ws://{addr}/v1/ws?token=wrong")).await.is_err());
-    // Only the WebSocket route takes it.
-    assert_eq!(get(&addr, "/v1/graphs?token=query-token-value", None).await.0, 401);
     let (code, reply) = sock.send("POST", "/v1/daemon/shutdown", None, json!({ "force": true })).await;
     assert_eq!(code, 200, "{reply}");
     assert!(wait_exit(&mut child).success());
 
     let log = std::fs::read_to_string(store.join(".daemon.log")).unwrap();
-    assert!(log.contains("deprecated"), "a deprecation warning is logged: {log}");
     for leaked in ["query-token-value", "Bearer"] {
         assert!(!log.contains(leaked), "the log contains {leaked:?}: {log}");
     }

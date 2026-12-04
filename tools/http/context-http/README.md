@@ -85,10 +85,9 @@ daemon with the admin scope.
   `status` and `token list` show names, never values.
 - Credentials travel in `Authorization: Bearer <credential>` (a token, or the
   tenant secret of `hello` afterwards) or, on `/v1/ws` from a browser, in
-  `Sec-WebSocket-Protocol: context.v1, context.bearer.<credential>`. The
-  deprecated `?token=` of `/v1/ws` on a public listener still authenticates a
-  client token and logs a warning (never the value); it is removed in the next
-  release. The socket and the other routes ignore it.
+  `Sec-WebSocket-Protocol: context.v1, context.bearer.<credential>`. A query
+  string never carries a credential: a `token` query parameter is ignored, so
+  a request with only that gets 401 on a public listener.
 - An MCP session of `/v1/mcp` is a tenant bound to the token that created it:
   the `Authorization` header carries the token on every request. The
   `Mcp-Session-Id` header only selects the session. It is not a credential,
@@ -150,7 +149,7 @@ curl -s -H "Authorization: Bearer $CONTEXT_TOKEN" $URL/v1/graphs
 
 Text frames, one JSON message per frame. Authentication: the
 `Authorization: Bearer` header, or the subprotocol `context.bearer.<credential>`
-(browsers); `?token=` is deprecated and will be removed in the next release.
+(browsers). A query string is never a credential.
 
 ```jsonc
 // client → server

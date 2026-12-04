@@ -126,8 +126,8 @@ Text frames, JSON, one message per frame:
 ## 3.7 Security
 
 - Default bind loopback; non-loopback requires `--token`
-  (`Authorization: Bearer`; WebSocket: same header or `?token=` for browser
-  clients).
+  (`Authorization: Bearer`; WebSocket: same header, or
+  `Sec-WebSocket-Protocol` for browser clients).
 - `Input::File` refused unless `--allow-fs DIR`; paths canonicalized and
   required to stay below DIR (no `..`/symlink escape).
 - Body limit (`--max-body`), render/export hard cap, search work budget

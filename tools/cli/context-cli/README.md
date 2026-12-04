@@ -253,8 +253,8 @@ permissions are independent: `query` (queries, `status` and leases), `write`
 (`read`, `create`, `import`, `save`, `close`) and `delete` (`delete`, and
 overwriting with `new`, `create` or `import`). `token revoke NAME` ends the
 token's tenants and refuses the value from then on; `token list` shows names
-and permissions only. Public listeners take the token in `Authorization`; the
-deprecated `?token=` of `/v1/ws` is removed in the next release (see the
+and permissions only. Public listeners take the token in `Authorization` (or, for a browser's
+WebSocket, `Sec-WebSocket-Protocol`; see the
 [context-http README](../../http/context-http/README.md#scopes-and-tokens)).
 
 ### Where commands run

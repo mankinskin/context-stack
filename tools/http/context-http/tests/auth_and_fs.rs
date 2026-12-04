@@ -49,17 +49,11 @@ async fn token_required() {
         .unwrap();
     assert_eq!(health.status(), StatusCode::OK);
 
-    // WebSocket: the header (see public_listener tests for the
-    // subprotocol and the deprecated ?token=)
+    // WebSocket: the header (see public_listener tests for the subprotocol)
     let ws_url = format!("{}/v1/ws", url.replacen("http", "ws", 1));
     assert!(tokio_tungstenite::connect_async(ws_url.as_str())
         .await
         .is_err());
-    assert!(
-        tokio_tungstenite::connect_async(format!("{ws_url}?token=wrong"))
-            .await
-            .is_err()
-    );
     let mut request = ws_url.as_str().into_client_request().unwrap();
     request
         .headers_mut()

@@ -10,9 +10,8 @@
 //! on `/v1/ws` (browsers cannot set headers), in `Sec-WebSocket-Protocol:
 //! context.v1, context.bearer.<credential>`; the server answers with
 //! `context.v1`. A credential is a client token (before `hello` and for
-//! anonymous requests) or a tenant secret (after it). The deprecated
-//! `?token=` of `/v1/ws` still carries a client token on public listeners,
-//! logs a warning (never its value) and will be removed.
+//! anonymous requests) or a tenant secret (after it). A query string never
+//! carries a credential.
 
 use std::{
     collections::HashMap,
@@ -331,24 +330,13 @@ fn subprotocol_credential(headers: &header::HeaderMap) -> Option<&str> {
 }
 
 /// The credential of a request: `Authorization`, and on `/v1/ws` the
-/// subprotocol. Never a body, and never a query string (see
-/// [`deprecated_query_token`]).
+/// subprotocol. Never a body, and never a query string.
 fn credential(request: &HttpRequest) -> Option<&str> {
     bearer(request.headers()).or_else(|| {
         (request.uri().path() == "/v1/ws")
             .then(|| subprotocol_credential(request.headers()))
             .flatten()
     })
-}
-
-/// The deprecated `?token=` of `/v1/ws`.
-fn deprecated_query_token(request: &HttpRequest) -> Option<String> {
-    if request.uri().path() != "/v1/ws" {
-        return None;
-    }
-    Query::<HashMap<String, String>>::try_from_uri(request.uri())
-        .ok()
-        .and_then(|query| query.0.get("token").cloned())
 }
 
 /// The caller of a request on the store socket: the tenant of the secret
@@ -453,16 +441,8 @@ async fn auth(
     next: Next,
 ) -> HttpResponse {
     let identity = match credential(&request) {
-        Some(credential) => state.identify(credential, true),
-        None => match deprecated_query_token(&request) {
-            Some(token) => {
-                tracing::warn!(
-                    "the ?token= query parameter is deprecated and will be removed; send the token in the Authorization header or the Sec-WebSocket-Protocol"
-                );
-                state.identify(&token, false)
-            },
-            None => Identity::Unknown,
-        },
+        Some(credential) => state.identify(credential),
+        None => Identity::Unknown,
     };
     match identity {
         Identity::Granted(caller, grant) => {

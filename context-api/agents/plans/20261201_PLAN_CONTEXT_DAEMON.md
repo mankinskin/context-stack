@@ -1538,9 +1538,12 @@ replaced by the lease and file-lock behaviour.
 ## 11. Follow-ups
 
 Planned in [20261204_PLAN_DAEMON_FOLLOWUPS](20261204_PLAN_DAEMON_FOLLOWUPS.md):
-removing `ApiError::Locked`'s `holder` and the `?token=` parameter of
-`/v1/ws`, ending a tenant when its client exits, a tenant limit per token,
+removing `ApiError::Locked`'s `holder`, ending a tenant when its client exits, a tenant limit per token,
 `/v1/mcp` tenant names from `clientInfo`, the root
 `README.md`, a lock-release test, and stale build directories.
+
+Done (decision Q1 of the follow-ups, F5): the `?token=` query credential of
+`/v1/ws` is removed. A query string is never a credential; such a request is
+treated as having no token (401 on a public listener).
 
 Not planned yet: Windows named pipes for the daemon modes (§5.1).

@@ -918,20 +918,15 @@ impl AppState {
 
     /// The identity behind a credential of a public listener: a client
     /// token (an anonymous caller), or the secret of a tenant that
-    /// registered with one. `tenants` is false where only tokens are
-    /// accepted (the deprecated `?token=`).
+    /// registered with one.
     pub(crate) fn identify(
         &self,
         credential: &str,
-        tenants: bool,
     ) -> Identity {
         match lock(&self.inner.daemon.tokens).find(credential) {
             Lookup::Token(grant) => return Identity::Granted(Caller::Anonymous, grant),
             Lookup::Revoked => return Identity::Revoked,
             Lookup::Unknown => {},
-        }
-        if !tenants {
-            return Identity::Unknown;
         }
         let Ok(tenant) = self.inner.host.authenticate(credential) else {
             return Identity::Unknown;
