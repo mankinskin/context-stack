@@ -1,6 +1,6 @@
 # Plan: store daemon follow-ups
 
-**Date:** 2026-12-04 · **Status:** 📝 draft; decisions in §3 are open ·
+**Date:** 2026-12-04 · **Status:** 📋 ready for delegation ·
 **Builds on:** [20261201_PLAN_CONTEXT_DAEMON](20261201_PLAN_CONTEXT_DAEMON.md)
 (done; its manual check §9 is pending) ·
 **Scope:** transports only: `context-api` (control, error, host tenant
@@ -51,26 +51,30 @@ Close the gaps the daemon plan left open:
 | G7 | Two context-http tests retry on `locked` for up to 60 s, because a child spawned by a parallel test holds a copy of a lock fd between fork and exec. The retries would also hide a production bug where `delete` or `new overwrite` answers before the daemon dropped its own fd. A comment in `daemon.rs` claims that awaiting the aborted tasks drops their `Host`, but a running `spawn_blocking` closure keeps it until it returns. | `context-http/tests/lock_and_discovery.rs`, `context-http/src/daemon.rs` |
 | G8 | `target/debug/build/<crate>/<hash>/` keeps one directory per build of each tool test binary (about 160 for `context-http`); the tool crates reached 27 GB. Only `cargo clean -p context-http -p context-cli -p context-mcp -p context-api` frees it. | nightly cargo build-dir layout |
 
-## 3. Open decisions (answer before delegation)
+## 3. Decisions
 
-**Q1. When to remove `?token=` (F5).** No release exists yet.
-Recommendation: **remove it now**; there are no deployed clients that
-depend on it, and the browser path (`Sec-WebSocket-Protocol`) exists.
-Alternative: tag a first release (`v0.1.0`) after the daemon plan's manual
-check and remove it in the release after that.
+**Q1. `?token=` (F5): removed now.** No release exists, so no deployed
+client depends on it; browsers authenticate through `Sec-WebSocket-Protocol`.
 
-**Q2. Tenant limit (F3).** Recommendation: **64 live tenants per token**,
-set with `--max-tenants-per-token N` on `serve`/`daemon run` and with
-`configure`. Over the limit, `hello` and `initialize` fail with HTTP 429,
-kind `too_many_tenants`, and hints: end idle sessions (`DELETE /v1/mcp`)
-or raise the limit. The socket (admin scope) is not limited. Sessions that
-never send `initialize` count toward the limit until rmcp's init timeout.
+**Q2. Tenant limit (F3): 64 live tenants per token.** A token names a
+client or person, not a connection, so one token has several tenants
+(several VS Code windows, an MCP session next to a CLI client, a reconnect
+while the old session idles out). The limit only bounds a leaked token or a
+client that loops on `initialize`. It is set with `--max-tenants-per-token N`
+on `serve`/`daemon run` and with `configure`. Over the limit, `hello` and
+`initialize` fail with HTTP 429, kind `too_many_tenants`, and hints: end
+idle sessions (`DELETE /v1/mcp`) or raise the limit. The socket (admin
+scope) is not limited. Sessions that never send `initialize` count toward
+the limit until rmcp's init timeout.
 
-**Q3. Tenant names from `clientInfo` (F4).** Recommendation: **do it**:
-`Host::rename_tenant` (registry only), called once when `initialize` has
-been parsed; the name becomes `mcp-http:<token name>:<clientInfo.name>`,
-limited to printable ASCII and 64 characters. Alternative: drop F4 and
-keep `mcp-http:<token name>`.
+**Q3. Tenant names from `clientInfo` (F4): yes.** Names appear in `status`,
+wait messages, `graph_busy` and `locked` errors and the daemon log; with
+`clientInfo` they tell apart client apps that share a token (`mcp-http:laptop:Visual Studio Code`,
+`mcp-http:laptop:Claude Desktop`). Instances of one app are told apart by
+the tenant's public id. `Host::rename_tenant` (registry only) is called once
+when `initialize` has been parsed; the name becomes
+`mcp-http:<token name>:<clientInfo.name>`, limited to printable ASCII and
+64 characters. The docs recommend one token per client.
 
 ## 4. Design notes
 
@@ -107,13 +111,13 @@ disjoint files and may run in parallel.
 |------|------|-----|--------|-------|-------|
 | F1 | 1 | G5, G6, G7 (comment) | Remove `ApiError::Locked`'s `holder` and its message suffix; regenerate the TypeScript bindings if `ts-gen` covers it. Fix the root README (no `--view occurrences`; `serve` is the daemon). Correct the comment in `daemon.rs`. | `context-api/src/error.rs` and its callers, `packages/context-types`, `README.md`, `context-http/src/daemon.rs` (comment only) | Haiku 5.5 |
 | F2 | 1 | G1 | `Control::End {}` and `ControlReply::Ended` (§4.1); daemon handler; `Connection::close()` sends it; MCP, shell and `context-cli mcp` exits use it. | `context-api/src/{control,connect,client}.rs`, `context-http/src/state.rs` (control dispatch only), `context-mcp/src/client.rs`, `context-cli/src/{shell,mcp}.rs`, tests | Sonnet 5.5 |
-| F5 | 1 | G4 | After Q1 = now: remove `deprecated_query_token` and its warning; a `?token=` request is treated as having no token (401). Update the docs that mention the deprecation and the daemon plan's §11. | `context-http/src/routes.rs` (WebSocket auth only), `context-http/tests/*` (the `?token=` tests), the READMEs and `05_MCP.md` lines about it | Haiku 5.5 |
+| F5 | 1 | G4 | Remove `deprecated_query_token` and its warning; a `?token=` request is treated as having no token (401). Update the docs that mention the deprecation and the daemon plan's §11. | `context-http/src/routes.rs` (WebSocket auth only), `context-http/tests/*` (the `?token=` tests), the READMEs and `05_MCP.md` lines about it | Haiku 5.5 |
 | F6 | 1 | G7 | A test without child processes (its own test binary, so no parallel test spawns children) that checks, for `delete`, `new` with `overwrite` and `close`, that an exclusive `flock` on the graph file succeeds immediately after the daemon answered. | `context-http/tests/lock_release.rs` (new) | Sonnet 5.5 |
 | F7 | 1 | G8 | Find why each build of the tool test binaries gets a new `build/<crate>/<hash>` directory (changing fingerprint inputs, `RUSTFLAGS`/env differences between runs, or the nightly build-dir layout). Fix the cause in the workspace configuration if possible; else add a documented cleanup command. | `Cargo.toml`, `.cargo/config.toml`, `README.md` (build section) | Sonnet 5.5 |
-| F3 | 2 | G2 | Tenant limit per token (§4.2, after Q2). | `context-http/src/{state,mcp,daemon,admin}.rs`, `context-cli/src/args/mod.rs` (`daemon run`/`serve` flag), `context-api/src/control.rs` (`Configure` field, `ErrorKind`), tests | Sonnet 5.5 |
-| F4 | 3 | G3 | After Q3: `Host::rename_tenant`; `/v1/mcp` renames on `initialize`. | `context-api/src/host.rs` (registry only), `context-http/src/mcp.rs`, tests | Sonnet 5.5 |
+| F3 | 2 | G2 | Tenant limit per token (§4.2, Q2). | `context-http/src/{state,mcp,daemon,admin}.rs`, `context-cli/src/args/mod.rs` (`daemon run`/`serve` flag), `context-api/src/control.rs` (`Configure` field, `ErrorKind`), tests | Sonnet 5.5 |
+| F4 | 3 | G3 | `Host::rename_tenant`; `/v1/mcp` renames on `initialize`. | `context-api/src/host.rs` (registry only), `context-http/src/mcp.rs`, tests | Sonnet 5.5 |
 | M | after F4 | — | Fix the findings of the daemon plan's manual check (§9 there); one task per finding, appended here. | as found | by finding |
-| DOC | last | all | READMEs, `04_CLIENT_SHELL.md`, `05_MCP.md`: tenant end, the limit, tenant names, `?token=` removal, build cleanup. Mark this plan done and update INDEX. | docs only | Haiku 5.5 |
+| DOC | last | all | READMEs, `04_CLIENT_SHELL.md`, `05_MCP.md`: tenant end, the limit, tenant names, one token per client, `?token=` removal, build cleanup. Mark this plan done and update INDEX. | docs only | Haiku 5.5 |
 
 Waves exist because F3 and F4 both change `context-http/src/mcp.rs`.
 
