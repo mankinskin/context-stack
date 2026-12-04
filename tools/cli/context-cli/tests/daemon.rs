@@ -772,3 +772,30 @@ fn the_spawned_daemon_gets_only_the_allowed_environment() {
         store.path().canonicalize().unwrap().join(LOG_FILE)
     );
 }
+
+fn tenant_names(store: &Path) -> Vec<String> {
+    status(store)["status"]["tenants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tenant| tenant["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// A shell registers as a tenant and ends it when it exits; a one-shot
+/// command leaves none.
+#[test]
+fn a_shell_exit_ends_its_tenant_and_a_one_shot_command_leaves_none() {
+    let store = Store::new();
+    let _stop = Stopper(store.path().into());
+    create(store.path());
+    cli(store.path()).args(["--daemon", "start", "-q", "list"]).assert().success();
+    cli(store.path()).args(["search", "g", "bca"]).assert().success();
+    assert_eq!(tenant_names(store.path()), Vec::<String>::new());
+    cli(store.path())
+        .args(["--daemon", "connect", "shell"])
+        .write_stdin("search g bca\n")
+        .assert()
+        .success();
+    assert_eq!(tenant_names(store.path()), Vec::<String>::new());
+}

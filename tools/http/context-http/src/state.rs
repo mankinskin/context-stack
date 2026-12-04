@@ -226,7 +226,7 @@ fn command_permission(command: &Command) -> TokenPermission {
 /// the control is admin-only.
 fn control_permission(control: &Control) -> Option<Option<TokenPermission>> {
     match control {
-        Control::Hello { .. } | Control::Release { .. } => Some(None),
+        Control::Hello { .. } | Control::Release { .. } | Control::End {} => Some(None),
         Control::Lease { .. } | Control::Load { .. } | Control::Status {} => Some(Some(TokenPermission::Query)),
         Control::Close { .. } => Some(Some(TokenPermission::Write)),
         Control::Shutdown { .. }
@@ -759,6 +759,14 @@ impl AppState {
                 }
                 Ok(ControlReply::Status { status })
             },
+            Control::End {} => {
+                let Caller::Tenant(tenant) = caller else {
+                    return Err(error(ErrorKind::InvalidInput, "ending a tenant needs a registered tenant (hello)"));
+                };
+                self.end_tenants(vec![tenant]).await;
+                self.forget_tenants(&[label]);
+                Ok(ControlReply::Ended)
+            },
             Control::Shutdown { force } => {
                 self.touch(caller)?;
                 self.shutdown_control(caller, force).await
@@ -1256,6 +1264,7 @@ fn control_name(control: &Control) -> &'static str {
         Control::Load { .. } => "load",
         Control::Close { .. } => "close",
         Control::Status {} => "status",
+        Control::End {} => "end",
         Control::Shutdown { .. } => "shutdown",
         Control::Configure { .. } => "configure",
         Control::Listen { .. } => "listen",

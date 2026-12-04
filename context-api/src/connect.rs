@@ -463,8 +463,16 @@ impl Connection {
         })
     }
 
-    /// Release the connection: an in-process session saves its graphs.
+    /// Release the connection: an in-process session saves its graphs, and
+    /// a registered long-lived tenant ends itself on the daemon or server
+    /// (an error, e.g. from an older daemon, is only logged).
     pub fn close(&self) -> Result<(), ErrorResponse> {
+        if self.options.lifetime == Lifetime::LongLived
+            && let Some(remote) = self.remote.as_ref().filter(|remote| remote.is_registered())
+            && let Err(err) = remote.control(Control::End {})
+        {
+            tracing::debug!("ending the tenant at exit: {}", err.message);
+        }
         match &self.session {
             Some(session) => session.shutdown().map_err(response),
             None => Ok(()),
@@ -1302,5 +1310,31 @@ mod tests {
         assert!(seen[0].is_hello() && seen[0].auth.is_none(), "{seen:?}");
         assert_eq!(seen[1].auth.as_deref(), Some("Bearer s"), "{seen:?}");
         assert!(connection.remote().unwrap().is_registered());
+    }
+
+    fn ends(seen: &Mutex<Vec<crate::client::tests::Seen>>) -> usize {
+        lock(seen).iter().filter(|request| request.body.contains(r#""control":"end""#)).count()
+    }
+
+    /// Closing a registered long-lived connection ends its tenant; an older
+    /// daemon rejecting the control changes nothing, and a one-shot
+    /// connection sends nothing.
+    #[test]
+    fn close_ends_the_tenant_of_a_long_lived_connection_and_ignores_a_rejection() {
+        let (url, seen) = mock_server(|request| {
+            Reply::Json(if request.is_hello() { hello_reply("s") } else { error_body("invalid_input") })
+        });
+        let connect_to = |lifetime| {
+            let mut options = ConnectOptions::new("unused-store", "test", TenantKind::Shell);
+            options.server = Some(url.clone());
+            options.lifetime = lifetime;
+            let connection = connect(options).unwrap();
+            connection.register().unwrap();
+            connection
+        };
+        connect_to(Lifetime::OneShot).close().unwrap();
+        assert_eq!(ends(&seen), 0);
+        connect_to(Lifetime::LongLived).close().unwrap();
+        assert_eq!(ends(&seen), 1);
     }
 }

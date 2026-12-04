@@ -1666,3 +1666,27 @@ async fn configure_save_changes_the_policy_of_the_running_daemon() {
     assert_eq!(sock.status().await["settings"]["save"], "on_read");
     daemon.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn end_removes_the_callers_own_tenant_and_needs_a_tenant() {
+    let daemon = TestDaemon::start_with(|_| {}).await;
+    let sock = daemon.sock.clone();
+    sock.execute(None, create("g", "abcabc")).await;
+    let (leaver, leaver_id) = sock.hello("leaver").await;
+    let (_, stayer_id) = sock.hello("stayer").await;
+    sock.lease(&leaver, "g", "shared").await;
+
+    let (code, reply) = sock.execute(None, json!({ "control": "end" })).await;
+    assert_eq!((code, error_kind(&reply)), (400, "invalid_input"), "{reply}");
+    assert!(tenant(&sock.status().await, &leaver_id).is_some());
+
+    let (code, reply) = sock.execute(Some(&leaver), json!({ "control": "end" })).await;
+    assert_eq!((code, reply["ok"]["reply"].as_str()), (200, Some("ended")), "{reply}");
+    let status = sock.status().await;
+    assert!(tenant(&status, &leaver_id).is_none(), "{status:#}");
+    assert!(tenant(&status, &stayer_id).is_some(), "{status:#}");
+    assert_eq!(graph(&status, "g").unwrap()["leases"], json!([]), "{status:#}");
+    let (code, reply) = sock.execute(Some(&leaver), json!({ "control": "end" })).await;
+    assert_eq!((code, error_kind(&reply)), (404, "unknown_tenant"), "{reply}");
+    daemon.stop().await;
+}

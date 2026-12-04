@@ -198,6 +198,8 @@ ts_export! {
         // Empty struct variant: `deny_unknown_fields` is not enforced on unit
         // variants.
         Status {},
+        /// End the caller's own tenant and its leases (a client that exits).
+        End {},
         /// Stop the daemon; refused while others hold leases unless `force`.
         Shutdown {
             #[serde(default)]
@@ -407,6 +409,8 @@ ts_export! {
             saved: Option<SaveReport>,
         },
         Status { status: DaemonStatus },
+        /// The caller's tenant ended.
+        Ended,
         ShuttingDown,
         Configured { settings: DaemonSettings },
         Listening { addr: String },

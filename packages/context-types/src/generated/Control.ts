@@ -20,7 +20,7 @@ ttl_ms: number | null, } | { "control": "release", graph: string, } | { "control
 /**
  * Take over an exclusive lease that is past its idle time.
  */
-force: boolean, } | { "control": "status", } | { "control": "shutdown", force: boolean, } | { "control": "configure", graph_idle_ms: number | null, idle_exit_ms: number | null, save?: DaemonSave, 
+force: boolean, } | { "control": "status", } | { "control": "end", } | { "control": "shutdown", force: boolean, } | { "control": "configure", graph_idle_ms: number | null, idle_exit_ms: number | null, save?: DaemonSave, 
 /**
  * Period of `save: interval` (default 30 s, or the running
  * one).
