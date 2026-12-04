@@ -1,6 +1,6 @@
 # Plan: store daemon follow-ups
 
-**Date:** 2026-12-04 · **Status:** 📋 ready for delegation except F8 (Q4 open) ·
+**Date:** 2026-12-04 · **Status:** 📋 ready for delegation ·
 **Builds on:** [20261201_PLAN_CONTEXT_DAEMON](20261201_PLAN_CONTEXT_DAEMON.md)
 (done; its manual check §9 is pending) ·
 **Scope:** transports only: `context-api` (control, error, host tenant
@@ -167,15 +167,14 @@ when `initialize` has been parsed; the name becomes
 `mcp-http:<token name>:<clientInfo.name>`, limited to printable ASCII and
 64 characters. The docs recommend one token per client.
 
-**Q4. Store mode (F8, G9): open.** Recommendation: create store
+**Q4. Store mode (F8, G9): private runtime socket.** Create store
 directories with mode `0700` on every path (in process too), and when an
 existing store is writable by others, place the socket in a private
 runtime directory (`$XDG_RUNTIME_DIR/context-engine/`, or
 `/tmp/context-engine-<uid>/` with mode `0700` and an owner check), the same
 fallback `socket_path_in` already uses for long paths; lock and log files
 stay in the store. The daemon still refuses a socket directory that others
-can write to. Alternative: keep refusing such stores and only improve the
-message (the user runs `chmod go-w`).
+can write to.
 
 ## 4. Design notes
 
@@ -215,7 +214,7 @@ disjoint files and may run in parallel.
 | F5 | 1 | G4 | Remove `deprecated_query_token` and its warning; a `?token=` request is treated as having no token (401). Update the docs that mention the deprecation and the daemon plan's §11. | `context-http/src/routes.rs` (WebSocket auth only), `context-http/tests/*` (the `?token=` tests), the READMEs and `05_MCP.md` lines about it | Haiku 5.5 |
 | F6 | 1 | G7 | A test without child processes (its own test binary, so no parallel test spawns children) that checks, for `delete`, `new` with `overwrite` and `close`, that an exclusive `flock` on the graph file succeeds immediately after the daemon answered. | `context-http/tests/lock_release.rs` (new) | Sonnet 5.5 |
 | F7 | 1 | G8 | Find why each build of the tool test binaries gets a new `build/<crate>/<hash>` directory (changing fingerprint inputs, `RUSTFLAGS`/env differences between runs, or the nightly build-dir layout). Fix the cause in the workspace configuration if possible; else add a documented cleanup command. | `Cargo.toml`, `.cargo/config.toml`, `README.md` (build section) | Sonnet 5.5 |
-| F8 | 2 | G9–G14 | Fix the live-test problems (§2.1): G9 per Q4; G10 compare the daemon's build with the build of the host binary the client would start (or with a build id embedded at compile time from the workspace commit and `Cargo.lock`), and print the note only when they differ; G11 use the earlier of the idle time and the ttl in `lease_estimate`; G12 retry the spawn only when the first child lost the lock race (exit code or message), write a fatal error once to the log, and leave `hint` out of MCP error results when `hints` is set; G13 report `connected` only for a live, non-stale connection; G14 say "pinned leases were lost" only when the client held pinned leases, and give `Busy` from a lease its own message ("held by a lease of …; it ends on release or expiry"). Each with a test that fails before the fix. | `context-api/src/{daemon,connect,host,error,client}.rs`, `context-api/src/store/mod.rs`, `context-http/src/{main,daemon}.rs`, `context-mcp/src/{client,server}.rs`, tests | Sonnet 5.5 |
+| F8 | 2 | G9–G14 | Fix the live-test problems (§2.1): G9 per Q4 (stores `0700`; socket in a private runtime directory when the store is writable by others); G10 compare the daemon's build with the build of the host binary the client would start (or with a build id embedded at compile time from the workspace commit and `Cargo.lock`), and print the note only when they differ; G11 use the earlier of the idle time and the ttl in `lease_estimate`; G12 retry the spawn only when the first child lost the lock race (exit code or message), write a fatal error once to the log, and leave `hint` out of MCP error results when `hints` is set; G13 report `connected` only for a live, non-stale connection; G14 say "pinned leases were lost" only when the client held pinned leases, and give `Busy` from a lease its own message ("held by a lease of …; it ends on release or expiry"). Each with a test that fails before the fix. | `context-api/src/{daemon,connect,host,error,client}.rs`, `context-api/src/store/mod.rs`, `context-http/src/{main,daemon}.rs`, `context-mcp/src/{client,server}.rs`, tests | Sonnet 5.5 |
 | F3 | 3 | G2 | Tenant limit per token (§4.2, Q2). | `context-http/src/{state,mcp,daemon,admin}.rs`, `context-cli/src/args/mod.rs` (`daemon run`/`serve` flag), `context-api/src/control.rs` (`Configure` field, `ErrorKind`), tests | Sonnet 5.5 |
 | F4 | 4 | G3 | `Host::rename_tenant`; `/v1/mcp` renames on `initialize`. | `context-api/src/host.rs` (registry only), `context-http/src/mcp.rs`, tests | Sonnet 5.5 |
 | M | after F4 | — | Fix the findings of the daemon plan's manual check (§9 there); one task per finding, appended here. | as found | by finding |
@@ -242,7 +241,7 @@ context-api`, never a full clean).
 | F5 | `/v1/ws?token=<valid>` without a header is 401; header and subprotocol auth still work; no doc mentions `?token=`. |
 | F6 | The test fails when the daemon answers before dropping its fd (check by temporarily moving the drop after the answer), and passes 50 times in a row. |
 | F7 | Two consecutive `cargo test -p context-http` runs with a one-line source change in between leave one build directory per test binary (or the documented cleanup removes the old ones); measured `du -sh target` before and after. |
-| F8 | Each reproduction of §2.1 shows the expected result, as an automated test: a store created in process has mode `0700`; a `--daemon start` client works on a store that others can write to (per Q4) or gets the improved message; no build note for binaries of one build, a note for a different build; a 2 min exclusive lease reports ≤ 2 min; one start attempt and one log line for a configuration error, and no `hint` beside `hints` in MCP results; `connected: false` after `stop`; no "pinned leases were lost" without pinned leases; the lease `Busy` message names the lease. |
+| F8 | Each reproduction of §2.1 shows the expected result, as an automated test: a store created in process has mode `0700`; a `--daemon start` client works on a store that others can write to, with its socket in the private runtime directory, and the daemon still refuses a runtime directory that others can write to or that another user owns; no build note for binaries of one build, a note for a different build; a 2 min exclusive lease reports ≤ 2 min; one start attempt and one log line for a configuration error, and no `hint` beside `hints` in MCP results; `connected: false` after `stop`; no "pinned leases were lost" without pinned leases; the lease `Busy` message names the lease. |
 
 Manual (for a human, after the agents): repeat steps 8, 9 and 14 of the
 daemon plan's §9 and check that a closed chat's tenant disappears from
