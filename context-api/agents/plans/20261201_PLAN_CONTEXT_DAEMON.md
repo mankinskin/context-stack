@@ -418,11 +418,10 @@ CLI reads live.
 - **Credentials** (§5.2, §5.10): `Authorization: Bearer <token>` before
   `hello` and for anonymous requests, `Authorization: Bearer
   <tenant_secret>` after it; on a WebSocket from a browser, the same value
-  in `Sec-WebSocket-Protocol`. The `?token=` query parameter of `/v1/ws`
-  (`routes.rs:293`) is deprecated: it still works in this release, logs a
-  deprecation warning (never the value), and is removed in the release
-  after (§11). All clients in this plan use the header or the
-  subprotocol; the protocol is ready for a future viewer.
+  in `Sec-WebSocket-Protocol`. A query string is never a credential: a
+  `?token=` on `/v1/ws` gets 401 (removed by F5 of the follow-ups, §11).
+  All clients in this plan use the header or the subprotocol; the
+  protocol is ready for a future viewer.
 - **Anonymous clients** (plain `curl`, or a request without a tenant
   secret): each request gets an implicit shared lease for its own
   duration. They cannot take exclusive or pinned leases, because those
@@ -1123,10 +1122,9 @@ Decisions:
   secret works only on public listeners, with that token's permissions, and
   a secret registered on the socket is refused on TCP (401). A missing or
   unknown credential is 401, a revoked token 403 (`hello` with it too).
-  `?token=` on `/v1/ws` of a public listener still authenticates a token
-  (not a tenant secret), logs a deprecation warning without the value, and
-  is ignored on the socket and on every other route. Logs hold token names
-  only.
+  `?token=` on `/v1/ws` was accepted with a deprecation warning at this
+  point; F5 of the follow-ups removed it (a query string is never a
+  credential, 401). Logs hold token names only.
 - **Revocation.** `token revoke {name}` removes the token, ends its tenants
   and releases their leases (`Host::end_tenant`), closes the WebSockets
   that its token or tenants opened, and answers 403 to its value from then
