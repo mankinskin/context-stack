@@ -142,6 +142,195 @@ context-cli daemon stop --force
 # "pinned leases were lost" although none were held.
 ```
 
+### 2.2 Causes and fixes of G9–G14
+
+Line numbers are those of commit `f6df45c` and only guide the search.
+
+**G9: store mode.**
+
+- *Cause.* Two code paths create the store with different modes:
+  - The daemon start path (`connect::start` in `context-api/src/connect.rs`
+    ~1082, and `create_store` in `tools/http/context-http/src/daemon.rs`
+    ~273) uses `DirBuilder::mode(0o700)`.
+  - The in-process path (`Store::lock` in `context-api/src/store/mod.rs`
+    ~280) uses `fs::create_dir_all`, which asks for mode `0777`. The umask
+    or the parent's default ACL decides the result; under `/workspaces`
+    that is `777`.
+  - `socket_path_in` (`context-api/src/daemon.rs` ~72) always puts the
+    socket into the store when the path fits. `Daemon::bind` then refuses
+    the store as the socket directory (`check_socket_dir`, context-http
+    `daemon.rs` ~295).
+- *Fix* (Q4):
+  1. Move `create_store` into `context-api/src/daemon.rs` (unix:
+     `DirBuilder` with `recursive(true)` and `mode(0o700)`; other
+     platforms: `create_dir_all`). Use it in `Store::lock`, `connect::start`
+     and context-http (`Daemon::bind`, `open_log`). With a default ACL, the
+     mode argument masks the inherited entries, so new directories are
+     `700`. Existing directories are not changed; their permissions are the
+     user's.
+  2. `socket_path_in` takes the runtime directory when the store is not
+     private (owner ≠ uid, or `mode & 0o022 != 0`), as it already does for
+     long paths. Without `$XDG_RUNTIME_DIR` it uses
+     `/tmp/context-engine-<uid>/`, created with `0700`. `check_socket_dir`
+     still refuses that directory when another user owns it or can write to
+     it, with a hint to remove it.
+  3. The client and the daemon compute the path with the same function.
+     The client's probe (`connect.rs`, `probe`/`answer`) also tries the
+     other candidate, so a `chmod` of the store while a daemon runs does
+     not hide that daemon.
+  4. Update the doc comment of `socket_path_in` ("a shared directory such
+     as `/tmp` is never used" no longer holds).
+- *Tests.*
+  - `daemon.rs` unit tests: the path choice for a private store, a
+    group-writable store and a long path.
+  - The `/tmp` fallback refuses a directory owned by another uid or with
+    mode `777`.
+  - `store` test: a store created in process under a parent with mode `777`
+    has mode `700`. Set the umask to 0 in the test to simulate the ACL.
+  - context-http test: a daemon starts on a store with mode `777` and binds
+    its socket in the runtime directory; its lock and log stay in the
+    store.
+- *Security review:* the `/tmp` fallback (squatting, symlinks), and lock and
+  log files in a store that others can write to. A user who can write the
+  store can already change the graphs, so this adds no new risk; record
+  that judgment.
+
+**G10: build note on every connection.**
+
+- *Cause.* `build_id()` (`context-api/src/daemon.rs` ~43) hashes the size
+  and mtime of `current_exe()`. The daemon reports the id of
+  `context-http` (`AppState`, `tools/http/context-http/src/state.rs` ~394).
+  `connect::attach` (`connect.rs` ~1247) compares it with the id of the
+  client's own executable (`context-cli` or `context-mcp`). Those are
+  always different files, so the note appears on every connection.
+- *Fix.* Compare like with like. Add `build_id_of(path)` (`build_id()`
+  becomes `build_id_of(current_exe)`). In `attach`, compare the daemon's id
+  with `build_id_of(host(&options)?)`, the binary this client would start.
+  When no host is found, compare only the versions. The note then means
+  exactly what it should: "a restart would run a different binary". The
+  new text:
+  > the daemon (pid N) runs an older build than `<host path>`; restart it
+  > with `<program> daemon stop` to use the new one
+
+  This is preferred over a compile-time id (a `build.rs` with the git
+  commit): that id needs git at build time, misses uncommitted changes and
+  adds a build script to every consumer of `context-api`.
+- *Tests* (`connect.rs` unit tests):
+  - Same host file: no note.
+  - After touching the host file (new mtime): a note.
+  - Different `CARGO_PKG_VERSION` (the `report_build_id`/version test hook):
+    a note.
+
+**G11: the estimate ignores the ttl.**
+
+- *Cause.* `Graph::lease_estimate` (`context-api/src/host.rs` ~645) returns
+  `exclusive_idle - idle`. It never calls `Lease::expiry()` (~334). The
+  `status` builder (~2640) computes the minimum of the idle time and the
+  expiry inline. The same rule lives in two places, and one copy is
+  incomplete.
+- *Fix.* Add one method, `Lease::expires_in(now, timing) -> Option<Duration>`,
+  holding the match from `status`:
+  - exclusive: `exclusive_idle`;
+  - shared and not pinned: `lease_idle`;
+  - shared and pinned: none;
+  - in every case, the minimum with `expiry()`.
+
+  Call it from `lease_estimate` (the idle branch) and from `status`. The
+  branch where the holder is writing keeps the writer estimate.
+- *Tests* (`host.rs`, with the test clock): an exclusive lease with a 2 min
+  ttl gives a `Busy` `eta_ms` ≤ 120 000. The same value appears in the wait
+  event and in `status`.
+
+**G12: double start, double log lines, duplicate hint.**
+
+- *Cause (a).* `connect::start` (`connect.rs` ~1100) runs
+  `for attempt in 0..2` after every child exit. The retry exists for one
+  race only: the child found the lock still held by a daemon that was
+  exiting. The client cannot tell that case apart, because context-http's
+  `main` exits with code 1 for every error (`main.rs` ~91). A configuration
+  error therefore starts a second child.
+- *Cause (b).* `run_daemon` in `tools/http/context-http/src/main.rs` (~90)
+  writes the fatal error with `tracing::error!`, which goes to `.daemon.log`
+  (or to stderr with `--foreground`), and again with `eprintln!`. The
+  spawned daemon's stderr is appended to `.daemon.log` (`connect::spawn`),
+  so each line is logged twice.
+- *Cause (c).* `ErrorResponse::from` (`context-api/src/error.rs` ~248) sets
+  `hint = hints[0]`. This copy is kept on the wire for older peers. The MCP
+  server (`tools/mcp/context-mcp/src/server.rs`, `result` and
+  `rewrite_hint` ~426) serializes both fields, so the model reads the log
+  tail twice.
+- *Fix.*
+  - (a) Add `pub const EXIT_ALREADY_RUNNING: i32 = 75` (`EX_TEMPFAIL`) in
+    `context-api/src/daemon.rs`. context-http's `main` exits with it for
+    `Error::AlreadyRunning` (`lib.rs` ~187), and with 1 otherwise.
+    `connect::start` retries only when `exited.code() ==
+    Some(EXIT_ALREADY_RUNNING)`.
+  - (b) Drop the `eprintln!` after `tracing::error!`. The only `eprintln!`
+    left is the one that runs before a subscriber exists (the log cannot be
+    opened).
+  - (c) In the MCP result (not on the wire), leave out `hint` when `hints`
+    is not empty and `hint == hints[0]`. `rewrite_hint` keeps replacing
+    `hint` when it sets a tool-specific one. In that case, put the new
+    text into `hints[0]` and leave `hint` out as well.
+- *Tests.*
+  - `connect.rs`: a fake host script that exits 1 is spawned once; one that
+    exits 75 is spawned twice.
+  - context-http: a configuration error writes its message once to the log.
+  - context-mcp: an error result carries no `hint` beside `hints`.
+
+**G13: `connected: true` after `stop`.**
+
+- *Cause.* `DaemonClient::is_connected` (`tools/mcp/context-mcp/src/client.rs`
+  ~133) returns `connection.is_some()`. `stop` (~381) only sets
+  `state.stale = true` and keeps the connection object, and `report` (~323)
+  reads `is_connected()`. `backend()` (~144) already uses the correct test
+  (`!stale && channel_lost().is_none()`), but that test is not shared.
+- *Fix.* Add one helper, `State::live() -> Option<&Connection>`, with the
+  test from `backend()`. Use it in `backend()` and `is_connected()`.
+- *Tests* (`tools/mcp/context-mcp/tests/daemon.rs`): after
+  `context_daemon stop`, the report has `connected: false`. After the next
+  graph call, it has `connected: true`.
+
+**G14: messages that claim too much.**
+
+- *Cause (a).* Both reconnect notes print "pinned leases were lost"
+  whenever the client was registered: `Connection::reconnect`
+  (`connect.rs` ~411) and the re-hello in `RemoteBackend`
+  (`context-api/src/client.rs` ~469). The client does not track whether it
+  holds pinned leases.
+- *Fix (a).* `RemoteBackend` keeps the set of graphs it holds pinned leases
+  on:
+  - `control()` adds the graph after a `ControlReply::Lease { pinned: true, .. }`
+    and removes it after `ControlReply::Released`;
+  - `reconnect` and the re-hello take the set and clear it.
+
+  The note says "pinned leases on g1, g2 were lost; lease them again" only
+  when the set is not empty. It says "reconnected; registered again" when
+  the set is empty. A lease that expired on the daemon may still be listed
+  (the client sees no expiry); the wording "were lost" stays true for it.
+- *Cause (b).* `ApiError::Busy` has one fixed message (`error.rs` ~42),
+  "is in use by another command; retry when it finishes". Five sites build
+  it:
+  - an exclusive lease of another tenant (`host.rs` ~1851 and ~2059);
+  - a wait timeout (~1772), which knows `pending.reason`;
+  - the per-tenant queue cap (~1951);
+  - `Session::release_slot` (`session.rs` ~698).
+- *Fix (b).* Add `reason: Option<WaitReason>` to `Busy`. Format the message
+  per reason:
+  - `ExclusiveLease`: "graph 'g' is held by an exclusive lease of
+    `<tenant>`; it ends when the holder releases it or after ~N";
+  - the queue cap: "too many queued requests of this client on 'g'";
+  - otherwise: the current text.
+
+  The wire format does not change (`message` is a string; `holder` and
+  `eta_ms` stay). The CLI's `--wait` hint stays.
+- *Tests.*
+  - `client.rs`: a reconnect without pinned leases gives no "pinned" note;
+    with a pinned lease, the note names the graph.
+  - `host.rs`: `Busy` from an exclusive lease names the lease and its
+    holder; a timeout behind a writer keeps the command message.
+  - Adjust `control.rs` ~959/~998, which build `Busy` literals.
+
 ## 3. Decisions
 
 **Q1. `?token=` (F5): removed now.** No release exists, so no deployed
@@ -214,14 +403,14 @@ disjoint files and may run in parallel.
 | F5 | 1 | G4 | Remove `deprecated_query_token` and its warning; a `?token=` request is treated as having no token (401). Update the docs that mention the deprecation and the daemon plan's §11. | `context-http/src/routes.rs` (WebSocket auth only), `context-http/tests/*` (the `?token=` tests), the READMEs and `05_MCP.md` lines about it | Haiku 5.5 |
 | F6 | 1 | G7 | A test without child processes (its own test binary, so no parallel test spawns children) that checks, for `delete`, `new` with `overwrite` and `close`, that an exclusive `flock` on the graph file succeeds immediately after the daemon answered. | `context-http/tests/lock_release.rs` (new) | Sonnet 5.5 |
 | F7 | 1 | G8 | Find why each build of the tool test binaries gets a new `build/<crate>/<hash>` directory (changing fingerprint inputs, `RUSTFLAGS`/env differences between runs, or the nightly build-dir layout). Fix the cause in the workspace configuration if possible; else add a documented cleanup command. | `Cargo.toml`, `.cargo/config.toml`, `README.md` (build section) | Sonnet 5.5 |
-| F8 | 2 | G9–G14 | Fix the live-test problems (§2.1): G9 per Q4 (stores `0700`; socket in a private runtime directory when the store is writable by others); G10 compare the daemon's build with the build of the host binary the client would start (or with a build id embedded at compile time from the workspace commit and `Cargo.lock`), and print the note only when they differ; G11 use the earlier of the idle time and the ttl in `lease_estimate`; G12 retry the spawn only when the first child lost the lock race (exit code or message), write a fatal error once to the log, and leave `hint` out of MCP error results when `hints` is set; G13 report `connected` only for a live, non-stale connection; G14 say "pinned leases were lost" only when the client held pinned leases, and give `Busy` from a lease its own message ("held by a lease of …; it ends on release or expiry"). Each with a test that fails before the fix. | `context-api/src/{daemon,connect,host,error,client}.rs`, `context-api/src/store/mod.rs`, `context-http/src/{main,daemon}.rs`, `context-mcp/src/{client,server}.rs`, tests | Sonnet 5.5 |
+| F8 | 2 | G9–G14 | Fix the live-test problems as designed in §2.2 (reproductions in §2.1): G9 one `create_store` (`0700`) for every path, the socket in a private runtime directory when the store is not private, and probing both candidates; G10 `build_id_of(host binary)` instead of the client's own executable; G11 one `Lease::expires_in` for estimates and `status`; G12 exit code `EXIT_ALREADY_RUNNING` (75) gates the retry, no `eprintln!` beside `tracing::error!`, and no `hint` beside `hints` in MCP results; G13 one `State::live()` for `backend()` and `is_connected()`; G14 a pinned-lease set in `RemoteBackend` and `Busy { reason }` with a message per reason. Each with a test that fails before the fix. | `context-api/src/{daemon,connect,host,error,client,session,control}.rs`, `context-api/src/store/mod.rs`, `tools/http/context-http/src/{main,daemon,lib,state}.rs`, `tools/mcp/context-mcp/src/{client,server}.rs`, tests | Sonnet 5.5 |
 | F3 | 3 | G2 | Tenant limit per token (§4.2, Q2). | `context-http/src/{state,mcp,daemon,admin}.rs`, `context-cli/src/args/mod.rs` (`daemon run`/`serve` flag), `context-api/src/control.rs` (`Configure` field, `ErrorKind`), tests | Sonnet 5.5 |
 | F4 | 4 | G3 | `Host::rename_tenant`; `/v1/mcp` renames on `initialize`. | `context-api/src/host.rs` (registry only), `context-http/src/mcp.rs`, tests | Sonnet 5.5 |
 | M | after F4 | — | Fix the findings of the daemon plan's manual check (§9 there); one task per finding, appended here. | as found | by finding |
 | DOC | last | all | READMEs, `04_CLIENT_SHELL.md`, `05_MCP.md`: tenant end, the limit, tenant names, one token per client, `?token=` removal, build cleanup. Mark this plan done and update INDEX. | docs only | Haiku 5.5 |
 
 Waves exist because tasks share files: F8 changes files of F1 (`error.rs`)
-and F2 (`connect.rs`, `client.rs`, `context-mcp/src/client.rs`); F3 changes
+and F2 (`connect.rs`, `client.rs`, `control.rs`, `context-mcp/src/client.rs`); F3 changes
 `context-http/src/daemon.rs` (also F8); F3 and F4 both change
 `context-http/src/mcp.rs`.
 
