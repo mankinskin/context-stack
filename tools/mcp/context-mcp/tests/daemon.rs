@@ -676,6 +676,8 @@ fn a_daemon_that_cannot_start_is_an_error_result_and_the_server_keeps_serving() 
         let hints = call.value["error"]["hints"].to_string();
         assert!(hints.contains("context-http"), "{hints}");
         assert!(hints.contains("--daemon"), "{hints}");
+        // `hint` copies `hints[0]` on the wire; the model gets it once.
+        assert!(call.value["error"].get("hint").is_none(), "{:?}", call.texts);
     }
     // Still serving; nothing was loaded or created in this process.
     assert!(!mcp.call("context_help", json!({})).is_error);
@@ -724,6 +726,25 @@ fn start_after_a_stop_starts_a_daemon_in_auto_and_connect_mode() {
         let search = mcp.call("context_search", json!({"graph": "g", "query": "bca"}));
         assert!(!search.is_error, "{mode}: {:?}", search.texts);
     }
+}
+
+#[test]
+fn a_stopped_daemon_is_not_connected_until_the_next_call() {
+    let store = Store::new();
+    let mut mcp = Mcp::spawn(store.path(), &[]);
+    assert!(!mcp.call("context_read", read_args("g", "abcabca")).is_error);
+    let report = |mcp: &mut Mcp| mcp.call("context_daemon", json!({"action": "status"})).value["ok"]["daemon"].clone();
+    assert_eq!(report(&mut mcp)["connected"], true);
+
+    let stopped = mcp.call("context_daemon", json!({"action": "stop"}));
+    assert_eq!(stopped.value["ok"]["daemon"]["running"], false, "{:?}", stopped.texts);
+    assert_eq!(stopped.value["ok"]["daemon"]["connected"], false, "{:?}", stopped.texts);
+    let status = report(&mut mcp);
+    assert_eq!((&status["running"], &status["connected"]), (&json!(false), &json!(false)));
+
+    assert!(!mcp.call("context_search", json!({"graph": "g", "query": "bca"})).is_error);
+    let status = report(&mut mcp);
+    assert_eq!((&status["running"], &status["connected"]), (&json!(true), &json!(true)));
 }
 
 #[test]

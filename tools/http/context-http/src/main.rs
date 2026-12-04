@@ -89,8 +89,10 @@ async fn run_daemon(args: context_http::DaemonArgs) {
     }
     if let Err(err) = context_http::run_daemon(args.into_config(), shutdown_signal()).await {
         tracing::error!("{err}");
-        eprintln!("context-http: {err}");
-        std::process::exit(1);
+        std::process::exit(match err {
+            context_http::Error::AlreadyRunning(..) => context_api::daemon::EXIT_ALREADY_RUNNING,
+            _ => 1,
+        });
     }
 }
 

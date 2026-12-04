@@ -435,6 +435,9 @@ pub fn status_text(status: &DaemonStatus) -> String {
             duration(status.settings.idle_exit_ms)
         ),
     ];
+    if daemon.binary_replaced {
+        lines.push("binary: replaced since the daemon started; restart it with `daemon stop`".to_string());
+    }
     if !status.listeners.is_empty() {
         let addrs: Vec<&str> = status.listeners.iter().map(|listener| listener.addr.as_str()).collect();
         lines.push(format!("listeners: {}", addrs.join(", ")));

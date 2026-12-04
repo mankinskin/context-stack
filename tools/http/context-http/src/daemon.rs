@@ -5,9 +5,11 @@
 //! - **Single instance:** an exclusive flock on `<store>/.daemon.lock` for
 //!   the whole life of the daemon. Holding it, a leftover socket is stale
 //!   and is removed before binding.
-//! - **Socket:** [`context_api::daemon::socket_path_in`]; created with mode
-//!   0600 under umask 0077, in a directory that only the daemon's user can
-//!   write to; connections from other uids are dropped on accept.
+//! - **Socket:** [`context_api::daemon::socket_path_in`]: in the store, or
+//!   in a private runtime directory when the store path is long or others
+//!   can write to the store; created with mode 0600 under umask 0077, in a
+//!   directory that only the daemon's user can write to; connections from
+//!   other uids are dropped on accept.
 //! - **No file access:** the session has no `allow_fs` and refuses graph
 //!   references by path; clients read files and send text.
 //! - **Timers:** [`context_api::host::Host::reap`] ends idle tenants and
@@ -31,14 +33,12 @@
 
 use std::{
     fs::{
-        DirBuilder,
         File,
         OpenOptions,
     },
     future::Future,
     io,
     os::unix::fs::{
-        DirBuilderExt,
         FileTypeExt,
         MetadataExt,
         OpenOptionsExt,
@@ -53,9 +53,11 @@ use std::{
 
 use context_api::{
     daemon::{
+        BinaryIdentity,
+        create_store,
         lock_path,
         log_path,
-        socket_path_in,
+        socket_path_with,
     },
     host::{
         Caller,
@@ -137,9 +139,14 @@ pub struct DaemonConfig {
     /// another protocol while the protocol stays at 1.
     #[doc(hidden)]
     pub report_protocol: Option<u32>,
-    /// Test hook: report this build id instead of the binary's.
+    /// Test hook: watch this file for replacement instead of the daemon's
+    /// executable.
     #[doc(hidden)]
-    pub report_build_id: Option<String>,
+    pub binary: Option<BinaryIdentity>,
+    /// Test hook: the base of the `context-engine-<uid>` fallback socket
+    /// directory (default `/tmp`).
+    #[doc(hidden)]
+    pub fallback_dir: Option<PathBuf>,
 }
 
 impl DaemonConfig {
@@ -160,7 +167,8 @@ impl DaemonConfig {
                 .map(PathBuf::from),
             forge_peer_uid: None,
             report_protocol: None,
-            report_build_id: None,
+            binary: None,
+            fallback_dir: None,
         }
     }
 
@@ -245,10 +253,6 @@ pub struct DaemonArgs {
     /// `DaemonConfig::report_protocol`).
     #[arg(long, value_name = "N", hide = true)]
     pub report_protocol: Option<u32>,
-
-    /// Test hook: report this build id.
-    #[arg(long, value_name = "ID", hide = true)]
-    pub report_build_id: Option<String>,
 }
 
 impl DaemonArgs {
@@ -264,14 +268,8 @@ impl DaemonArgs {
         config.render_cap = Some(self.render_cap);
         config.keepalive = self.keepalive;
         config.report_protocol = self.report_protocol;
-        config.report_build_id = self.report_build_id;
         config
     }
-}
-
-/// Create the store directory (mode 0700) if it is missing.
-pub fn create_store(store: &Path) -> io::Result<()> {
-    DirBuilder::new().recursive(true).mode(0o700).create(store)
 }
 
 /// Open `<store>/.daemon.log` for appending (mode 0600), creating the
@@ -379,7 +377,8 @@ impl Daemon {
         let store = config.store_dir.canonicalize()?;
         // Before the lock file: a store whose socket path cannot work
         // leaves no `.daemon.lock` behind.
-        let socket = socket_path_in(&store, config.runtime_dir.as_deref())
+        let tmp = config.fallback_dir.as_deref().unwrap_or(Path::new("/tmp"));
+        let socket = socket_path_with(&store, config.runtime_dir.as_deref(), tmp)
             .map_err(|err| Error::Daemon(ErrorResponse::from(&err)))?;
         let lock_file = lock_path(&store);
         let lock = OpenOptions::new()
@@ -420,7 +419,7 @@ impl Daemon {
             idle_exit: config.idle_exit,
             max_queued_per_tenant: config.max_queued_per_tenant,
             report_protocol: config.report_protocol,
-            report_build_id: config.report_build_id.clone(),
+            binary: config.binary.clone().or_else(|| BinaryIdentity::current().ok()),
         })?;
         let listener = PeerChecked {
             listener: bind_private(&socket)?,

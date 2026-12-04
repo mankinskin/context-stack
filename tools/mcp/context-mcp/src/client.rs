@@ -86,6 +86,16 @@ struct State {
     notes: Vec<String>,
 }
 
+impl State {
+    /// The connection if the next call can use it: not marked stale and
+    /// its event channel intact.
+    fn live(&self) -> Option<&Connection> {
+        self.connection
+            .as_ref()
+            .filter(|connection| !self.stale && connection.channel_lost().is_none())
+    }
+}
+
 /// The backend and daemon controls of one MCP server.
 pub struct DaemonClient {
     options: ConnectOptions,
@@ -128,10 +138,10 @@ impl DaemonClient {
         }
     }
 
-    /// Whether a connection exists (nothing connects before the first graph
-    /// tool call).
+    /// Whether a usable connection exists (nothing connects before the
+    /// first graph tool call, and none is usable after a stop).
     pub fn is_connected(&self) -> bool {
-        lock(&self.state).connection.is_some()
+        lock(&self.state).live().is_some()
     }
 
     /// The connection for the next call and its generation: the current one,
@@ -142,10 +152,7 @@ impl DaemonClient {
         sink: Option<EventSink>,
     ) -> Result<(Arc<dyn Backend>, u64), ErrorResponse> {
         let mut state = lock(&self.state);
-        if let Some(connection) = &state.connection
-            && !state.stale
-            && connection.channel_lost().is_none()
-        {
+        if let Some(connection) = state.live() {
             return Ok((connection.backend(), state.generation));
         }
         self.establish(&mut state, false, sink)?;
@@ -347,11 +354,7 @@ impl DaemonClient {
             state.connection.as_ref().map(Connection::route),
             Some(Route::Daemon { .. })
         );
-        let healthy = !state.stale
-            && state
-                .connection
-                .as_ref()
-                .is_some_and(|connection| connection.channel_lost().is_none());
+        let healthy = state.live().is_some();
         if on_daemon && healthy {
             return Ok(());
         }

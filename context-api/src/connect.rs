@@ -208,6 +208,10 @@ pub struct ConnectOptions {
     /// this process's).
     #[doc(hidden)]
     pub expect_uid: Option<u32>,
+    /// Test hook: the binary that runs `daemon run` instead of the one
+    /// found next to the caller or on `PATH`.
+    #[doc(hidden)]
+    pub host: Option<PathBuf>,
 }
 
 impl ConnectOptions {
@@ -236,6 +240,7 @@ impl ConnectOptions {
             load_hint_after: LOAD_HINT_AFTER,
             accept_other_protocol: false,
             expect_uid: None,
+            host: None,
         }
     }
 }
@@ -407,8 +412,11 @@ impl Connection {
         let fresh = connect(self.options.clone())?;
         let mut notes = self.take_notes();
         notes.extend(fresh.take_notes());
-        if self.remote.as_ref().is_some_and(RemoteBackend::is_registered) {
-            notes.push("reconnected; this client's registration was renewed (pinned leases were lost)".into());
+        if let Some(remote) = self.remote.as_ref().filter(|remote| remote.is_registered()) {
+            notes.push(match remote.take_pinned_lost() {
+                Some(lost) => format!("reconnected; {lost}"),
+                None => "reconnected; registered again".into(),
+            });
         }
         self.route = fresh.route;
         self.backend = fresh.backend;
@@ -645,7 +653,6 @@ impl Backend for InProcess {
 mod daemon {
     use std::{
         fs::{
-            DirBuilder,
             File,
             OpenOptions,
         },
@@ -655,7 +662,6 @@ mod daemon {
         },
         os::unix::{
             fs::{
-                DirBuilderExt,
                 OpenOptionsExt,
                 PermissionsExt,
             },
@@ -709,9 +715,11 @@ mod daemon {
         },
         control::DaemonInfo,
         daemon::{
-            build_id,
+            EXIT_ALREADY_RUNNING,
+            create_store,
             lock_path,
             log_path,
+            socket_candidates,
             socket_path,
         },
     };
@@ -940,15 +948,19 @@ mod daemon {
         if !running(options)? {
             return Ok(Probe::Absent);
         }
-        let socket = socket_path(&options.store).map_err(response)?;
+        let sockets = socket_candidates(&options.store).map_err(response)?;
         let mut last = None;
         loop {
             // The lock was held: if it is free now, that daemon stopped.
             if !running(options)? {
                 return Ok(Probe::Stopped(last));
             }
-            if let Some(health) = answer(options, &socket, &mut last)? {
-                return Ok(Probe::Running(socket, health));
+            // A daemon started before a `chmod` of the store sits at the
+            // other candidate.
+            for socket in &sockets {
+                if let Some(health) = answer(options, socket, &mut last)? {
+                    return Ok(Probe::Running(socket.clone(), health));
+                }
             }
             if Instant::now() >= deadline {
                 return Err(unavailable(
@@ -970,6 +982,9 @@ mod daemon {
     /// The binary that runs `daemon run`: the caller if it hosts the
     /// daemon, else `context-http` next to it, else on `PATH`.
     fn host(options: &ConnectOptions) -> Result<PathBuf, ErrorResponse> {
+        if let Some(host) = &options.host {
+            return Ok(host.clone());
+        }
         let exe = std::env::current_exe().ok();
         if options.self_hosts && let Some(exe) = &exe {
             return Ok(exe.clone());
@@ -1087,10 +1102,7 @@ mod daemon {
         deadline: Instant,
         wait: &mut StartWait,
     ) -> Result<(PathBuf, Health), ErrorResponse> {
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&options.store)
+        create_store(&options.store)
             .map_err(|err| unavailable(options, format!("cannot create the store: {err}"), Vec::new(), false))?;
         let store = options
             .store
@@ -1104,7 +1116,8 @@ mod daemon {
         let host = host(options)?;
         let started = format!("`{} daemon run`", host.display());
         // A daemon exits at once when its lock is taken; the lock is only
-        // probed for an instant, so one retry covers that race.
+        // probed for an instant, so one retry covers that race. Any other
+        // failure is a configuration error that a second start repeats.
         for attempt in 0..2 {
             let mut child = spawn(&host, &store, options).map_err(|err| {
                 unavailable(options, format!("cannot start {started}: {err}"), Vec::new(), false)
@@ -1141,7 +1154,7 @@ mod daemon {
             if let Probe::Running(socket, health) = probe(options, deadline, wait)? {
                 return Ok((socket, health));
             }
-            if attempt == 1 || Instant::now() >= deadline {
+            if attempt == 1 || exited.code() != Some(EXIT_ALREADY_RUNNING) || Instant::now() >= deadline {
                 return Err(unavailable(
                     options,
                     format!("the daemon could not start: {started} (pid {pid}) exited ({exited})"),
@@ -1224,6 +1237,33 @@ mod daemon {
         Ok(())
     }
 
+    /// Notes on a daemon of this protocol: another version, or a binary
+    /// replaced since it started.
+    pub(super) fn attach_notes(
+        options: &ConnectOptions,
+        daemon: &DaemonInfo,
+    ) -> Vec<String> {
+        let mut notes = Vec::new();
+        if daemon.protocol != PROTOCOL_VERSION {
+            return notes;
+        }
+        if daemon.version != env!("CARGO_PKG_VERSION") {
+            notes.push(format!(
+                "the daemon (pid {}) runs version {}; this client is version {}",
+                daemon.pid,
+                daemon.version,
+                env!("CARGO_PKG_VERSION"),
+            ));
+        }
+        if daemon.binary_replaced {
+            notes.push(format!(
+                "the daemon (pid {}) runs a binary that was replaced since it started; restart it with `{} daemon stop`",
+                daemon.pid, options.program
+            ));
+        }
+        notes
+    }
+
     fn attach(
         options: ConnectOptions,
         socket: PathBuf,
@@ -1252,18 +1292,7 @@ mod daemon {
             }
             return Err(incompatible(&options, &daemon, busy));
         }
-        let client_build = build_id();
-        if daemon.protocol == PROTOCOL_VERSION
-            && (daemon.version != env!("CARGO_PKG_VERSION") || daemon.build_id != client_build)
-        {
-            notes.push(format!(
-                "the daemon (pid {}) runs version {} (build {}); this client is version {} (build {client_build})",
-                daemon.pid,
-                daemon.version,
-                daemon.build_id,
-                env!("CARGO_PKG_VERSION"),
-            ));
-        }
+        notes.extend(attach_notes(&options, &daemon));
         if options.lifetime == Lifetime::LongLived && daemon.protocol == PROTOCOL_VERSION {
             remote.register(&options.tenant_name, options.tenant_kind)?;
         }
@@ -1336,5 +1365,57 @@ mod tests {
         assert_eq!(ends(&seen), 0);
         connect_to(Lifetime::LongLived).close().unwrap();
         assert_eq!(ends(&seen), 1);
+    }
+
+    /// The note about a daemon of this protocol: its version, and a binary
+    /// replaced since it started.
+    #[cfg(unix)]
+    #[test]
+    fn notes_name_a_replaced_binary_and_another_version() {
+        use crate::PROTOCOL_VERSION;
+        let options = ConnectOptions::new("unused-store", "context-cli", TenantKind::Cli);
+        let info = |version: &str, binary_replaced| DaemonInfo {
+            version: version.into(),
+            protocol: PROTOCOL_VERSION,
+            pid: 42,
+            started_at: 0,
+            binary_replaced,
+        };
+        let version = env!("CARGO_PKG_VERSION");
+        assert!(daemon::attach_notes(&options, &info(version, false)).is_empty());
+        assert_eq!(
+            daemon::attach_notes(&options, &info(version, true)),
+            ["the daemon (pid 42) runs a binary that was replaced since it started; restart it with `context-cli daemon stop`"]
+        );
+        let notes = daemon::attach_notes(&options, &info("0.0.1", false));
+        assert_eq!(notes, [format!("the daemon (pid 42) runs version 0.0.1; this client is version {version}")]);
+    }
+
+    /// A reconnect says pinned leases were lost only when there were some.
+    #[test]
+    fn a_reconnect_note_names_pinned_leases_only_when_there_were_some() {
+        let (url, _) = mock_server(|request| {
+            Reply::Json(if request.is_hello() {
+                hello_reply("s")
+            } else if request.body.contains(r#""control":"lease""#) {
+                r#"{"ok":{"reply":"lease","graph":"g","mode":"shared","pinned":true,"capped":false}}"#.into()
+            } else {
+                error_body("not_found")
+            })
+        });
+        let mut options = ConnectOptions::new("unused-store", "test", TenantKind::Shell);
+        options.server = Some(url);
+        options.lifetime = Lifetime::LongLived;
+        let mut connection = connect(options).unwrap();
+        connection.register().unwrap();
+        connection.reconnect().unwrap();
+        assert_eq!(connection.take_notes(), ["reconnected; registered again"]);
+
+        let remote = connection.remote().unwrap().clone();
+        remote
+            .control(Control::Lease { graph: "g".into(), mode: crate::control::LeaseMode::Shared, wait_ms: None, ttl_ms: None })
+            .unwrap();
+        connection.reconnect().unwrap();
+        assert_eq!(connection.take_notes(), ["reconnected; pinned leases on g were lost; lease them again"]);
     }
 }

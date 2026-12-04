@@ -13,9 +13,53 @@ use serde::{
 };
 
 use crate::{
-    control::WaitHolder,
+    control::{
+        WaitHolder,
+        WaitReason,
+    },
     ts_export,
 };
+
+/// The message of [`ApiError::Busy`].
+fn busy_message(
+    graph: &str,
+    holder: &Option<WaitHolder>,
+    eta_ms: &Option<u64>,
+    reason: &Option<WaitReason>,
+) -> String {
+    match reason {
+        Some(WaitReason::ExclusiveLease) => {
+            let tenant = holder
+                .as_ref()
+                .and_then(|holder| holder.tenant.as_deref())
+                .unwrap_or("another client");
+            let end = match eta_ms {
+                Some(ms) => format!("releases it or after {}", approx(*ms)),
+                None => "releases it".to_string(),
+            };
+            format!("graph '{graph}' is held by an exclusive lease of {tenant}; it ends when the holder {end}")
+        },
+        Some(WaitReason::WriterQueue) => format!("too many queued requests of this client on '{graph}'"),
+        _ => format!("graph '{graph}' is in use by another command; retry when it finishes"),
+    }
+}
+
+/// A duration in milliseconds as `~45s`, `~5m` or `~1h 05m`.
+fn approx(ms: u64) -> String {
+    let secs = (ms + 500) / 1000;
+    if secs < 60 {
+        return format!("~{secs}s");
+    }
+    let secs = (secs + 2) / 5 * 5;
+    if secs < 3600 {
+        return match secs % 60 {
+            0 => format!("~{}m", secs / 60),
+            s => format!("~{}m {s:02}s", secs / 60),
+        };
+    }
+    let minutes = (secs + 30) / 60;
+    format!("~{}h {:02}m", minutes / 60, minutes % 60)
+}
 
 /// Errors of every command.
 #[derive(Debug, thiserror::Error)]
@@ -36,12 +80,14 @@ pub enum ApiError {
         eta_ms: Option<u64>,
     },
 
-    /// Another command or tenant uses the graph.
-    #[error("graph '{graph}' is in use by another command; retry when it finishes")]
+    /// Another command or tenant uses the graph. `reason` names what the
+    /// request waited for, if known; it selects the message.
+    #[error("{}", busy_message(.graph, .holder, .eta_ms, .reason))]
     Busy {
         graph: String,
         holder: Option<WaitHolder>,
         eta_ms: Option<u64>,
+        reason: Option<WaitReason>,
     },
 
     /// The graph is being closed (daemon); the next request loads it again.

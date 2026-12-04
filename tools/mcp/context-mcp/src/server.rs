@@ -449,14 +449,28 @@ impl ContextServer {
                 Some("another process holds this graph".into()),
             _ => return,
         };
-        error.hint = hint;
+        match (hint, error.hints.first_mut()) {
+            (Some(hint), Some(first)) => {
+                *first = hint;
+                error.hint = None;
+            },
+            (hint, None) => error.hint = hint,
+            (None, Some(_)) => {},
+        }
     }
 
     /// The response JSON as text content, within the output budget.
     fn result(
         &self,
-        response: Response,
+        mut response: Response,
     ) -> CallToolResult {
+        // `hint` is the wire's compatibility copy of `hints[0]`; the model
+        // needs it once.
+        if let Outcome::Error(error) = &mut response.outcome
+            && error.hints.first().is_some_and(|first| error.hint.as_ref() == Some(first))
+        {
+            error.hint = None;
+        }
         let ok = response.is_ok();
         let text =
             serde_json::to_string(&response).expect("responses serialize");
@@ -1246,6 +1260,42 @@ mod tests {
         assert_eq!(last.total, Some((chars + 1) as f64));
         assert_eq!(last.progress, (chars + 1) as f64);
         assert_eq!(last.message.as_deref(), Some("saving graph"));
+    }
+
+    /// A tool-specific hint replaces `hints[0]` (and `hint` is left out of
+    /// the result) when the error has hints, else it is the `hint`.
+    #[test]
+    fn a_rewritten_hint_is_not_repeated_beside_hints() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend: SharedBackend =
+            Arc::new(context_api::Session::new(context_api::SessionConfig::new(dir.path())));
+        let server = ContextServer::with_backend(backend, McpConfig::new(dir.path()));
+        let missing = |hints: Vec<String>| {
+            let mut error = error_text(ErrorKind::NotFound, "graph 'g' not found".into());
+            error.hint = hints.first().cloned();
+            error.hints = hints;
+            Response {
+                id: None,
+                outcome: Outcome::Error(error),
+            }
+        };
+        let text = |response: Response| {
+            let result = server.result(response);
+            let content = serde_json::to_value(&result.content[0]).unwrap();
+            serde_json::from_str::<serde_json::Value>(content["text"].as_str().unwrap()).unwrap()["error"].clone()
+        };
+        let mut with_hints = missing(vec!["cli hint".into(), "second".into()]);
+        server.rewrite_hint(&mut with_hints);
+        let error = text(with_hints);
+        assert!(error.get("hint").is_none(), "{error}");
+        assert!(error["hints"][0].as_str().unwrap().contains("context_create_graph"), "{error}");
+        assert_eq!(error["hints"][1], "second");
+
+        let mut without = missing(Vec::new());
+        server.rewrite_hint(&mut without);
+        let error = text(without);
+        assert!(error["hint"].as_str().unwrap().contains("context_create_graph"), "{error}");
+        assert!(error.get("hints").is_none(), "{error}");
     }
 
     #[test]

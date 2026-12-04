@@ -19,7 +19,10 @@
 //! server URL (or socket), so callers handle remote and local errors alike.
 
 use std::{
-    collections::VecDeque,
+    collections::{
+        BTreeSet,
+        VecDeque,
+    },
     io::{
         self,
         Read,
@@ -98,13 +101,13 @@ pub struct Health {
     pub version: String,
     /// The daemon's identity; absent from servers before the daemon.
     #[serde(default)]
-    pub build_id: Option<String>,
-    #[serde(default)]
     pub protocol: Option<u32>,
     #[serde(default)]
     pub pid: Option<u32>,
     #[serde(default)]
     pub started_at: Option<u64>,
+    #[serde(default)]
+    pub binary_replaced: bool,
     #[serde(default)]
     pub graphs_open: Vec<String>,
 }
@@ -115,10 +118,10 @@ impl Health {
     pub fn daemon(&self) -> DaemonInfo {
         DaemonInfo {
             version: self.version.clone(),
-            build_id: self.build_id.clone().unwrap_or_default(),
             protocol: self.protocol.unwrap_or(0),
             pid: self.pid.unwrap_or(0),
             started_at: self.started_at.unwrap_or(0),
+            binary_replaced: self.binary_replaced,
         }
     }
 }
@@ -311,6 +314,9 @@ pub struct RemoteBackend {
     /// The daemon's identity, for version hints.
     peer: Option<DaemonInfo>,
     notes: Arc<Mutex<Vec<String>>>,
+    /// Graphs this client holds pinned leases on, as far as it knows (a
+    /// lease that expired on the daemon stays listed).
+    pinned: Arc<Mutex<BTreeSet<String>>>,
 }
 
 impl std::fmt::Debug for RemoteBackend {
@@ -378,6 +384,7 @@ impl RemoteBackend {
             tenant: Arc::new(Tenant::default()),
             peer: None,
             notes: Arc::new(Mutex::new(Vec::new())),
+            pinned: Arc::default(),
         }
     }
 
@@ -465,9 +472,10 @@ impl RemoteBackend {
         match self.hello(&name, kind, Renew::IfStill(generation)) {
             Ok(renewed) => {
                 if renewed.is_some() {
-                    lock(&self.notes).push(
-                        "the daemon restarted or ended this client's registration; registered again (pinned leases were lost)".into(),
-                    );
+                    let lost = self.take_pinned_lost().map(|lost| format!("; {lost}")).unwrap_or_default();
+                    lock(&self.notes).push(format!(
+                        "the daemon restarted or ended this client's registration; registered again{lost}"
+                    ));
                 }
                 let credential = self.credential()?;
                 attempt(credential.value.as_deref())
@@ -770,7 +778,32 @@ impl RemoteBackend {
         if matches!(control, Control::Hello { .. }) {
             return self.control_once(control, self.token.as_deref());
         }
-        self.send(|credential| self.control_once(control.clone(), credential))
+        let reply = self.send(|credential| self.control_once(control.clone(), credential))?;
+        match &reply {
+            ControlReply::Lease {
+                graph,
+                pinned: true,
+                ..
+            } => {
+                lock(&self.pinned).insert(graph.clone());
+            },
+            ControlReply::Released {
+                graph,
+            } => {
+                lock(&self.pinned).remove(graph);
+            },
+            _ => {},
+        }
+        Ok(reply)
+    }
+
+    /// The graphs with pinned leases that a new registration loses, and
+    /// forget them: the note for the user, `None` if there are none.
+    pub fn take_pinned_lost(&self) -> Option<String> {
+        let lost = std::mem::take(&mut *lock(&self.pinned));
+        (!lost.is_empty()).then(|| {
+            format!("pinned leases on {} were lost; lease them again", lost.into_iter().collect::<Vec<_>>().join(", "))
+        })
     }
 
     fn control_once(
@@ -1684,7 +1717,10 @@ pub(crate) mod tests {
     };
 
     use super::*;
-    use crate::control::ControlOutcome;
+    use crate::control::{
+        ControlOutcome,
+        LeaseMode,
+    };
 
     /// A request the mock server received.
     #[derive(Debug, Clone)]
@@ -1768,10 +1804,10 @@ pub(crate) mod tests {
                 public_id: "p".into(),
                 daemon: DaemonInfo {
                     version: "0".into(),
-                    build_id: "b".into(),
                     protocol: PROTOCOL_VERSION,
                     pid: 1,
                     started_at: 0,
+                    binary_replaced: false,
                 },
             }),
         })
@@ -1839,6 +1875,55 @@ pub(crate) mod tests {
         assert_eq!(backend.take_notes().len(), 1);
     }
 
+    /// Only pinned leases that the client holds are reported lost after a
+    /// new registration, by graph; a released one is not.
+    #[test]
+    fn a_new_registration_names_the_pinned_leases_it_lost() {
+        let valid = Arc::new(Mutex::new(String::new()));
+        let hellos = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (url, _) = {
+            let (valid, hellos) = (valid.clone(), hellos.clone());
+            mock_server(move |request| {
+                if request.is_hello() {
+                    let secret = format!("s{}", hellos.fetch_add(1, Ordering::SeqCst) + 1);
+                    *lock(&valid) = format!("Bearer {secret}");
+                    return Reply::Json(hello_reply(&secret));
+                }
+                if request.auth.as_deref() != Some(lock(&valid).as_str()) {
+                    return Reply::Json(error_body("unknown_tenant"));
+                }
+                let graph = if request.body.contains(r#""graph":"g1""#) { "g1" } else { "g2" };
+                let reply = if request.body.contains(r#""control":"lease""#) {
+                    ControlReply::Lease { graph: graph.into(), mode: LeaseMode::Shared, pinned: true, ttl_ms: None, capped: false }
+                } else {
+                    ControlReply::Released { graph: graph.into() }
+                };
+                Reply::Json(serde_json::to_string(&ControlResponse { id: None, outcome: ControlOutcome::Ok(reply) }).unwrap())
+            })
+        };
+        let backend = RemoteBackend::new(url, None);
+        backend.register("t", TenantKind::Shell).unwrap();
+        let control = |control: Control| backend.control(control).unwrap();
+        let lease = |graph: &str| Control::Lease { graph: graph.into(), mode: LeaseMode::Shared, wait_ms: None, ttl_ms: None };
+        control(lease("g1"));
+        control(lease("g2"));
+        control(Control::Release { graph: "g2".into() });
+
+        lock(&valid).clear();
+        control(Control::Status {});
+        assert_eq!(
+            backend.take_notes(),
+            ["the daemon restarted or ended this client's registration; registered again; pinned leases on g1 were lost; lease them again"]
+        );
+
+        lock(&valid).clear();
+        control(Control::Status {});
+        assert_eq!(
+            backend.take_notes(),
+            ["the daemon restarted or ended this client's registration; registered again"]
+        );
+    }
+
     /// A write whose connection broke after it was sent is not resent,
     /// and its error says that its outcome is uncertain; a refused request
     /// is resent after a new `hello`.
@@ -1901,10 +1986,10 @@ pub(crate) mod tests {
         });
         let backend = RemoteBackend::new(url, None).with_peer(DaemonInfo {
             version: "0.0.9".into(),
-            build_id: "old".into(),
             protocol: PROTOCOL_VERSION,
             pid: 1,
             started_at: 0,
+            binary_replaced: false,
         });
         let response = backend.execute(Request::new(crate::Command::List));
         server.join().unwrap();

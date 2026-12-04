@@ -476,10 +476,10 @@ async fn health(State(state): State<AppState>) -> HttpResponse {
     Json(serde_json::json!({
         "status": "ok",
         "version": info.version,
-        "build_id": info.build_id,
         "protocol": info.protocol,
         "pid": info.pid,
         "started_at": info.started_at,
+        "binary_replaced": info.binary_replaced,
         "graphs_open": state.open_graphs().await,
     }))
     .into_response()

@@ -3,8 +3,13 @@
 /**
  * Identity of a running daemon.
  */
-export type DaemonInfo = { version: string, build_id: string, protocol: number, pid: number, 
+export type DaemonInfo = { version: string, protocol: number, pid: number, 
 /**
  * Unix milliseconds.
  */
-started_at: number, };
+started_at: number, 
+/**
+ * The daemon's executable was replaced or removed since it started
+ * (checked on every `hello`, `status` and `/v1/health`).
+ */
+binary_replaced: boolean, };

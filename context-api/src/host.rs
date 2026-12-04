@@ -338,6 +338,27 @@ impl Lease {
         }
     }
 
+    /// Time left before the lease ends if its holder stays idle: the
+    /// earlier of the idle limit of its kind (none for a pinned shared
+    /// lease) and its expiry.
+    fn expires_in(
+        &self,
+        now: Instant,
+        timing: &HostTiming,
+    ) -> Option<Duration> {
+        let idle = now.saturating_duration_since(self.last_used);
+        let by_idle = match (self.mode, self.pinned) {
+            (LeaseMode::Exclusive, _) => Some(timing.exclusive_idle.saturating_sub(idle)),
+            (LeaseMode::Shared, false) => Some(timing.lease_idle.saturating_sub(idle)),
+            (LeaseMode::Shared, true) => None,
+        };
+        let by_expiry = self.expiry().map(|at| at.saturating_duration_since(now));
+        match (by_idle, by_expiry) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
     /// Whether the lease still holds; a holder with a running or queued
     /// request on the graph keeps every lease (checked by the caller).
     fn valid(
@@ -642,7 +663,7 @@ impl Graph {
                 .is_some_and(|run| run.tenant == Some(holder));
             return if writes { self.writer_estimate(now, rates, file_size).0 } else { None };
         }
-        Some(timing.exclusive_idle.saturating_sub(now.saturating_duration_since(lease.last_used)))
+        lease.expires_in(now, timing)
     }
 
     /// Remaining time of a close: the running write, then the save.
@@ -1773,6 +1794,8 @@ impl Inner {
                         graph: waiter.graph.clone(),
                         holder: pending.holder,
                         eta_ms: pending.eta.map(millis),
+                        // A wait behind writers has no message of its own.
+                        reason: Some(pending.reason).filter(|reason| *reason != WaitReason::WriterQueue),
                     });
                 },
                 Step::Wait(pending) => {
@@ -1852,6 +1875,7 @@ impl Inner {
                             graph: graph.name().to_string(),
                             holder: Some(holder),
                             eta_ms: eta.map(millis),
+                            reason: Some(WaitReason::ExclusiveLease),
                         });
                     }
                     return Step::Wait(Pending {
@@ -1952,6 +1976,7 @@ impl Inner {
                         graph: key.location.name.clone(),
                         holder: None,
                         eta_ms: None,
+                        reason: Some(WaitReason::WriterQueue),
                     });
                 }
             }
@@ -2060,6 +2085,7 @@ impl Inner {
                     graph: graph.name().to_string(),
                     holder: Some(holder),
                     eta_ms: eta.map(millis),
+                    reason: Some(WaitReason::ExclusiveLease),
                 });
             }
             return self.pending(graph, index, Pending {
@@ -2639,16 +2665,7 @@ impl Inner {
                         .filter_map(|(id, lease)| {
                             let tenant = tenants.get(id)?;
                             let idle = now.saturating_duration_since(lease.last_used);
-                            let left = match (lease.mode, lease.pinned) {
-                                (LeaseMode::Exclusive, _) => Some(timing.exclusive_idle.saturating_sub(idle)),
-                                (LeaseMode::Shared, false) => Some(timing.lease_idle.saturating_sub(idle)),
-                                (LeaseMode::Shared, true) => None,
-                            };
-                            let ttl = lease.expiry().map(|at| at.saturating_duration_since(now));
-                            let expires = match (left, ttl) {
-                                (Some(a), Some(b)) => Some(a.min(b)),
-                                (a, b) => a.or(b),
-                            };
+                            let expires = lease.expires_in(now, &timing);
                             Some(LeaseInfo {
                                 public_id: tenant.public_id.clone(),
                                 name: tenant.name.clone(),
@@ -2821,10 +2838,10 @@ mod tests {
         });
         let mut config = HostConfig::new(DaemonInfo {
             version: "0.0.0".into(),
-            build_id: "test".into(),
             protocol: PROTOCOL_VERSION,
             pid: std::process::id(),
             started_at: 0,
+            binary_replaced: false,
         });
         config.timing = HostTiming {
             lease_idle: LEASE_IDLE,
@@ -3706,6 +3723,30 @@ mod tests {
             }
         })).unwrap();
         let _ = f.host.lease(b, "g", LeaseMode::Exclusive, None, &ExecOptions::default());
+    }
+
+    /// An exclusive lease with a ttl is estimated by the earlier of its ttl
+    /// and the idle time, in `Busy`, and in `status`; the `Busy` message
+    /// names the lease and its holder.
+    #[test]
+    fn lease_estimates_use_the_ttl() {
+        let f = fixture();
+        f.create("g");
+        let (a, a_reg) = f.tenant("a");
+        let (b, _) = f.tenant("b");
+        f.host.open_channel(a, noop()).unwrap();
+        f.host.lease(a, "g", LeaseMode::Exclusive, Some(120_000), &ExecOptions::default()).unwrap();
+        f.clock.advance(Duration::from_secs(20));
+        let status = f.leases("g")[0].expires_in_ms;
+        assert_eq!(status, Some(100_000));
+        let err = f.host.close(Caller::Tenant(b), "g", true, true, &ExecOptions::default()).unwrap_err();
+        let ApiError::Busy { eta_ms, reason, holder, .. } = &err else { panic!("{err:?}") };
+        assert_eq!((*eta_ms, *reason), (status, Some(WaitReason::ExclusiveLease)));
+        assert_eq!(holder.as_ref().unwrap().public_id, Some(a_reg.public_id));
+        assert_eq!(
+            err.to_string(),
+            "graph 'g' is held by an exclusive lease of a; it ends when the holder releases it or after ~1m 40s"
+        );
     }
 
     /// A lease's ttl counts from its grant, after the upgrade wait.

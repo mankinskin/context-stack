@@ -25,7 +25,10 @@ use std::{
 };
 
 use context_api::{
-    daemon::log_path,
+    daemon::{
+        log_path,
+        BinaryIdentity,
+    },
     host::{
         Caller,
         ExecOptions,
@@ -274,9 +277,11 @@ pub(crate) struct DaemonSetup {
     pub timing: HostTiming,
     pub idle_exit: Duration,
     pub max_queued_per_tenant: usize,
-    /// Test hooks (`DaemonConfig::report_protocol`, `report_build_id`).
+    /// Test hook (`DaemonConfig::report_protocol`).
     pub report_protocol: Option<u32>,
-    pub report_build_id: Option<String>,
+    /// The executable to watch for replacement (`binary_replaced`);
+    /// `None` when it cannot be read.
+    pub binary: Option<BinaryIdentity>,
 }
 
 /// The save policy of the daemon (`configure`).
@@ -329,6 +334,7 @@ struct Inner {
     config: ServerConfig,
     host: Host,
     info: DaemonInfo,
+    binary: Option<BinaryIdentity>,
     events: broadcast::Sender<Event>,
     /// Raised to close all WebSockets open at that moment.
     closing: watch::Sender<u64>,
@@ -391,10 +397,10 @@ impl AppState {
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
         let info = DaemonInfo {
             version: env!("CARGO_PKG_VERSION").to_string(),
-            build_id: setup.report_build_id.clone().unwrap_or_else(context_api::daemon::build_id),
             protocol: setup.report_protocol.unwrap_or(PROTOCOL_VERSION),
             pid: std::process::id(),
             started_at: unix_ms(),
+            binary_replaced: false,
         };
         let mut host_config = HostConfig::new(info.clone());
         let sender = events.clone();
@@ -431,6 +437,7 @@ impl AppState {
                 config,
                 host,
                 info,
+                binary: setup.binary,
                 events,
                 closing,
                 connections: TaskTracker::new(),
@@ -469,9 +476,13 @@ impl AppState {
         self.inner.host.session()
     }
 
-    /// Identity reported by `/v1/health` and `hello`.
-    pub fn info(&self) -> &DaemonInfo {
-        &self.inner.info
+    /// Identity reported by `/v1/health`, `hello` and `status`;
+    /// `binary_replaced` is checked on every call.
+    pub fn info(&self) -> DaemonInfo {
+        DaemonInfo {
+            binary_replaced: self.inner.binary.as_ref().is_some_and(BinaryIdentity::replaced),
+            ..self.inner.info.clone()
+        }
     }
 
     /// Receive all session events and `graph_busy` broadcasts.
@@ -748,7 +759,7 @@ impl AppState {
                 Ok(ControlReply::Hello {
                     tenant_secret: registration.secret,
                     public_id: registration.public_id,
-                    daemon: self.inner.info.clone(),
+                    daemon: self.info(),
                 })
             },
             Control::Status {} => {
@@ -997,7 +1008,7 @@ impl AppState {
             .unwrap_or_default();
         let daemon = &self.inner.daemon;
         DaemonStatus {
-            daemon: self.inner.info.clone(),
+            daemon: self.info(),
             uptime_ms: unix_ms().saturating_sub(self.inner.info.started_at),
             socket: daemon.socket.display().to_string(),
             settings: self.settings(),

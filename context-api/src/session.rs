@@ -699,6 +699,7 @@ impl Session {
                     graph: location.name.clone(),
                     holder: None,
                     eta_ms: None,
+                    reason: None,
                 });
             }
             graphs.remove(&location.path);

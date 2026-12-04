@@ -277,7 +277,7 @@ impl GraphStore {
         mode: OpenMode,
     ) -> Result<File, ApiError> {
         if let Some(parent) = location.path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            fs::create_dir_all(parent)?;
+            crate::daemon::create_store(parent)?;
         }
         let lock = OpenOptions::new()
             .create(true)
@@ -719,6 +719,25 @@ mod tests {
         }
         let location = store.resolve("g").unwrap();
         assert_eq!(location.lock_path(), Path::new("/s/g.ctx.lock"));
+    }
+
+    /// A store created in process is private even where the parent is
+    /// world-writable with a default ACL (the umask 0 stands for the ACL).
+    #[cfg(unix)]
+    #[test]
+    fn a_store_created_in_process_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o777)).unwrap();
+        let store = GraphStore::new(dir.path().join("store"));
+        // SAFETY: umask only swaps the process file mode mask.
+        let previous = unsafe { libc::umask(0) };
+        let created = store.create("g", false);
+        // SAFETY: as above, restoring the previous mask.
+        unsafe { libc::umask(previous) };
+        drop(created.unwrap());
+        let mode = fs::metadata(dir.path().join("store")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o7777, 0o700);
     }
 
     #[test]

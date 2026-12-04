@@ -148,7 +148,16 @@ fn run_daemon(
     store: &Path,
     args: &[&str],
 ) -> TestDaemon {
-    let child = std::process::Command::new(BIN)
+    run_daemon_at(Path::new(BIN), store, args)
+}
+
+/// [`run_daemon`] with the binary at `bin`.
+fn run_daemon_at(
+    bin: &Path,
+    store: &Path,
+    args: &[&str],
+) -> TestDaemon {
+    let child = std::process::Command::new(bin)
         .env_remove("CONTEXT_STORE")
         .arg("--store")
         .arg(store)
@@ -264,7 +273,6 @@ fn a_long_lived_client_registers_again_after_a_daemon_restart() {
         }))
     };
     assert!(info().is_ok());
-    // The test is another build than the daemon: a version note.
     assert!(connection.take_notes().iter().all(|note| !note.contains("registered again")));
     assert_eq!(status(store.path())["status"]["tenants"][0]["name"], "test");
     cli(store.path()).args(["-q", "daemon", "stop", "--force"]).assert().success();
@@ -375,6 +383,8 @@ fn auto_with_a_free_lock_on_a_long_store_path_runs_in_process() {
     let store = Store::new();
     let long = store.path().join("s".repeat(110));
     fs::create_dir(&long).unwrap();
+    // Private: a store that others can write to gets a socket in /tmp.
+    fs::set_permissions(&long, fs::Permissions::from_mode(0o700)).unwrap();
     cli(&long)
         .env_remove("XDG_RUNTIME_DIR")
         .args(["daemon", "run"])
@@ -464,7 +474,7 @@ fn auto_with_a_silent_or_incompatible_daemon_fails_and_runs_nothing() {
 }
 
 #[test]
-fn protocol_mismatch_replaces_only_an_idle_daemon_and_builds_give_one_note() {
+fn protocol_mismatch_replaces_only_an_idle_daemon_and_a_replaced_binary_gives_one_note() {
     let store = Store::new();
     let _stop = Stopper(store.path().into());
     create(store.path());
@@ -492,17 +502,31 @@ fn protocol_mismatch_replaces_only_an_idle_daemon_and_builds_give_one_note() {
         .success()
         .stdout(predicate::str::contains("found"));
     assert!(exited(&mut idle), "the idle daemon was replaced");
-    let status = status(store.path());
-    assert_eq!(status["status"]["daemon"]["protocol"], 1);
+    assert_eq!(status(store.path())["status"]["daemon"]["protocol"], 1);
     cli(store.path()).args(["-q", "daemon", "stop", "--force"]).assert().success();
 
-    // Same protocol, another build: one note on the result.
-    let mut other = run_daemon(store.path(), &["--report-build-id", "other-build"]);
+    // Same protocol, same binary: no note. Another build installed over the
+    // daemon's binary: one note, and `daemon status` shows it.
+    let dir = link_dir();
+    let installed = link(dir.path(), "context-cli");
+    let mut other = run_daemon_at(&installed, store.path(), &[]);
+    let output = cli(store.path()).args(["search", "g", "bca"]).output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(stderr(&output).matches("note: ").count(), 0, "{}", stderr(&output));
+    assert_eq!(status(store.path())["status"]["daemon"]["binary_replaced"], false);
+
+    let next = dir.path().join("context-cli.new");
+    fs::copy(BIN, &next).unwrap();
+    fs::rename(&next, &installed).unwrap();
     let output = cli(store.path()).args(["search", "g", "bca"]).output().unwrap();
     assert!(output.status.success());
     let stderr = stderr(&output);
     assert_eq!(stderr.matches("note: ").count(), 1, "{stderr}");
-    assert!(stderr.contains("(build other-build)"), "{stderr}");
+    assert!(stderr.contains("runs a binary that was replaced since it started"), "{stderr}");
+    assert!(stderr.contains("daemon stop"), "{stderr}");
+    assert_eq!(status(store.path())["status"]["daemon"]["binary_replaced"], true);
+    let text = cli(store.path()).args(["daemon", "status"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&text.stdout).contains("binary: replaced"), "{:?}", text);
     cli(store.path()).args(["-q", "daemon", "stop", "--force"]).assert().success();
     assert!(exited(&mut other));
 }

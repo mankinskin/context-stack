@@ -31,7 +31,11 @@ use std::{
 
 use common::*;
 use context_api::{
-    daemon::socket_path_in,
+    daemon::{
+        socket_path_in,
+        BinaryIdentity,
+        EXIT_ALREADY_RUNNING,
+    },
     store::{
         GraphStore,
         OpenMode,
@@ -390,9 +394,9 @@ async fn one_daemon_per_store_on_a_private_socket() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
     let output = loser.wait_with_output().unwrap();
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("a daemon already runs"), "{stderr}");
+    assert_eq!(output.status.code(), Some(EXIT_ALREADY_RUNNING));
+    let log = std::fs::read_to_string(store.join(".daemon.log")).unwrap();
+    assert!(log.contains("a daemon already runs"), "{log}");
 
     let socket = store.join(".daemon.sock");
     let sock = Sock(socket.clone());
@@ -400,7 +404,8 @@ async fn one_daemon_per_store_on_a_private_socket() {
     assert_eq!(health["pid"], winner.id(), "{health}");
     assert_eq!(health["protocol"], 1);
     assert_eq!(health["version"], env!("CARGO_PKG_VERSION"));
-    assert!(health["build_id"].as_str().is_some_and(|id| !id.is_empty()), "{health}");
+    assert!(health.get("build_id").is_none(), "{health}");
+    assert_eq!(health["binary_replaced"], false, "{health}");
     assert!(health["started_at"].as_u64().is_some_and(|at| at > 0), "{health}");
     assert_eq!(mode(&socket), 0o600);
     assert_eq!(mode(&store.join(".daemon.log")), 0o600);
@@ -448,6 +453,7 @@ async fn long_store_paths_use_the_runtime_dir() {
     std::fs::DirBuilder::new().mode(0o700).create(&runtime).unwrap();
     let store = dir.path().join("s".repeat(110));
     std::fs::create_dir(&store).unwrap();
+    chmod(&store, 0o700);
 
     let mut config = DaemonConfig::new(&store);
     config.runtime_dir = None;
@@ -473,6 +479,154 @@ async fn long_store_paths_use_the_runtime_dir() {
     assert_eq!(status["socket"], expected.display().to_string());
     daemon.stop().await;
     assert!(!expected.exists());
+}
+
+fn chmod(
+    path: &Path,
+    mode: u32,
+) {
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// A store that others can write to (a codespace's `/workspaces`) works:
+/// the socket goes to the private runtime directory, the lock and the log
+/// stay in the store.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_store_that_others_can_write_to_gets_its_socket_in_the_runtime_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("run");
+    std::fs::DirBuilder::new().mode(0o700).create(&runtime).unwrap();
+    let store = dir.path().join("store");
+    std::fs::create_dir(&store).unwrap();
+    chmod(&store, 0o777);
+
+    let mut config = DaemonConfig::new(&store);
+    config.runtime_dir = Some(runtime.clone());
+    let daemon = TestDaemon::start_in(dir, config).await;
+    assert!(daemon.sock.0.starts_with(runtime.join("context-engine")), "{}", daemon.sock.0.display());
+    daemon.sock.ready().await;
+    assert_eq!(mode(&daemon.sock.0), 0o600);
+    assert_eq!(mode(&runtime.join("context-engine")), 0o700);
+    assert_eq!(files(&store), [".daemon.lock"]);
+    context_http::open_log(&store).unwrap();
+    assert_eq!(files(&store), [".daemon.lock", ".daemon.log"]);
+    daemon.stop().await;
+}
+
+/// Without `$XDG_RUNTIME_DIR` the fallback directory is created with mode
+/// 0700, and a directory that others can write to is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_tmp_fallback_directory_must_be_private() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("tmp");
+    std::fs::create_dir(&base).unwrap();
+    let store = dir.path().join("store");
+    std::fs::create_dir(&store).unwrap();
+    chmod(&store, 0o777);
+    let fallback = base.join(format!("context-engine-{}", uid()));
+    std::fs::create_dir(&fallback).unwrap();
+    chmod(&fallback, 0o777);
+
+    let mut config = DaemonConfig::new(&store);
+    config.runtime_dir = None;
+    config.fallback_dir = Some(base.clone());
+    match Daemon::bind(config.clone()).await {
+        Err(Error::Config(message)) => assert!(message.contains("writable by other users"), "{message}"),
+        Err(other) => panic!("{other}"),
+        Ok(_) => panic!("a fallback directory that others can write to is refused"),
+    }
+    chmod(&fallback, 0o700);
+    let daemon = TestDaemon::start_in(dir, config.clone()).await;
+    assert!(daemon.sock.0.starts_with(&fallback), "{}", daemon.sock.0.display());
+    daemon.sock.ready().await;
+    let dir = daemon.stop().await;
+
+    std::fs::remove_dir_all(&fallback).unwrap();
+    let daemon = TestDaemon::start_in(dir, config).await;
+    assert_eq!(mode(&fallback), 0o700, "created private");
+    daemon.stop().await;
+}
+
+/// A client finds a daemon that started before its store was made
+/// writable for others (its socket is in the store).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_finds_a_daemon_whose_store_changed_mode() {
+    let daemon = TestDaemon::start_with(|_| {}).await;
+    daemon.sock.ready().await;
+    chmod(&daemon.store, 0o777);
+    let socket = daemon.sock.0.clone();
+    let store = daemon.store.clone();
+    let connection = tokio::task::spawn_blocking(move || {
+        let mut options = context_api::connect::ConnectOptions::new(&store, "test", context_api::TenantKind::Cli);
+        options.daemon = context_api::connect::DaemonMode::Connect;
+        options.start_timeout = Duration::from_secs(10);
+        context_api::connect::connect(options)
+    })
+    .await
+    .unwrap()
+    .unwrap_or_else(|err| panic!("{err}"));
+    match connection.route() {
+        context_api::connect::Route::Daemon { socket: used, .. } => assert_eq!(used, &socket),
+        other => panic!("{other:?}"),
+    }
+    daemon.stop().await;
+}
+
+/// `binary_replaced` follows the file the daemon watches, on `/health`,
+/// `hello` and `status`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_daemon_reports_a_replaced_binary() {
+    let scratch = tempfile::tempdir().unwrap();
+    let binary = scratch.path().join("context-http");
+    std::fs::write(&binary, b"old build").unwrap();
+    let watched = BinaryIdentity::of(&binary).unwrap();
+    let daemon = TestDaemon::start_with(|config| config.binary = Some(watched)).await;
+    let sock = daemon.sock.clone();
+
+    assert_eq!(sock.ready().await["binary_replaced"], false);
+    assert_eq!(sock.status().await["daemon"]["binary_replaced"], false);
+
+    // `cargo install` writes a new file and renames it over the old one.
+    let installed = scratch.path().join("installed");
+    std::fs::write(&installed, b"old build").unwrap();
+    std::fs::rename(&installed, &binary).unwrap();
+    assert_eq!(sock.ready().await["binary_replaced"], true);
+    assert_eq!(sock.status().await["daemon"]["binary_replaced"], true);
+    let (status, reply) = sock
+        .send("POST", "/v1/hello", None, json!({ "name": "c", "kind": "cli", "pid": 1, "protocol": 1 }))
+        .await;
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(reply["ok"]["daemon"]["binary_replaced"], true, "{reply}");
+    daemon.stop().await;
+}
+
+/// A configuration error is logged once (not by `tracing` and again on
+/// stderr, which the client appends to the same log) and is not the exit
+/// code of a taken lock.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_configuration_error_is_logged_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("store");
+    std::fs::create_dir(&store).unwrap();
+    chmod(&store, 0o777);
+    let runtime = dir.path().join("run");
+    std::fs::create_dir(&runtime).unwrap();
+    std::fs::create_dir(runtime.join("context-engine")).unwrap();
+    chmod(&runtime.join("context-engine"), 0o777);
+    let output = Command::new(env!("CARGO_BIN_EXE_context-http"))
+        .args(["daemon", "run", "--store"])
+        .arg(&store)
+        .env("XDG_RUNTIME_DIR", &runtime)
+        .env_remove("RUST_LOG")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stderr.is_empty(), "{}", String::from_utf8_lossy(&output.stderr));
+    let log = std::fs::read_to_string(store.join(".daemon.log")).unwrap();
+    assert_eq!(log.matches("writable by other users").count(), 1, "{log}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -781,6 +935,10 @@ async fn status_wait_events_and_the_write_limit() {
     // The fifth queued write of one tenant gets `Busy`.
     let (code, reply) = sock.execute(Some(&queuer), read("g", "fifth")).await;
     assert_eq!((code, error_kind(&reply)), (409, "locked"), "{reply}");
+    assert!(
+        reply["error"]["message"].as_str().unwrap().contains("too many queued requests of this client on 'g'"),
+        "{reply}"
+    );
 
     // `status` lists tenants, leases, loaded graphs and queues with estimates.
     let status = sock
@@ -824,13 +982,21 @@ async fn other_uids_and_open_socket_dirs_are_refused() {
     let dir = tempfile::tempdir().unwrap();
     let store = dir.path().join("store");
     std::fs::create_dir(&store).unwrap();
-    std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o777)).unwrap();
-    match Daemon::bind(DaemonConfig::new(&store)).await {
+    // The socket directory is the runtime directory's `context-engine`
+    // (the store is not private), and others may write to it.
+    chmod(&store, 0o777);
+    let runtime = dir.path().join("run");
+    std::fs::create_dir_all(runtime.join("context-engine")).unwrap();
+    chmod(&runtime.join("context-engine"), 0o777);
+    let mut config = DaemonConfig::new(&store);
+    config.runtime_dir = Some(runtime.clone());
+    match Daemon::bind(config).await {
         Err(Error::Config(message)) => assert!(message.contains("writable by other users"), "{message}"),
         Err(other) => panic!("{other}"),
         Ok(_) => panic!("a socket directory writable by others must be refused"),
     }
     assert!(!store.join(".daemon.sock").exists());
+    assert_eq!(files(&runtime.join("context-engine")), Vec::<String>::new());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

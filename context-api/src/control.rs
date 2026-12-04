@@ -247,12 +247,15 @@ ts_export! {
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
     pub struct DaemonInfo {
         pub version: String,
-        pub build_id: String,
         pub protocol: u32,
         pub pid: u32,
         /// Unix milliseconds.
         #[cfg_attr(feature = "ts-gen", ts(type = "number"))]
         pub started_at: u64,
+        /// The daemon's executable was replaced or removed since it started
+        /// (checked on every `hello`, `status` and `/v1/health`).
+        #[serde(default)]
+        pub binary_replaced: bool,
     }
 
     /// A token as shown by `token list` and `status`: never its value.
@@ -511,10 +514,10 @@ mod tests {
     fn daemon() -> DaemonInfo {
         DaemonInfo {
             version: "0.1.0".into(),
-            build_id: "abc".into(),
             protocol: PROTOCOL_VERSION,
             pid: 99,
             started_at: 1_800_000_000_000,
+            binary_replaced: false,
         }
     }
 
@@ -964,6 +967,7 @@ mod tests {
             graph: "g".into(),
             holder: None,
             eta_ms: None,
+            reason: None,
         }))
         .unwrap();
         assert_eq!(
@@ -1003,6 +1007,7 @@ mod tests {
             graph: "g".into(),
             holder: Some(holder()),
             eta_ms: Some(4000),
+            reason: None,
         });
         assert_eq!(busy.kind, ErrorKind::Locked);
         assert_eq!(busy.eta_ms, Some(4000));

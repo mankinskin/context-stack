@@ -103,7 +103,7 @@ All routes are under `/v1`. Unless noted, the body is the `Response` JSON
 | `POST /v1/execute` | body `Request` (`{"id":1,"command":"info","graph":"g"}`) → `Response`; every command, including the log commands |
 | `GET /v1/ws` | WebSocket, see below |
 | `POST`, `GET`, `DELETE /v1/mcp` | MCP over streamable HTTP, see [MCP over HTTP](#mcp-over-http-v1mcp) |
-| `GET /v1/health` | `{"status":"ok","version":..,"build_id":..,"protocol":1,"pid":..,"started_at":..,"graphs_open":[..]}` (no auth) |
+| `GET /v1/health` | `{"status":"ok","version":..,"protocol":1,"pid":..,"started_at":..,"binary_replaced":false,"graphs_open":[..]}` (no auth) |
 | `GET /v1/graphs` | `list` |
 | `GET /v1/graphs/{g}` | `info` |
 | `GET /v1/graphs/{g}/search?q=&view=&limit=&label_width=` | `search` (`view`: `summary`, `path`, `parents`) |
@@ -224,8 +224,15 @@ foreground. Its logs go to `<store>/.daemon.log`.
   the next one.
 - Socket `<store>/.daemon.sock`, or
   `$XDG_RUNTIME_DIR/context-engine/<sha256(store)[..16]>.sock` when that
-  path does not fit a socket address (`context_api::daemon::socket_path`).
-  Mode 0600 (bound under umask 0077); the daemon refuses a socket directory
+  path does not fit a socket address or other users can write to the store
+  (not owned by the user, or mode `& 022`); without `$XDG_RUNTIME_DIR` the
+  latter case uses `/tmp/context-engine-<uid>/` (created with mode 0700)
+  (`context_api::daemon::socket_path`). The lock and the log stay in the
+  store. Stores are created with mode 0700 on every path. Exit code 75
+  (`EXIT_ALREADY_RUNNING`) means another daemon holds the lock, 1 any other
+  failure. `/v1/health`, `hello` and `status` report `binary_replaced`: the
+  daemon's executable was replaced (e.g. by `cargo install`) since it
+  started. Mode 0600 (bound under umask 0077); the daemon refuses a socket directory
   that other users can write to, and drops connections of other uids.
 - No file access: `{"kind":"file"}` inputs and graph references by path are
   refused; clients read files and send text.
