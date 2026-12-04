@@ -42,6 +42,12 @@ opt-level = 0
 [profile.dev.package."*"]
 debug = false
 
+# A proc-macro that is both a build root and a dependency of a test build gets
+# debuginfo 2 vs 0 from the profile; the mismatch re-hashes every dependent unit
+# per command (a new build/<crate>/<hash> directory set each time).
+[profile.dev.package.context-trace-macros]
+debug = false
+
 [profile.release]
 opt-level = 2
 

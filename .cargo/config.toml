@@ -1,0 +1,7 @@
+# Feature sets must not depend on the -p selection, or every selection gets its
+# own hash directories under target/debug/build/<crate>/ (see README, Build).
+[unstable]
+feature-unification = true
+
+[resolver]
+feature-unification = "workspace"
