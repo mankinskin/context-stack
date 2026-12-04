@@ -389,9 +389,14 @@ directories with mode `0700` on every path (in process too), and when an
 existing store is writable by others, place the socket in a private
 runtime directory (`$XDG_RUNTIME_DIR/context-engine/`, or
 `/tmp/context-engine-<uid>/` with mode `0700` and an owner check), the same
-fallback `socket_path_in` already uses for long paths; lock and log files
-stay in the store. The daemon still refuses a socket directory that others
-can write to.
+fallback `socket_path_in` already uses for long paths. The daemon lock,
+the start lock and the log move there too (named by the store hash), so no
+file the daemon opens lies in a directory that others can write to (a
+planted `.daemon.log` symlink would otherwise redirect the log into a
+victim's file). Clients probe both locations (in the store and outside),
+and a daemon refuses to start while either location's lock is held, so a
+`chmod` of the store never hides a running daemon or allows a second one.
+The daemon still refuses a socket directory that others can write to.
 
 ## 4. Design notes
 
