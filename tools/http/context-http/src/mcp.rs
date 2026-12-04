@@ -9,7 +9,8 @@
 //!   [`AppState::register`] (bound to the request's token). The session id
 //!   is a random value of its own, not the tenant's secret (the logs show
 //!   session ids, and a secret is a credential); [`Sessions`] maps it to
-//!   the tenant;
+//!   the tenant. Its name, `mcp-http:<token name>`, gets `:<clientInfo.name>`
+//!   when `initialize` is parsed ([`Host::rename_tenant`]);
 //! - the `GET` stream is the tenant's event channel, `DELETE` ends the
 //!   tenant (its leases are released), and a session whose tenant ended
 //!   (idle, revoked token, daemon exit) is unknown: `404`;
@@ -117,6 +118,15 @@ const INIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Longest tenant name of a session (characters).
+const MAX_TENANT_NAME: usize = 64;
+
+/// The client's name as printable ASCII: control and non-ASCII characters
+/// are dropped.
+fn clean_client_name(name: &str) -> String {
+    name.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()).collect::<String>().trim().to_string()
 }
 
 /// What the rmcp service calls into during one HTTP request: the request's
@@ -279,6 +289,26 @@ impl Sessions {
         }
     }
 
+    /// Name the session's tenant after its client (`initialize` is parsed).
+    fn rename(
+        &self,
+        id: &SessionId,
+        client: &str,
+    ) {
+        let Some(host) = self.host() else { return };
+        let (tenant, base) = {
+            let entries = lock(&self.entries);
+            let Some(entry) = entries.get(id) else { return };
+            let base = match &entry.grant {
+                Some(grant) => format!("mcp-http:{}", grant.name),
+                None => "mcp-http".to_string(),
+            };
+            (entry.tenant, base)
+        };
+        let name: String = format!("{base}:{client}").chars().take(MAX_TENANT_NAME).collect();
+        let _ = host.rename_tenant(tenant, &name);
+    }
+
     /// Remove a session and end its tenant: its leases are released.
     async fn end(
         &self,
@@ -390,7 +420,15 @@ impl SessionManager for Sessions {
         id: &SessionId,
         message: rmcp::model::ClientJsonRpcMessage,
     ) -> Result<rmcp::model::ServerJsonRpcMessage, Self::Error> {
-        self.local.initialize_session(id, message).await
+        let client = serde_json::to_value(&message)
+            .ok()
+            .and_then(|message| message["params"]["clientInfo"]["name"].as_str().map(clean_client_name))
+            .filter(|name| !name.is_empty());
+        let reply = self.local.initialize_session(id, message).await;
+        if let Some(client) = client {
+            self.rename(id, &client);
+        }
+        reply
     }
 
     async fn has_session(

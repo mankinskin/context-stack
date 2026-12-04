@@ -995,6 +995,21 @@ impl Host {
         Ok(())
     }
 
+    /// Change the name of a tenant (status, wait messages, `graph_busy` and
+    /// `locked` errors); nothing else of it changes. `UnknownTenant` if it
+    /// ended.
+    pub fn rename_tenant(
+        &self,
+        tenant: TenantId,
+        name: &str,
+    ) -> Result<(), ApiError> {
+        let mut state = self.inner.lock();
+        self.inner.sweep(&mut state, self.inner.clock.now());
+        let tenant = state.tenants.get_mut(&tenant).ok_or(ApiError::UnknownTenant)?;
+        tenant.name = name.to_string();
+        Ok(())
+    }
+
     /// The tenant's event channel opened: it stays alive while the channel
     /// is open, and receives events of its leased graphs and of requests
     /// sent without their own sink. `sink` runs on the threads of other
@@ -3481,6 +3496,22 @@ mod tests {
         assert!(f.leases("g").is_empty());
         assert!(matches!(f.host.authenticate(a_reg.secret.expose()), Err(ApiError::UnknownTenant)));
         assert_eq!(f.run(Caller::Tenant(a), search("g")).unwrap_err().kind, ErrorKind::UnknownTenant);
+    }
+
+    /// `rename_tenant` changes the name `tenants` reports and nothing else;
+    /// an ended tenant gets `UnknownTenant`.
+    #[test]
+    fn a_renamed_tenant_keeps_its_identity_and_an_ended_one_is_unknown() {
+        let f = fixture();
+        let (a, a_reg) = f.tenant("a");
+        f.host.rename_tenant(a, "a:client").unwrap();
+        let tenants = f.host.tenants();
+        assert_eq!(tenants.len(), 1);
+        assert_eq!(tenants[0].name, "a:client");
+        assert_eq!(tenants[0].public_id, a_reg.public_id);
+        assert_eq!(f.host.authenticate(a_reg.secret.expose()).unwrap(), a);
+        f.host.end_tenant(a);
+        assert!(matches!(f.host.rename_tenant(a, "b"), Err(ApiError::UnknownTenant)));
     }
 
     /// §8 D2: a graph locked by another process gives `Locked` with that

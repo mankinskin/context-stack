@@ -313,6 +313,14 @@ impl Raw {
     /// `initialize` and `notifications/initialized`; the session id is
     /// kept. Returns the reply of `initialize`.
     async fn initialize(&mut self) -> Reply {
+        self.initialize_as(json!("raw")).await
+    }
+
+    /// `initialize` with `name` as `clientInfo.name`.
+    async fn initialize_as(
+        &mut self,
+        name: Value,
+    ) -> Reply {
         self.session = None;
         let reply = self
             .rpc(
@@ -320,7 +328,7 @@ impl Raw {
                 json!({
                     "protocolVersion": "2025-06-18",
                     "capabilities": {},
-                    "clientInfo": { "name": "raw", "version": "0" },
+                    "clientInfo": { "name": name, "version": "0" },
                 }),
             )
             .await;
@@ -460,8 +468,8 @@ async fn initialize_list_and_search_over_the_socket_and_a_public_listener() {
     // Both sessions are tenants of kind mcp-http.
     let status = harness.sock.status().await;
     let names: Vec<&str> = mcp_tenants(&status).iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert!(names.contains(&"mcp-http"), "{names:?}");
-    assert!(names.contains(&"mcp-http:agent"), "{names:?}");
+    assert!(names.contains(&"mcp-http:rmcp"), "{names:?}");
+    assert!(names.contains(&"mcp-http:agent:rmcp"), "{names:?}");
 
     let _ = (over_socket.cancel().await, over_tcp.cancel().await);
     harness.stop().await;
@@ -1123,5 +1131,58 @@ async fn the_default_limit_is_64_and_configure_changes_it() {
     assert_too_many(status, &reply);
     let (status, reply) = harness.sock.send("POST", "/v1/daemon/configure", json!({ "max_tenants_per_token": 0 })).await;
     assert_eq!(status, 400, "{reply}");
+    harness.stop().await;
+}
+
+/// Names of the `/v1/mcp` tenants in `status`.
+fn mcp_names(status: &Value) -> Vec<String> {
+    mcp_tenants(status).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tenants_are_named_after_the_client_and_waits_report_the_name() {
+    let harness = Harness::start().await;
+    let token = harness.sock.issue("laptop", &["query", "write"]).await;
+    let mut code = Raw::new(harness.url(), Some(&token));
+    assert_eq!(code.initialize_as(json!("Visual Studio Code")).await.status, StatusCode::OK);
+    let status = harness.sock.status().await;
+    assert_eq!(mcp_names(&status), ["mcp-http:laptop:Visual Studio Code"], "{status}");
+
+    let (created, is_error) = code.tool("context_create_graph", json!({ "graph": "g", "texts": ["abc"] })).await;
+    assert!(!is_error, "{created}");
+    let (opened, is_error) = code.tool("context_open_graph", json!({ "graph": "g", "mode": "exclusive" })).await;
+    assert!(!is_error, "{opened}");
+    let (status, reply) = harness.sock.send("POST", "/v1/daemon/shutdown", json!({})).await;
+    assert_eq!(status, 409, "{reply}");
+    assert_eq!(reply["error"]["holder"]["tenant"], "mcp-http:laptop:Visual Studio Code", "{reply}");
+    assert!(
+        reply["error"]["message"].as_str().unwrap().contains("mcp-http:laptop:Visual Studio Code"),
+        "{reply}"
+    );
+
+    harness.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn client_names_are_cleaned_and_limited() {
+    let harness = Harness::start().await;
+    let token = harness.sock.issue("laptop", &["query"]).await;
+    let long = "x".repeat(200);
+    let mut raws = Vec::new();
+    for name in ["bad\u{0}na\nme\u{7f}é✓", "\u{1}é", long.as_str()] {
+        let mut raw = Raw::new(harness.url(), Some(&token));
+        assert_eq!(raw.initialize_as(json!(name)).await.status, StatusCode::OK);
+        raws.push(raw);
+    }
+    let status = harness.sock.status().await;
+    let mut names = mcp_names(&status);
+    names.sort();
+    let truncated = format!("mcp-http:laptop:{}", "x".repeat(64 - "mcp-http:laptop:".len()));
+    assert_eq!(truncated.chars().count(), 64);
+    // An empty cleaned name keeps the name of the registration.
+    let mut expected = vec!["mcp-http:laptop".to_string(), "mcp-http:laptop:badname".to_string(), truncated];
+    expected.sort();
+    assert_eq!(names, expected, "{status}");
+
     harness.stop().await;
 }
