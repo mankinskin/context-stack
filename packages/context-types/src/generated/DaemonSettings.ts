@@ -8,4 +8,8 @@ export type DaemonSettings = { graph_idle_ms: number, idle_exit_ms: number, save
 /**
  * The period of `save: interval`; absent for the other policies.
  */
-save_interval_ms: number | null, };
+save_interval_ms: number | null, 
+/**
+ * Live tenants one token may have.
+ */
+max_tenants_per_token: number, };

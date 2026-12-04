@@ -181,6 +181,8 @@ ts_export! {
         DaemonUnavailable,
         DaemonIncompatible,
         UnknownTenant,
+        /// The token already has its limit of live tenants.
+        TooManyTenants,
         /// A kind this version does not know (a newer peer).
         #[serde(other)]
         Unknown,

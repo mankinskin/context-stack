@@ -63,6 +63,7 @@ pub use self::daemon::{
     Daemon,
     DaemonArgs,
     DaemonConfig,
+    DEFAULT_MAX_TENANTS_PER_TOKEN,
 };
 pub use self::{
     args::{
@@ -111,6 +112,9 @@ pub struct ServerConfig {
     pub max_body: usize,
     /// Hard vertex cap of render/export that `force` cannot lift.
     pub render_cap: Option<usize>,
+    /// Live tenants one token may have; absent: 64 for a new daemon, and a
+    /// running daemon keeps its own.
+    pub max_tenants_per_token: Option<u32>,
     /// Allowed CORS origins of the public listener (none: no CORS
     /// headers).
     pub cors_origins: Vec<String>,
@@ -136,6 +140,7 @@ impl ServerConfig {
             token: None,
             max_body: DEFAULT_MAX_BODY,
             render_cap: Some(DEFAULT_RENDER_CAP),
+            max_tenants_per_token: None,
             cors_origins: Vec::new(),
             static_dir: None,
             keepalive: DEFAULT_KEEPALIVE,

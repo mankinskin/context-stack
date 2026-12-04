@@ -3,12 +3,16 @@
 //! store daemon.
 
 use std::{
-    collections::HashMap,
+    collections::{
+        HashMap,
+        HashSet,
+    },
     net::SocketAddr,
     path::PathBuf,
     sync::{
         atomic::{
             AtomicBool,
+            AtomicU32,
             Ordering,
         },
         Arc,
@@ -275,6 +279,7 @@ pub(crate) struct DaemonSetup {
     pub timing: HostTiming,
     pub idle_exit: Duration,
     pub max_queued_per_tenant: usize,
+    pub max_tenants_per_token: u32,
     /// Test hook (`DaemonConfig::report_protocol`).
     pub report_protocol: Option<u32>,
     /// The executable to watch for replacement (`binary_replaced`);
@@ -311,6 +316,8 @@ struct DaemonRuntime {
     /// The period the autosave task runs with; `None`: it sleeps.
     autosave: watch::Sender<Option<Duration>>,
     idle_exit: Mutex<Duration>,
+    /// Live tenants one token may have (`configure`); at least 1.
+    max_tenants_per_token: AtomicU32,
     tenants: Mutex<HashMap<TenantId, TenantMeta>>,
     tokens: Mutex<Tokens>,
     listeners: Mutex<Vec<Listener>>,
@@ -422,6 +429,7 @@ impl AppState {
             save: Mutex::new(SaveState { policy, interval }),
             autosave,
             idle_exit: Mutex::new(setup.idle_exit),
+            max_tenants_per_token: AtomicU32::new(setup.max_tenants_per_token.max(1)),
             tenants: Mutex::new(HashMap::new()),
             tokens: Mutex::new(Tokens::default()),
             listeners: Mutex::new(Vec::new()),
@@ -787,14 +795,21 @@ impl AppState {
                 idle_exit_ms,
                 save,
                 save_interval_ms,
+                max_tenants_per_token,
             } => {
                 self.touch(caller)?;
+                if max_tenants_per_token == Some(0) {
+                    return Err(error(ErrorKind::InvalidInput, "max_tenants_per_token must be at least 1"));
+                }
                 self.set_save(save, save_interval_ms)?;
                 if let Some(ms) = graph_idle_ms {
                     host.set_graph_idle(Duration::from_millis(ms));
                 }
                 if let Some(ms) = idle_exit_ms {
                     *lock(&daemon.idle_exit) = Duration::from_millis(ms);
+                }
+                if let Some(limit) = max_tenants_per_token {
+                    daemon.max_tenants_per_token.store(limit, Ordering::Relaxed);
                 }
                 Ok(ControlReply::Configured {
                     settings: self.settings(),
@@ -873,15 +888,46 @@ impl AppState {
         protocol: u32,
         access: &Access,
     ) -> Result<Registration, ErrorResponse> {
+        // The tenant map stays locked from the count to the insert, so
+        // concurrent registrations cannot overshoot the limit.
+        let mut tenants = lock(&self.inner.daemon.tenants);
+        if let Some(grant) = &access.grant {
+            let limit = self.inner.daemon.max_tenants_per_token.load(Ordering::Relaxed) as usize;
+            let holds = |tenants: &HashMap<TenantId, TenantMeta>| {
+                tenants
+                    .values()
+                    .filter(|meta| meta.grant.as_ref().is_some_and(|g| Arc::ptr_eq(g, grant)))
+                    .count()
+            };
+            if holds(&tenants) >= limit {
+                // Tenants that ended idle may not be reaped yet.
+                let live: HashSet<String> =
+                    self.inner.host.tenants().into_iter().map(|tenant| tenant.public_id).collect();
+                tenants.retain(|_, meta| live.contains(&meta.public_id));
+                if holds(&tenants) >= limit {
+                    let mut err = error(
+                        ErrorKind::TooManyTenants,
+                        format!("token '{}' already has {limit} live tenants", grant.name),
+                    );
+                    err.hints = vec![
+                        "end idle sessions (`DELETE /v1/mcp`, or let them expire)".into(),
+                        "or raise the limit (`--max-tenants-per-token`, or `configure`)".into(),
+                    ];
+                    err.hint = err.hints.first().cloned();
+                    return Err(err);
+                }
+            }
+        }
         let registration = self
             .inner
             .host
             .hello(name, kind, pid, protocol)
             .map_err(|err| ErrorResponse::from(&err))?;
-        lock(&self.inner.daemon.tenants).insert(registration.tenant, TenantMeta {
+        tenants.insert(registration.tenant, TenantMeta {
             public_id: registration.public_id.clone(),
             grant: access.grant.clone(),
         });
+        drop(tenants);
         if access.check(None).is_err() {
             // The token was revoked while the tenant registered.
             self.inner.host.end_tenant(registration.tenant);
@@ -997,6 +1043,7 @@ impl AppState {
             idle_exit_ms: into_millis(self.idle_exit()),
             save: save.policy,
             save_interval_ms: (save.policy == DaemonSave::Interval).then(|| into_millis(save.interval)),
+            max_tenants_per_token: self.inner.daemon.max_tenants_per_token.load(Ordering::Relaxed),
         }
     }
 

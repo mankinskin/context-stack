@@ -112,7 +112,7 @@ All routes are under `/v1`. Unless noted, the body is the `Response` JSON
 | `POST /v1/graphs/{g}/read?label=&split=&create=&id=` | `read` of the `text/plain` body (UTF-8) as one input source (`split`: `none`, `lines`, `paragraphs`); `id` (a `u64`, optional) tags the request: its `read_progress` events and the response carry it (an invalid id → 400 `invalid_input`) |
 | `POST /v1/graphs/{g}/save` | `save` |
 | `POST /v1/hello`, `POST /v1/leases`, `DELETE /v1/leases/{g}`, `POST /v1/graphs/{g}/close`, `GET /v1/status` | the controls `hello`, `lease`, `release`, `close`, `status`; the body is the control's JSON object without `control` (and without `graph` where the route names it), the reply a `ControlResponse` (`{"ok":{"reply":"lease",...}}`). On both listeners, within the token's permissions |
-| `POST /v1/daemon/{shutdown,configure,listen,unlisten}`, `GET`/`POST /v1/daemon/tokens`, `DELETE /v1/daemon/tokens/{name}` | the admin controls (`configure` takes `save`, `save_interval_ms`, `graph_idle_ms`, `idle_exit_ms`); only on the daemon socket, a public listener answers 403 |
+| `POST /v1/daemon/{shutdown,configure,listen,unlisten}`, `GET`/`POST /v1/daemon/tokens`, `DELETE /v1/daemon/tokens/{name}` | the admin controls (`configure` takes `save`, `save_interval_ms`, `graph_idle_ms`, `idle_exit_ms`, `max_tenants_per_token`); only on the daemon socket, a public listener answers 403 |
 
 `label_width` is a number of chars (default 80) or `full`. `/v1/execute`
 and the `/v1/graphs…` routes reject query parameters they do not know
@@ -126,7 +126,8 @@ always commit"). `POST /v1/execute` and the WebSocket follow the
 unknown command fields are refused, unknown `limits` fields are ignored.
 
 Status codes by error kind: `invalid_input` 400, `forbidden` 403,
-`not_found` 404, `already_exists`/`locked` 409, `too_large` 413 (render gate
+`not_found` 404, `already_exists`/`locked` 409, `too_many_tenants` 429 (a
+token's live-tenant limit), `too_large` 413 (render gate
 or body limit), `unsupported` 501, `corrupt`/`io`/`internal` 500; a missing or
 wrong token gives 401, a revoked one 403.
 
@@ -252,6 +253,11 @@ not private).
   `graph_changed`/`saved`/`graph_busy` events of graphs it leases arrive
   without subscribing. The daemon pings every 15 s and drops a peer silent
   for two intervals.
+- At most `--max-tenants-per-token` (64) live tenants per token, counting
+  `hello` tenants and `/v1/mcp` sessions (one that never sends `initialize`
+  counts for 60 s); `hello` and `initialize` over it fail with 429
+  `too_many_tenants` and hints (end sessions with `DELETE /v1/mcp`, or raise
+  the limit with the flag or `configure`). The socket is not limited.
 - At most `--max-queued` (4) queued writes per tenant; the next gets `locked`
   (`Busy`). `POST /v1/execute?wait_ms=N` (WebSocket: `"wait_ms"` next to
   `"id"`) bounds a command's waits.

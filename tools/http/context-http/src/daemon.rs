@@ -104,6 +104,8 @@ use crate::{
 pub const DEFAULT_IDLE_EXIT: Duration = Duration::from_secs(15 * 60);
 /// Default `--max-queued`.
 pub const DEFAULT_MAX_QUEUED: usize = 4;
+/// Default `--max-tenants-per-token`.
+pub const DEFAULT_MAX_TENANTS_PER_TOKEN: u32 = 64;
 /// Longest wait before an exit that failed to save is tried again.
 const EXIT_RETRY_MAX: Duration = Duration::from_secs(60);
 /// How long the listener may take to finish its connections at the end.
@@ -124,6 +126,8 @@ pub struct DaemonConfig {
     pub keepalive: Duration,
     /// Writes one tenant may have queued; the next one gets `Busy`.
     pub max_queued_per_tenant: usize,
+    /// Live tenants one token may have (the socket is not limited).
+    pub max_tenants_per_token: u32,
     /// Request body limit in bytes.
     pub max_body: usize,
     /// Hard vertex cap of render/export.
@@ -162,6 +166,7 @@ impl DaemonConfig {
             idle_exit: DEFAULT_IDLE_EXIT,
             keepalive: DEFAULT_KEEPALIVE,
             max_queued_per_tenant: DEFAULT_MAX_QUEUED,
+            max_tenants_per_token: DEFAULT_MAX_TENANTS_PER_TOKEN,
             max_body: DEFAULT_MAX_BODY,
             render_cap: Some(DEFAULT_RENDER_CAP),
             static_dir: None,
@@ -182,6 +187,7 @@ impl DaemonConfig {
         config.max_body = server.max_body;
         config.render_cap = server.render_cap;
         config.keepalive = server.keepalive;
+        config.max_tenants_per_token = server.max_tenants_per_token.unwrap_or(DEFAULT_MAX_TENANTS_PER_TOKEN);
         config.static_dir = server.static_dir.clone();
         if let Some((runtime, tmp)) = &server.socket_dirs {
             config.runtime_dir = runtime.clone();
@@ -240,6 +246,16 @@ pub struct DaemonArgs {
     #[arg(long, value_name = "N", default_value_t = DEFAULT_MAX_QUEUED)]
     pub max_queued: usize,
 
+    /// Live tenants one token may have; over it, `hello` and `/v1/mcp`
+    /// `initialize` fail with 429.
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = DEFAULT_MAX_TENANTS_PER_TOKEN,
+        value_parser = clap::value_parser!(u32).range(1..)
+    )]
+    pub max_tenants_per_token: u32,
+
     /// Request body limit, e.g. 64MiB, 512KB, 1048576.
     #[arg(long, value_name = "SIZE", default_value = "64MiB", value_parser = parse_size)]
     pub max_body: usize,
@@ -271,6 +287,7 @@ impl DaemonArgs {
         config.timing.graph_idle = self.graph_idle;
         config.idle_exit = self.idle_exit;
         config.max_queued_per_tenant = self.max_queued;
+        config.max_tenants_per_token = self.max_tenants_per_token;
         config.max_body = self.max_body;
         config.render_cap = Some(self.render_cap);
         config.keepalive = self.keepalive;
@@ -450,6 +467,7 @@ impl Daemon {
             timing: config.timing.clone(),
             idle_exit: config.idle_exit,
             max_queued_per_tenant: config.max_queued_per_tenant,
+            max_tenants_per_token: config.max_tenants_per_token,
             report_protocol: config.report_protocol,
             binary: config.binary.clone().or_else(|| BinaryIdentity::current().ok()),
         })?;

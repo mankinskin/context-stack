@@ -25,7 +25,11 @@ force: boolean, } | { "control": "status", } | { "control": "end", } | { "contro
  * Period of `save: interval` (default 30 s, or the running
  * one).
  */
-save_interval_ms: number | null, } | { "control": "listen", addr: string, 
+save_interval_ms: number | null, 
+/**
+ * Live tenants one token may have (at least 1).
+ */
+max_tenants_per_token: number | null, } | { "control": "listen", addr: string, 
 /**
  * Allowed CORS origins (default: no CORS).
  */

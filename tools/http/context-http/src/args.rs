@@ -71,6 +71,11 @@ pub struct ServeArgs {
     #[arg(long, value_name = "N", default_value_t = crate::DEFAULT_RENDER_CAP)]
     pub render_cap: usize,
 
+    /// Live tenants one token may have (default 64; a running daemon keeps
+    /// its own). Over it, `hello` and `/v1/mcp` `initialize` fail with 429.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+    pub max_tenants_per_token: Option<u32>,
+
     /// Allowed CORS origin (repeatable; default: no CORS).
     #[arg(long = "cors-origin", value_name = "ORIGIN")]
     pub cors_origins: Vec<String>,
@@ -90,6 +95,7 @@ impl ServeArgs {
             token: self.token.filter(|token| !token.is_empty()),
             max_body: self.max_body,
             render_cap: Some(self.render_cap),
+            max_tenants_per_token: self.max_tenants_per_token,
             cors_origins: self.cors_origins,
             static_dir: self.static_dir,
             keepalive: crate::DEFAULT_KEEPALIVE,

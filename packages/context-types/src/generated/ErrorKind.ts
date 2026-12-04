@@ -3,4 +3,4 @@
 /**
  * Error category, stable across transports.
  */
-export type ErrorKind = "not_found" | "already_exists" | "locked" | "invalid_input" | "forbidden" | "too_large" | "corrupt" | "io" | "unsupported" | "internal" | "closed" | "daemon_unavailable" | "daemon_incompatible" | "unknown_tenant" | "unknown";
+export type ErrorKind = "not_found" | "already_exists" | "locked" | "invalid_input" | "forbidden" | "too_large" | "corrupt" | "io" | "unsupported" | "internal" | "closed" | "daemon_unavailable" | "daemon_incompatible" | "unknown_tenant" | "too_many_tenants" | "unknown";

@@ -122,6 +122,7 @@ pub fn status_for(kind: ErrorKind) -> StatusCode {
         ErrorKind::AlreadyExists | ErrorKind::Locked | ErrorKind::Closed =>
             StatusCode::CONFLICT,
         ErrorKind::UnknownTenant => StatusCode::NOT_FOUND,
+        ErrorKind::TooManyTenants => StatusCode::TOO_MANY_REQUESTS,
         ErrorKind::DaemonUnavailable | ErrorKind::DaemonIncompatible =>
             StatusCode::SERVICE_UNAVAILABLE,
         ErrorKind::InvalidInput => StatusCode::BAD_REQUEST,

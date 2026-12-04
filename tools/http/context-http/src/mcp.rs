@@ -126,6 +126,8 @@ struct Scope {
     state: AppState,
     access: Access,
     pending: Mutex<Option<Arc<Slot>>>,
+    /// Why `create_session` refused to register the session.
+    refused: Mutex<Option<ErrorResponse>>,
 }
 
 tokio::task_local! {
@@ -360,7 +362,11 @@ impl SessionManager for Sessions {
         let registration = scope
             .state
             .register(&name, TenantKind::McpHttp, 0, scope.state.info().protocol, &scope.access)
-            .map_err(|err| io_error(err.message))?;
+            .map_err(|err| {
+                let message = err.message.clone();
+                *lock(&scope.refused) = Some(err);
+                io_error(message)
+            })?;
         let id = SessionId::from(crate::tokens::generate());
         let mut config = SessionConfig::default();
         // The host's tenant rule decides when a session ends.
@@ -574,8 +580,12 @@ pub(crate) async fn route(
         state: state.clone(),
         access: access.clone(),
         pending: Mutex::new(None),
+        refused: Mutex::new(None),
     });
-    let response = SCOPE.scope(scope, mcp.service.handle(request)).await;
+    let response = SCOPE.scope(scope.clone(), mcp.service.handle(request)).await;
+    if let Some(err) = lock(&scope.refused).take() {
+        return error_reply(status_for(err.kind), err);
+    }
     let (parts, body) = response.into_parts();
     // Streams end with the token or the listener.
     let ended = async move { access.ended().await };

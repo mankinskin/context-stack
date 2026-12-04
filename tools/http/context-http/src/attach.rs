@@ -121,6 +121,17 @@ pub(crate) async fn attach(
             idle_exit_ms: None,
             save: Some(save),
             save_interval_ms,
+            max_tenants_per_token: None,
+        })
+        .await?;
+    }
+    if let Some(limit) = config.max_tenants_per_token {
+        call(Control::Configure {
+            graph_idle_ms: None,
+            idle_exit_ms: None,
+            save: None,
+            save_interval_ms: None,
+            max_tenants_per_token: Some(limit),
         })
         .await?;
     }

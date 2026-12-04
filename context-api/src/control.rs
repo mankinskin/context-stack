@@ -221,6 +221,10 @@ ts_export! {
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[cfg_attr(feature = "ts-gen", ts(type = "number | null"))]
             save_interval_ms: Option<u64>,
+            /// Live tenants one token may have (at least 1).
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[cfg_attr(feature = "ts-gen", ts(type = "number | null"))]
+            max_tenants_per_token: Option<u32>,
         },
         /// Open a public listener.
         Listen {
@@ -357,6 +361,8 @@ ts_export! {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts-gen", ts(type = "number | null"))]
         pub save_interval_ms: Option<u64>,
+        /// Live tenants one token may have.
+        pub max_tenants_per_token: u32,
     }
 
     /// Reply of `status`.
@@ -527,6 +533,7 @@ mod tests {
             idle_exit_ms: 900_000,
             save: DaemonSave::Interval,
             save_interval_ms: Some(30_000),
+            max_tenants_per_token: 64,
         }
     }
 
@@ -635,12 +642,14 @@ mod tests {
                 idle_exit_ms: Some(2),
                 save: Some(DaemonSave::Interval),
                 save_interval_ms: Some(5_000),
+                max_tenants_per_token: Some(8),
             },
             Control::Configure {
                 graph_idle_ms: None,
                 idle_exit_ms: None,
                 save: None,
                 save_interval_ms: None,
+                max_tenants_per_token: None,
             },
             Control::Listen {
                 addr: "127.0.0.1:0".into(),

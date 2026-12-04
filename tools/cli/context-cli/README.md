@@ -48,10 +48,10 @@ GRAPH COMMANDS                                    <GRAPH> = name or path/to/file
 MODES
   shell   [GRAPH] [--graph-idle DURATION]         interactive shell (see below)
   serve   [GRAPH...] [--http ADDR] [--save on-read|interval=30s|manual]
-          [--token T] [--max-body SIZE] [--render-cap N]
+          [--token T] [--max-body SIZE] [--render-cap N] [--max-tenants-per-token N]
           [--cors-origin O] [--static DIR]        HTTP/WebSocket server (feature `server`)
   daemon  start [--lease-idle D] [--exclusive-idle D] [--graph-idle D] [--idle-exit D]
-          [--save P] [--max-queued N]             start the store's daemon unless it runs
+          [--save P] [--max-queued N] [--max-tenants-per-token N]  start the store's daemon unless it runs
           stop [--force] | status                 (through its socket; `status` never starts one)
           run [--foreground] [FLAGS…]             the daemon in this process
           listen ADDR [--cors O,…] | unlisten ADDR

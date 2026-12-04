@@ -208,6 +208,9 @@ pub struct DaemonStartArgs {
     /// Writes one client may have queued.
     #[arg(long, value_name = "N")]
     pub max_queued: Option<usize>,
+    /// Live tenants one token may have (default 64).
+    #[arg(long, value_name = "N")]
+    pub max_tenants_per_token: Option<u32>,
 }
 
 #[cfg(unix)]
@@ -228,6 +231,7 @@ impl DaemonStartArgs {
         push("--graph-idle", self.graph_idle.as_ref().map(millis));
         push("--idle-exit", self.idle_exit.as_ref().map(millis));
         push("--max-queued", self.max_queued.map(|n| n.to_string()));
+        push("--max-tenants-per-token", self.max_tenants_per_token.map(|n| n.to_string()));
         args
     }
 }
