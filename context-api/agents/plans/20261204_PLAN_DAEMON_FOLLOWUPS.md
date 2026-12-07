@@ -1,6 +1,6 @@
 # Plan: store daemon follow-ups
 
-**Date:** 2026-12-04 · **Status:** 🚧 F1–F8 done; M1–M3 and DOC open ·
+**Date:** 2026-12-04 · **Status:** ⛔ closed (2026-12-07): F1–F8 done; M1–M3 and DOC moved to [20261207_PLAN_DAEMON_REDESIGN](20261207_PLAN_DAEMON_REDESIGN/README.md) (M3 → A1, M1/M2 → the new progress model, DOC → C6) ·
 **Builds on:** [20261201_PLAN_CONTEXT_DAEMON](20261201_PLAN_CONTEXT_DAEMON.md)
 (done; manual check §9 run 2026-12-07, see its §10) ·
 **Scope:** transports only: `context-api` (control, error, host tenant
@@ -556,4 +556,4 @@ daemon plan's §9 and check that a closed chat's tenant disappears from
 | F3 | 39c4f7a, d594406 | security: no findings; code: `max_tenants_per_token` was required in replies, so new clients could not read an older daemon's `status` → optional |
 | F4 | 1a81a63, 7522ed8 | code: the 64-character cap cut long token names → it limits only the client part |
 
-Open: M (after the manual check of the daemon plan's §9) and DOC.
+Closed: M1–M3 and DOC continue in [20261207_PLAN_DAEMON_REDESIGN](20261207_PLAN_DAEMON_REDESIGN/README.md); §5.1 keeps the reproductions and causes.

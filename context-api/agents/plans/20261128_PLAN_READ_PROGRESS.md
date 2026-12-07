@@ -1,6 +1,6 @@
 # Plan: read progress with ETA in the context tools
 
-**Date:** 2026-11-28 · **Status:** ✅ implemented (2026-11-30, §9) ·
+**Date:** 2026-11-28 · **Status:** ✅ implemented (2026-11-30, §9); ⛔ superseded: the progress model (`ReadPlan`, client-side trackers, `read_progress`/`wait` events) is replaced by [20261207_PLAN_DAEMON_REDESIGN](20261207_PLAN_DAEMON_REDESIGN/README.md) ·
 **Scope:** `context-api`, `tools/cli/context-cli`, `tools/http/context-http`,
 `tools/mcp/context-mcp`, `packages/context-types` (generated bindings).
 No change to `context-read` or the graph algorithms.

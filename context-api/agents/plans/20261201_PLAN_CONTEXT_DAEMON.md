@@ -1,6 +1,6 @@
 # Plan: multi-tenant graph daemon and usable transports
 
-**Date:** 2026-12-01 · **Status:** ✅ done (2026-12-03, §10); manual check (§9) run 2026-12-07: three findings, open as M1–M3 of the follow-ups ·
+**Date:** 2026-12-01 · **Status:** ✅ done (2026-12-03, §10); manual check (§9) run 2026-12-07: three findings (M1–M3), continued in [20261207_PLAN_DAEMON_REDESIGN](20261207_PLAN_DAEMON_REDESIGN/README.md); in-process mode (`off`/`auto`) and the CLI-hosted daemon are removed there ·
 **Builds on:** [20261202_PLAN_TRANSPORT_SCOPE](20261202_PLAN_TRANSPORT_SCOPE.md)
 (done: transport-side graph algorithms removed, shell fixed) ·
 **Scope:** transports only: `context-api` (session, store, client,
