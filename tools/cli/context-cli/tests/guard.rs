@@ -46,8 +46,10 @@ fn sources(
     }
 }
 
-/// A `tests.rs` file or `tests/` directory whose parent module declares it
-/// as a test module (`#[cfg(test)] mod tests;`, see [`front_end_code`]).
+/// A `tests.rs` file or `tests/` directory that every parent module
+/// declaring it declares as a test module (`#[cfg(test)] mod tests;`, see
+/// [`front_end_code`]); a crate with both `lib.rs` and `main.rs` may declare
+/// it twice.
 fn is_test_module(path: &Path) -> bool {
     let is_tests = match path.file_name().and_then(|name| name.to_str()) {
         Some("tests.rs") => path.is_file(),
@@ -65,11 +67,12 @@ fn is_test_module(path: &Path) -> bool {
     if let (Some(up), Some(name)) = (dir.parent(), dir.file_name()) {
         parents.push(up.join(name).with_extension("rs"));
     }
-    parents.iter().any(|parent| {
-        std::fs::read_to_string(parent).is_ok_and(|text| {
-            text.contains("mod tests;") && !front_end_code(&text).contains("mod tests;")
-        })
-    })
+    let texts: Vec<String> = parents
+        .iter()
+        .filter_map(|parent| std::fs::read_to_string(parent).ok())
+        .collect();
+    texts.iter().any(|text| text.contains("mod tests;"))
+        && texts.iter().all(|text| !front_end_code(text).contains("mod tests;"))
 }
 
 /// The source without its test modules: a `#[cfg(test)]` (or
@@ -143,18 +146,22 @@ fn test_module_files_are_skipped_only_when_declared_as_tests() {
     let src = tempfile::tempdir().unwrap();
     let server = src.path().join("server");
     let client = src.path().join("client");
+    let both = src.path().join("both");
     for (dir, declaration) in [
         (&server, "#[cfg(test)]\nmod tests;\n"),
         (&client, "mod tests;\n"),
+        (&both, "#[cfg(test)]\nmod tests;\n"),
     ] {
         std::fs::create_dir(dir).unwrap();
         std::fs::write(dir.join("mod.rs"), declaration).unwrap();
         std::fs::write(dir.join("tests.rs"), "fn t() { Session::new(c) }\n").unwrap();
     }
+    std::fs::write(both.join("main.rs"), "mod tests;\n").unwrap();
     let mut files = Vec::new();
     sources(src.path(), &mut files);
     assert!(!files.contains(&server.join("tests.rs")), "{files:?}");
     assert!(files.contains(&client.join("tests.rs")), "{files:?}");
+    assert!(files.contains(&both.join("tests.rs")), "{files:?}");
 }
 
 #[test]
