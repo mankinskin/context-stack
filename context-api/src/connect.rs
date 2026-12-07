@@ -457,7 +457,7 @@ impl Connection {
     /// Notes for the user since the last call: another version of the
     /// daemon (once), a renewed registration.
     pub fn take_notes(&self) -> Vec<String> {
-        let mut notes = std::mem::take(&mut *self.notes.lock().unwrap_or_else(|e| e.into_inner()));
+        let mut notes = std::mem::take(&mut *lock(&self.notes));
         if let Some(remote) = &self.remote {
             notes.extend(remote.take_notes());
         }
@@ -713,8 +713,6 @@ mod daemon {
         time::{
             Duration,
             Instant,
-            SystemTime,
-            UNIX_EPOCH,
         },
     };
 
@@ -791,9 +789,7 @@ mod daemon {
             Self {
                 sink,
                 deadline,
-                since: SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_or(0, |d| d.as_millis() as u64),
+                since: crate::util::time::unix_ms(),
                 last: None,
             }
         }

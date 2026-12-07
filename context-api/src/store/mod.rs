@@ -20,8 +20,6 @@ use std::{
     time::{
         Duration,
         Instant,
-        SystemTime,
-        UNIX_EPOCH,
     },
 };
 
@@ -165,9 +163,7 @@ impl GraphStore {
             return Err(self.locked(location));
         };
         let deadline = Instant::now() + wait;
-        let since = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as u64);
+        let since = crate::util::time::unix_ms();
         let mut reported = None;
         let granted = loop {
             let pid = lock_holder(&location.lock_path());

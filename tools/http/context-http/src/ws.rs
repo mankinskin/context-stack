@@ -72,6 +72,7 @@ use context_api::{
     EventSink,
     Request,
     Topic,
+    util::sync::lock,
 };
 use futures_util::{
     SinkExt,
@@ -150,7 +151,7 @@ impl Recent {
         source: Source,
         text: &str,
     ) -> bool {
-        let mut recent = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut recent = lock(&self.0);
         if let Some(index) = recent
             .iter()
             .position(|(from, sent)| *from != source && sent == text)
@@ -387,9 +388,7 @@ impl Connection {
             } else {
                 topics
             };
-            subscriptions
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
+            lock(&subscriptions)
                 .entry(graph)
                 .or_default()
                 .extend(topics.iter().copied());
@@ -412,7 +411,7 @@ impl Connection {
             };
             {
                 let mut subscriptions =
-                    subscriptions.lock().unwrap_or_else(|e| e.into_inner());
+                    lock(&subscriptions);
                 match &graph {
                     Some(graph) => {
                         subscriptions.remove(graph);
@@ -480,7 +479,7 @@ async fn forward_events(
             Ok(event) => {
                 let wanted = {
                     let subscriptions =
-                        subscriptions.lock().unwrap_or_else(|e| e.into_inner());
+                        lock(&subscriptions);
                     event.graph().zip(event.topic()).is_some_and(
                         |(graph, topic)| {
                             subscriptions
@@ -495,10 +494,7 @@ async fn forward_events(
                 event
             },
             Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                let subscribed = !subscriptions
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .is_empty();
+                let subscribed = !lock(&subscriptions).is_empty();
                 if !subscribed {
                     continue;
                 }
