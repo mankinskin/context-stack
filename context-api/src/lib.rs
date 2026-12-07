@@ -31,6 +31,8 @@ mod ops;
 pub mod progress;
 pub mod session;
 pub mod store;
+#[cfg(all(unix, feature = "test-api"))]
+pub mod testing;
 pub mod types;
 pub mod util;
 

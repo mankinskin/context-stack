@@ -11,10 +11,7 @@ use std::{
     fs,
     io::Read,
     os::unix::{
-        fs::{
-            MetadataExt,
-            PermissionsExt,
-        },
+        fs::MetadataExt,
         net::UnixListener,
     },
     path::{
@@ -46,6 +43,16 @@ use context_api::{
         LOCK_FILE,
         LOG_FILE,
         SOCKET_FILE,
+    },
+    testing::{
+        alive,
+        chmod,
+        make_private,
+        private_tempdir_in,
+        spawn_daemon,
+        wait_answering,
+        wait_exit,
+        words,
     },
 };
 use fs2::FileExt;
@@ -96,11 +103,6 @@ fn status(store: &Path) -> Value {
 
 fn daemon_pid(store: &Path) -> Option<u32> {
     status(store)["status"]["daemon"]["pid"].as_u64().map(|pid| pid as u32)
-}
-
-fn alive(pid: u32) -> bool {
-    Path::new(&format!("/proc/{pid}")).exists()
-        && !fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| stat.contains(") Z "))
 }
 
 /// Stops the store's daemon (if any) when dropped.
@@ -157,36 +159,14 @@ fn run_daemon_at(
     store: &Path,
     args: &[&str],
 ) -> TestDaemon {
-    let child = std::process::Command::new(bin)
-        .env_remove("CONTEXT_STORE")
-        .arg("--store")
-        .arg(store)
-        .args(["daemon", "run"])
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let socket = store.join(SOCKET_FILE);
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while RemoteBackend::unix(&socket).health_within(Duration::from_secs(1)).is_err() {
-        assert!(Instant::now() < deadline, "the daemon did not answer");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    let child = spawn_daemon(bin, store, args, &["CONTEXT_STORE"], Stdio::null());
+    wait_answering(store, Duration::from_secs(20));
     TestDaemon(child)
 }
 
 /// Wait until the daemon exits.
 fn exited(daemon: &mut TestDaemon) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while Instant::now() < deadline {
-        if daemon.0.try_wait().unwrap().is_some() {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    false
+    wait_exit(&mut daemon.0, Duration::from_secs(20)).is_some()
 }
 
 fn create(store: &Path) {
@@ -384,7 +364,7 @@ fn auto_with_a_free_lock_on_a_long_store_path_runs_in_process() {
     let long = store.path().join("s".repeat(110));
     fs::create_dir(&long).unwrap();
     // Private: a store that others can write to gets a socket in /tmp.
-    fs::set_permissions(&long, fs::Permissions::from_mode(0o700)).unwrap();
+    make_private(&long);
     cli(&long)
         .env_remove("XDG_RUNTIME_DIR")
         .args(["daemon", "run"])
@@ -534,9 +514,7 @@ fn protocol_mismatch_replaces_only_an_idle_daemon_and_a_replaced_binary_gives_on
 /// A temporary directory next to the binary (one filesystem, so the binary
 /// can be hard-linked into it).
 fn link_dir() -> tempfile::TempDir {
-    let dir = tempfile::Builder::new().tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
-    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
-    dir
+    private_tempdir_in(Path::new(env!("CARGO_TARGET_TMPDIR")))
 }
 
 /// `dir/name` as a hard link of the CLI binary.
@@ -579,7 +557,7 @@ fn the_daemon_host_is_the_caller_then_its_directory_then_path() {
     let dir = link_dir();
     let store = dir.path().join("store");
     fs::create_dir(&store).unwrap();
-    fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+    make_private(&store);
     let _stop = Stopper(store.clone());
     let system = "/usr/bin:/bin";
 
@@ -610,12 +588,12 @@ fn a_daemon_that_cannot_start_reports_its_log() {
         fs::write(store.path().join(file), "").unwrap();
     }
     // The daemon cannot create its socket in a read-only store.
-    fs::set_permissions(store.path(), fs::Permissions::from_mode(0o500)).unwrap();
+    chmod(store.path(), 0o500);
     let output = cli(store.path())
         .args(["--daemon", "start", "read", "g", "-t", "xyz"])
         .output()
         .unwrap();
-    fs::set_permissions(store.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    make_private(store.path());
     let stderr = stderr(&output);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("error: daemon unavailable"), "{stderr}");
@@ -629,20 +607,6 @@ fn a_daemon_that_cannot_start_reports_its_log() {
         .assert()
         .success()
         .stdout(predicate::str::contains("xyz").not());
-}
-
-/// A text of `len` chars that takes a while to read.
-fn words(len: usize) -> String {
-    let words = ["alpha", "beta", "gamma", "delta", "eps", "zeta", "eta", "theta", "iota", "kappa"];
-    let mut seed: u64 = 7;
-    let mut text = String::new();
-    while text.len() < len {
-        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        text.push_str(words[(seed >> 33) as usize % words.len()]);
-        text.push(' ');
-    }
-    text.truncate(len);
-    text
 }
 
 #[test]
@@ -798,12 +762,7 @@ fn the_spawned_daemon_gets_only_the_allowed_environment() {
 }
 
 fn tenant_names(store: &Path) -> Vec<String> {
-    status(store)["status"]["tenants"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|tenant| tenant["name"].as_str().unwrap().to_string())
-        .collect()
+    context_api::testing::tenant_names(&status(store)["status"], None)
 }
 
 /// A shell registers as a tenant and ends it when it exits; a one-shot

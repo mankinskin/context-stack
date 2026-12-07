@@ -6,21 +6,17 @@
 
 mod common;
 
-use std::{
-    os::unix::fs::DirBuilderExt,
-    path::Path,
-};
+use std::path::Path;
 
 use common::*;
+use context_api::testing::private_store;
 use context_http::ServerConfig;
 use fs2::FileExt;
 use reqwest::StatusCode;
 use serde_json::json;
 
 async fn server() -> TestServer {
-    let dir = tempfile::tempdir().unwrap();
-    let store = dir.path().join("store");
-    std::fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+    let (dir, store) = private_store();
     let mut config = ServerConfig::new(store);
     config.addr = "127.0.0.1:0".parse().unwrap();
     config.token = Some(TOKEN.into());

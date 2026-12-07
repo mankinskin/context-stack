@@ -5,7 +5,6 @@
 #![cfg(unix)]
 
 use std::{
-    os::unix::fs::PermissionsExt,
     path::PathBuf,
     sync::{
         Arc,
@@ -19,6 +18,12 @@ use std::{
 
 use context_api::{
     host::HostTiming,
+    testing::{
+        private_store,
+        tenant_names,
+        tenants_of_kind,
+        lease_count,
+    },
     DaemonMode,
 };
 use context_http::{
@@ -152,10 +157,7 @@ impl Harness {
     }
 
     async fn start_config(configure: impl FnOnce(&mut DaemonConfig)) -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let store = dir.path().join("store");
-        std::fs::create_dir(&store).unwrap();
-        std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (dir, store) = private_store();
         let mut config = DaemonConfig::new(&store);
         config.runtime_dir = None;
         configure(&mut config);
@@ -393,19 +395,7 @@ impl Raw {
 }
 
 fn mcp_tenants(status: &Value) -> Vec<&Value> {
-    status["tenants"].as_array().unwrap().iter().filter(|t| t["kind"] == "mcp-http").collect()
-}
-
-fn lease_holders(
-    status: &Value,
-    graph: &str,
-) -> usize {
-    status["graphs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|g| g["graph"] == graph)
-        .map_or(0, |g| g["leases"].as_array().unwrap().len())
+    tenants_of_kind(status, Some("mcp-http"))
 }
 
 async fn tcp_client(
@@ -719,13 +709,13 @@ async fn ending_a_session_releases_its_leases_at_once() {
     let (opened, is_error) = raw.tool("context_open_graph", json!({ "graph": "g", "mode": "exclusive" })).await;
     assert!(!is_error, "{opened}");
     let status = harness.sock.status().await;
-    assert_eq!(lease_holders(&status, "g"), 1, "{status}");
+    assert_eq!(lease_count(&status, "g"), 1, "{status}");
     assert_eq!(mcp_tenants(&status).len(), 1);
 
     assert_eq!(raw.delete().await, StatusCode::ACCEPTED);
     // At once: no polling.
     let status = harness.sock.status().await;
-    assert_eq!(lease_holders(&status, "g"), 0, "{status}");
+    assert_eq!(lease_count(&status, "g"), 0, "{status}");
     assert!(mcp_tenants(&status).is_empty(), "{status}");
 
     // The ended session is unknown, for every method; a new one works.
@@ -785,14 +775,14 @@ async fn an_open_stream_keeps_the_session_and_its_pinned_lease_alive() {
     let status = harness.sock.status().await;
     assert_eq!(mcp_tenants(&status).len(), 1, "{status}");
     assert_eq!(mcp_tenants(&status)[0]["channel_open"], true, "{status}");
-    assert_eq!(lease_holders(&status, "g"), 1, "{status}");
+    assert_eq!(lease_count(&status, "g"), 1, "{status}");
     let (found, is_error) = raw.tool("context_search", json!({ "graph": "g", "query": "abc" })).await;
     assert!(!is_error, "{found}");
 
     // Closing the stream returns the session to the idle rule.
     drop(stream);
     let status = harness.sock.status_until(WAIT, |status| mcp_tenants(status).is_empty()).await;
-    assert_eq!(lease_holders(&status, "g"), 0, "{status}");
+    assert_eq!(lease_count(&status, "g"), 0, "{status}");
     assert_eq!(raw.rpc("tools/list", json!({})).await.status, StatusCode::NOT_FOUND);
 
     harness.stop().await;
@@ -836,7 +826,7 @@ async fn a_reconnected_stream_keeps_the_tenants_channel_and_its_lease() {
         let status = harness.sock.status().await;
         assert_eq!(mcp_tenants(&status).len(), 1, "{status}");
         assert_eq!(mcp_tenants(&status)[0]["channel_open"], true, "{status}");
-        assert_eq!(lease_holders(&status, "g"), 1, "{status}");
+        assert_eq!(lease_count(&status, "g"), 1, "{status}");
     }
 
     // A second reconnect while the first is still open: the old stream
@@ -846,11 +836,11 @@ async fn a_reconnected_stream_keeps_the_tenants_channel_and_its_lease() {
     tokio::time::sleep(lease_idle * 3).await;
     let status = harness.sock.status().await;
     assert_eq!(mcp_tenants(&status)[0]["channel_open"], true, "{status}");
-    assert_eq!(lease_holders(&status, "g"), 1, "{status}");
+    assert_eq!(lease_count(&status, "g"), 1, "{status}");
 
     assert_eq!(raw.delete().await, StatusCode::ACCEPTED);
     let status = harness.sock.status().await;
-    assert_eq!(lease_holders(&status, "g"), 0, "{status}");
+    assert_eq!(lease_count(&status, "g"), 0, "{status}");
     assert!(mcp_tenants(&status).is_empty(), "{status}");
     drop(third);
 
@@ -873,10 +863,7 @@ impl Drop for Process {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_session_id_is_not_a_credential_and_the_log_holds_no_secret() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = dir.path().join("store");
-    std::fs::create_dir(&store).unwrap();
-    std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let (dir, store) = private_store();
     let child = std::process::Command::new(env!("CARGO_BIN_EXE_context-http"))
         .args(["daemon", "run", "--store"])
         .arg(&store)
@@ -1136,7 +1123,7 @@ async fn the_default_limit_is_64_and_configure_changes_it() {
 
 /// Names of the `/v1/mcp` tenants in `status`.
 fn mcp_names(status: &Value) -> Vec<String> {
-    mcp_tenants(status).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
+    tenant_names(status, Some("mcp-http"))
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

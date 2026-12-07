@@ -33,6 +33,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 tower-http = { version = "0.6", features = ["cors", "fs", "limit"] }
 
 [dev-dependencies]
+context-api = { path = "../../../context-api", features = ["test-api"] }
 rmcp = { version = "3.12", features = ["client", "transport-streamable-http-client-reqwest", "transport-streamable-http-client-unix-socket"] }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1"] }

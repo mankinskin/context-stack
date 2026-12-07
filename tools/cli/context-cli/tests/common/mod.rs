@@ -45,13 +45,9 @@ impl Store {
     /// A private directory (mode 0700): the daemon refuses a store that
     /// others can write to.
     pub fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        Self {
+            dir: context_api::testing::private_tempdir(),
         }
-        Self { dir }
     }
 
     pub fn path(&self) -> &Path {
@@ -197,8 +193,7 @@ impl ServerProcess {
         };
         // The daemon refuses a store directory that others can write to.
         if store.exists() {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(store, std::fs::Permissions::from_mode(0o700)).unwrap();
+            context_api::testing::make_private(store);
         }
         let mut child =
             std::process::Command::new(env!("CARGO_BIN_EXE_context-cli"))

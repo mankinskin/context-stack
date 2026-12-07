@@ -9,10 +9,6 @@ mod common;
 
 use std::{
     io::BufRead,
-    os::unix::fs::{
-        DirBuilderExt,
-        PermissionsExt,
-    },
     path::{
         Path,
         PathBuf,
@@ -40,6 +36,17 @@ use context_api::{
         GraphStore,
         OpenMode,
     },
+    testing::{
+        self,
+        chmod,
+        graph,
+        holders,
+        mkdir_private,
+        mode,
+        tenant,
+        terminate,
+    },
+    util::unix::current_uid,
     ErrorKind,
 };
 use context_http::{
@@ -237,20 +244,6 @@ async fn ws_until(
     }
 }
 
-fn tenant<'a>(
-    status: &'a Value,
-    public_id: &str,
-) -> Option<&'a Value> {
-    status["tenants"].as_array().unwrap().iter().find(|t| t["public_id"] == public_id)
-}
-
-fn graph<'a>(
-    status: &'a Value,
-    name: &str,
-) -> Option<&'a Value> {
-    status["graphs"].as_array().unwrap().iter().find(|g| g["graph"] == name)
-}
-
 fn create(
     graph: &str,
     text: &str,
@@ -326,38 +319,18 @@ fn spawn_daemon(
     store: &Path,
     args: &[&str],
 ) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_context-http"))
-        .args(["daemon", "run", "--store"])
-        .arg(store)
-        .args(args)
-        .env_remove("XDG_RUNTIME_DIR")
-        .env_remove("RUST_LOG")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("daemon process starts")
+    testing::spawn_daemon(
+        Path::new(env!("CARGO_BIN_EXE_context-http")),
+        store,
+        args,
+        &["XDG_RUNTIME_DIR", "RUST_LOG"],
+        Stdio::piped(),
+    )
 }
 
 fn wait_exit(child: &mut Child) -> ExitStatus {
-    let start = Instant::now();
-    loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            return status;
-        }
-        assert!(start.elapsed() < WAIT, "daemon process {} did not exit", child.id());
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
-fn terminate(child: &Child) {
-    // SAFETY: sends a signal to our own child process.
-    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
-}
-
-fn uid() -> u32 {
-    // SAFETY: getuid has no preconditions.
-    unsafe { libc::getuid() }
+    testing::wait_exit(child, WAIT)
+        .unwrap_or_else(|| panic!("daemon process {} did not exit", child.id()))
 }
 
 /// File names in `dir`, sorted.
@@ -368,10 +341,6 @@ fn files(dir: &Path) -> Vec<String> {
         .collect();
     names.sort();
     names
-}
-
-fn mode(path: &Path) -> u32 {
-    std::fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
 
 // ── lock, socket and lifetime ───────────────────────────────────────
@@ -450,7 +419,7 @@ async fn a_stale_socket_is_replaced() {
 async fn long_store_paths_use_the_runtime_dir() {
     let dir = tempfile::tempdir().unwrap();
     let runtime = dir.path().join("run");
-    std::fs::DirBuilder::new().mode(0o700).create(&runtime).unwrap();
+    mkdir_private(&runtime);
     let store = dir.path().join("s".repeat(110));
     std::fs::create_dir(&store).unwrap();
     chmod(&store, 0o700);
@@ -481,13 +450,6 @@ async fn long_store_paths_use_the_runtime_dir() {
     assert!(!expected.exists());
 }
 
-fn chmod(
-    path: &Path,
-    mode: u32,
-) {
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
-}
-
 /// A store that others can write to (a codespace's `/workspaces`) works:
 /// the socket, lock and log go to the private `context-engine-<uid>`
 /// directory, also when a runtime directory is set, and the store keeps no
@@ -496,7 +458,7 @@ fn chmod(
 async fn a_store_that_others_can_write_to_keeps_no_daemon_file() {
     let dir = tempfile::tempdir().unwrap();
     let runtime = dir.path().join("run");
-    std::fs::DirBuilder::new().mode(0o700).create(&runtime).unwrap();
+    mkdir_private(&runtime);
     let store = dir.path().join("store");
     std::fs::create_dir(&store).unwrap();
     chmod(&store, 0o777);
@@ -505,7 +467,7 @@ async fn a_store_that_others_can_write_to_keeps_no_daemon_file() {
     let mut config = DaemonConfig::new(&store);
     config.runtime_dir = Some(runtime.clone());
     config.fallback_dir = Some(base.clone());
-    let outside = base.join(format!("context-engine-{}", uid()));
+    let outside = base.join(format!("context-engine-{}", current_uid()));
     let daemon = TestDaemon::start_in(dir, config).await;
     assert!(daemon.sock.0.starts_with(&outside), "{}", daemon.sock.0.display());
     daemon.sock.ready().await;
@@ -527,7 +489,7 @@ async fn a_store_that_others_can_write_to_keeps_no_daemon_file() {
 async fn planted_symlinks_in_a_shared_store_are_not_followed() {
     let dir = tempfile::tempdir().unwrap();
     let runtime = dir.path().join("run");
-    std::fs::DirBuilder::new().mode(0o700).create(&runtime).unwrap();
+    mkdir_private(&runtime);
     let store = dir.path().join("store");
     std::fs::create_dir(&store).unwrap();
     chmod(&store, 0o777);
@@ -550,7 +512,7 @@ async fn planted_symlinks_in_a_shared_store_are_not_followed() {
     // A spawned daemon has no fallback hook: its files are in the real
     // `/tmp/context-engine-<uid>/`, named by this store's hash.
     let socket = socket_path_in(&store, Some(&runtime)).unwrap();
-    assert_eq!(socket.parent().unwrap(), Path::new(&format!("/tmp/context-engine-{}", uid())));
+    assert_eq!(socket.parent().unwrap(), Path::new(&format!("/tmp/context-engine-{}", current_uid())));
     Sock(socket.clone()).ready().await;
     terminate(&child);
     assert!(wait_exit(&mut child).success());
@@ -574,7 +536,7 @@ async fn the_tmp_fallback_directory_must_be_private() {
     let store = dir.path().join("store");
     std::fs::create_dir(&store).unwrap();
     chmod(&store, 0o777);
-    let fallback = base.join(format!("context-engine-{}", uid()));
+    let fallback = base.join(format!("context-engine-{}", current_uid()));
     std::fs::create_dir(&fallback).unwrap();
     chmod(&fallback, 0o777);
 
@@ -631,7 +593,7 @@ async fn a_chmod_of_the_store_does_not_hide_the_daemon() {
     for (before, after) in [(0o700, 0o777), (0o777, 0o700)] {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path().join("tmp");
-        std::fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
+        mkdir_private(&base);
         let store = dir.path().join("store");
         std::fs::create_dir(&store).unwrap();
         chmod(&store, before);
@@ -691,7 +653,7 @@ async fn a_chmod_of_the_store_does_not_hide_the_daemon() {
 async fn a_second_daemon_refuses_when_the_other_places_lock_is_held() {
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().join("tmp");
-    std::fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
+    mkdir_private(&base);
     let store = dir.path().join("store");
     std::fs::create_dir(&store).unwrap();
     let mut config = DaemonConfig::new(&store);
@@ -1117,7 +1079,7 @@ async fn status_wait_events_and_the_write_limit() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn other_uids_and_open_socket_dirs_are_refused() {
     let daemon = TestDaemon::start_with(|config| {
-        config.forge_peer_uid = Some(uid() + 1);
+        config.forge_peer_uid = Some(current_uid() + 1);
     })
     .await;
     let refused = daemon.sock.try_send("GET", "/v1/health", None, String::new()).await;
@@ -1131,7 +1093,7 @@ async fn other_uids_and_open_socket_dirs_are_refused() {
     // private), and others may write to it.
     chmod(&store, 0o777);
     let base = dir.path().join("tmp");
-    let outside = base.join(format!("context-engine-{}", uid()));
+    let outside = base.join(format!("context-engine-{}", current_uid()));
     std::fs::create_dir_all(&outside).unwrap();
     chmod(&outside, 0o777);
     let mut config = DaemonConfig::new(&store);
@@ -1318,7 +1280,7 @@ async fn preload_opens_graphs() {
     let created = local_execute(&cli, create("p", "abcabc"));
     assert!(created.get("ok").is_some());
     // The daemon refuses a store directory that others can write to.
-    std::fs::set_permissions(&store_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    chmod(&store_dir, 0o700);
 
     let mut config = ServerConfig::new(&store_dir);
     config.addr = "127.0.0.1:0".parse().unwrap();
@@ -1413,15 +1375,6 @@ async fn hello_tcp(
         post(addr, "/v1/hello", Some(token), json!({ "name": name, "kind": kind, "pid": 1, "protocol": 1 })).await;
     assert_eq!(code, 200, "{reply}");
     (reply["ok"]["tenant_secret"].as_str().unwrap().into(), reply["ok"]["public_id"].as_str().unwrap().into())
-}
-
-fn holders(
-    status: &Value,
-    name: &str,
-) -> Vec<String> {
-    graph(status, name)
-        .map(|g| g["leases"].as_array().unwrap().iter().map(|l| l["public_id"].as_str().unwrap().into()).collect())
-        .unwrap_or_default()
 }
 
 /// A `context-http` process serving: the first line it printed.

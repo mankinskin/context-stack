@@ -11,6 +11,9 @@ ts-gen = ["ts-rs"]
 logs = ["jaq-core", "jaq-std", "jaq-interpret", "jaq-syn", "regex", "once_cell"]
 # Blocking HTTP/WebSocket client of a context server (`client::RemoteBackend`).
 client = ["ureq", "tungstenite"]
+# Fixtures shared by the test suites of the tools (`testing`); enabled only
+# as a dev-dependency feature.
+test-api = ["client", "dep:tempfile"]
 
 [dependencies]
 context-trace = { path = "../context-trace", default-features = false, features = ["serde", "interchange"] }
@@ -31,6 +34,7 @@ tracing = "0.1"
 schemars = "1"
 ts-rs = { version = "10", features = ["serde-json-impl"], optional = true }
 
+tempfile = { version = "3", optional = true }
 regex = { version = "1", optional = true }
 once_cell = { version = "1", optional = true }
 jaq-core = { version = "1", optional = true }

@@ -12,7 +12,6 @@ use std::{
         BufReader,
         Write,
     },
-    os::unix::fs::PermissionsExt,
     path::{
         Path,
         PathBuf,
@@ -46,6 +45,11 @@ use context_api::{
         LOG_FILE,
         SOCKET_FILE,
     },
+    testing::{
+        ensure_binary,
+        private_tempdir,
+        words,
+    },
 };
 use serde_json::{
     Value,
@@ -61,17 +65,7 @@ fn bin_dir() -> PathBuf {
 /// The daemon host the MCP binary starts is `context-http` next to it.
 fn ensure_host() {
     static BUILT: Once = Once::new();
-    BUILT.call_once(|| {
-        if bin_dir().join("context-http").exists() {
-            return;
-        }
-        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-        let status = std::process::Command::new(cargo)
-            .args(["build", "-p", "context-http"])
-            .status()
-            .unwrap();
-        assert!(status.success(), "building context-http");
-    });
+    BUILT.call_once(|| ensure_binary(Path::new(BIN), "context-http", "context-http"));
 }
 
 /// A private store directory (the daemon refuses one others can write to).
@@ -82,10 +76,9 @@ struct Store {
 impl Store {
     fn new() -> Self {
         ensure_host();
-        let dir = tempfile::tempdir().unwrap();
-        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))
-            .unwrap();
-        Self { dir }
+        Self {
+            dir: private_tempdir(),
+        }
     }
 
     fn path(&self) -> &Path {
@@ -383,25 +376,6 @@ impl Drop for Mcp {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
-}
-
-/// A text of `len` chars that takes a while to read.
-fn words(len: usize) -> String {
-    let words = [
-        "alpha", "beta", "gamma", "delta", "eps", "zeta", "eta", "theta",
-        "iota", "kappa",
-    ];
-    let mut seed: u64 = 7;
-    let mut text = String::new();
-    while text.len() < len {
-        seed = seed
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        text.push_str(words[(seed >> 33) as usize % words.len()]);
-        text.push(' ');
-    }
-    text.truncate(len);
-    text
 }
 
 fn read_args(
