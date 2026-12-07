@@ -1,6 +1,6 @@
 # Plan: code-quality refactoring of the transport crates
 
-**Date:** 2026-12-07 · **Status:** 📋 planned ·
+**Date:** 2026-12-07 · **Status:** 📋 planned (decisions Q1–Q5 taken, §9) ·
 **Scope:** `context-api`, `context-cli`, `context-http`, `context-mcp`
 (sources and tests) ·
 **Before:** M1–M3 of [20261204_PLAN_DAEMON_FOLLOWUPS](20261204_PLAN_DAEMON_FOLLOWUPS.md)
@@ -17,7 +17,8 @@ small, clearly named files.
 ## 2. Requirements
 
 **R1 — Files of at most ~400–500 lines, each with one responsibility.**
-- Target ≤ 400 lines per `.rs` file; hard limit 500, inline tests included.
+- Target ≤ 400 lines per `.rs` file; hard limit 500 lines of file length,
+  inline tests and comments included (Q1).
 - Inline test modules over ~50 lines move to a sibling file
   (`#[cfg(test)] mod tests;` → `<module>/tests.rs` or `tests/<topic>.rs`);
   the test files obey the same limit and are split by topic.
@@ -166,7 +167,7 @@ Totals: `context-api` 21,023 lines, `context-http` 10,011, `context-cli`
 | # | Logic | Copies | One implementation | Parameter |
 |---|-------|--------|--------------------|-----------|
 | D1 | Text of wait events: `wait_text`, `holder_text` | `context-cli/src/progress.rs` 345/364, `context-mcp/src/server.rs` 822/869 | `context-api/src/progress/text.rs` | none (same wording); tool-specific prefixes stay in the tools |
-| D2 | Approximate duration `~2m 05s` | `context-api/src/error.rs` `approx(ms)`, `context-cli/src/progress.rs` `approx(Duration)`, `context-mcp/src/server.rs` `eta_text` (different rounding) | `context-api/src/util/time.rs` `approx(Duration)`; MCP's `eta_text` maps `Eta` onto it | input as `Duration`; MCP adopts the shared rounding (output text change only in rounding; accepted as part of D2, noted in §8) |
+| D2 | Approximate duration `~2m 03s` | `context-api/src/error.rs` `approx(ms)` and `context-cli/src/progress.rs` `approx(Duration)` (both round to 5 s and drop `00s`), `context-mcp/src/server.rs` `eta_text` (exact seconds) | `context-api/src/util/time.rs` `approx(Duration)` with **exact** seconds (Q5): `~40s`, `~2m 03s`, `~1h 05m`; MCP's `eta_text` maps `Eta` onto it | input as `Duration`; the CLI and error texts lose the 5 s rounding (the only intended output change; tests asserting rounded texts are updated, noted in §8) |
 | D3 | Poison-tolerant `lock(&Mutex)` | 11 copies (`session`, `client`, `connect`, CLI `progress`/`shell`, MCP `client`/`server`, HTTP `mcp`/`state`, …) | `context-api/src/util/sync.rs` `lock` | generic `T` |
 | D4 | `current_uid()` | `context-api/src/client.rs` (unix), `context-api/src/daemon.rs` (2, per cfg), `context-http/src/daemon.rs` | `context-api/src/util/unix.rs` | none |
 | D5 | `parse_duration` (`30s`, `2m`) | `context-api/src/connect.rs` (pub), `context-http/src/args.rs` | the `context-api` one | none |
@@ -301,6 +302,8 @@ sequentially for disk space.
 - Keep the style by hand; never run `cargo fmt`.
 - Stage only the step's paths; commit with the Copilot co-author trailer.
 - Run the gate of §7; report the size list of the step's crate.
+- Shared test helpers live behind the `test-api` feature of `context-api`
+  (Q3); no new crate.
 
 **Reviews:** after each step a `code-review` agent checks the diff with
 `git diff --color-moved=zebra --color-moved-ws=allow-indentation-change`
@@ -308,7 +311,7 @@ sequentially for disk space.
 changes, widened visibility, lost attributes or docs, changed public
 paths, and duplicates left behind. S1 and S2 also get a check that every
 removed copy behaved like the shared one (D2's rounding is the known
-difference). No security review is needed unless a step touches
+difference, now towards exact seconds). No security review is needed unless a step touches
 authentication or file-permission code beyond moving it (S3 `paths/`,
 S5 `routes/auth.rs`: reviewer confirms the code is moved unchanged).
 
@@ -326,7 +329,8 @@ Per step:
    `packages/context-types/src/generated/`; the three tools compile against
    the old paths (no other crate depends on `context-api`).
 4. **Sizes:** no `.rs` file in the four crates over 500 lines except the
-   exceptions listed in §8:
+   exceptions listed in §8. This is a one-off check per step, not a
+   permanent test or CI step (Q4):
    `find context-api/src context-api/tests tools/{cli/context-cli,http/context-http,mcp/context-mcp}/{src,tests} -name '*.rs' | xargs wc -l | awk '$1>500 && $2!="total"'`
 5. **No copies left (S1/S2):** `grep -rnE "fn (lock|current_uid|wait_text|holder_text|vertex_ref|parse_duration|shutdown_signal|write_atomic|unix_ms)\b"`
    over the four crates finds only the shared definitions.
@@ -345,17 +349,18 @@ nothing visible; then the M tasks start.
 
 Exceptions to R1:
 
-## 9. Open decisions
+## 9. Decisions (2026-12-07)
 
-- **Q1 Limit:** 500 lines as a hard limit including inline tests (as
-  proposed), or count only non-test code?
-- **Q2 Paths:** keep the old public paths through re-exports (proposed),
-  or move callers to the new paths and drop the re-exports (more churn,
-  cleaner API)?
-- **Q3 Test fixtures (D11):** `context-api` feature `test-api` (proposed;
-  follows the `context-trace` convention), or a separate `publish = false`
-  dev crate `tools/test-support`?
-- **Q4 Enforcement:** add the size check of §7.4 as a test or CI step, so
-  files do not grow back?
-- **Q5 D2 rounding:** accept that MCP progress messages adopt the shared
-  rounding of `approx` (e.g. `~2m 05s` instead of `~2m 03s`)?
+- **Q1 Limit:** the 500-line limit is the exact file length, inline tests
+  included.
+- **Q2 Paths:** the old public paths stay valid through `pub use`
+  re-exports.
+- **Q3 Test fixtures (D11):** shared test helpers live behind the
+  `test-api` feature of `context-api` (`context_api::testing`), used as a
+  dev-dependency feature by the tools.
+- **Q4 Enforcement:** no permanent size test or CI step; the check of §7.4
+  is run once per step.
+- **Q5 Durations:** exact numbers, no rounding to 5 s. The shared `approx`
+  shows exact seconds below an hour (`~2m 03s`) and hours with minutes
+  above; CLI and error texts change accordingly, MCP texts keep their
+  format.
