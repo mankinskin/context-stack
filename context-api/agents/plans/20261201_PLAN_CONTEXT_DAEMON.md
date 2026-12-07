@@ -1,6 +1,6 @@
 # Plan: multi-tenant graph daemon and usable transports
 
-**Date:** 2026-12-01 · **Status:** ✅ done (2026-12-03, §10); the manual VS Code check (§9) is pending ·
+**Date:** 2026-12-01 · **Status:** ✅ done (2026-12-03, §10); manual check (§9) run 2026-12-07: three findings, open as M1–M3 of the follow-ups ·
 **Builds on:** [20261202_PLAN_TRANSPORT_SCOPE](20261202_PLAN_TRANSPORT_SCOPE.md)
 (done: transport-side graph algorithms removed, shell fixed) ·
 **Scope:** transports only: `context-api` (session, store, client,
@@ -1532,6 +1532,39 @@ hints, `context-cli daemon start|stop|status|run`, per-client tokens and their
 and tool name was checked against the binaries' `--help`, the route table and
 the tool definitions. The `context-mcp` README's lock statement (P6) is
 replaced by the lease and file-lock behaviour.
+
+**Manual validation (§9) — run 2026-12-07 from a VS Code chat.** Tools
+installed from `main` at 36cb9b5 (all `0.1.0`). Chat 1 was the VS Code chat's
+own `context-mcp` (stdio, `.mcp.json`); chats 2 and 3 (and a fourth for the
+second read) were further `context-mcp` processes with the same arguments,
+driven over stdio with progress tokens; the HTTP MCP client of step 19 was
+`curl` speaking streamable HTTP. Steps 10–12 read `Cargo.lock` (274 KB) and
+`research/20261127_HASSE_RESEARCH/CONVERSATION.md` (173 KB) into `test`
+(inputs 2428 and 2429; the graph grew to 387,964 vertices).
+
+| Step | Result |
+|------|--------|
+| 1–4 | ✅ same version, `test` present, no daemon, `.mcp.json` uses `start` |
+| 5 | ✅ in process, 2.2 s, load hint once, no daemon afterwards |
+| 6 | ✅ first call 2.0 s (the daemon loads `test`), then 6 ms, no hint |
+| 7 | ✅ `Locked` by the daemon with both hints, exit 1 |
+| 8 | ✅ one `daemon run` (≈ 290 MB), three `context-mcp` (≈ 11 MB each) |
+| 9 | ✅ three `mcp` tenants, each with a shared lease, one loaded graph |
+| 10 | ✅ a search during the 274 KB read answered in 0.0 s |
+| 11 | ✅ "waiting for test: write by mcp:pid-… (~2m 15s left), 1 ahead", equal to the reader's own ETA; ❌ the queued request's progress interleaves "input · ETA estimating…" with a growing total (M1) |
+| 12 | ✅ text of the new input found in 0.0 s without a reload |
+| 13 | ✅ `close test` unloads; ❌ the reloading search (4.4 s) sends no "loading graph" progress (M2) |
+| 14 | ✅ the closed chat's tenant is gone at once (F2), not only after `--lease-idle` |
+| 15 | ✅ after `kill`, chat 1's search starts a new daemon and succeeds ("reconnected; registered again") |
+| 16 | ✅ graph unloaded ≈ 75 s after the last request, daemon exited 2 min later, `.daemon.sock` removed |
+| 17 | ✅ `serve` prints the generated token; `token issue reader --permissions query` works |
+| 18 | ✅ `reader`: search 200, `read` 403; after `revoke` 403; no token 401 |
+| 19 | ✅ `/v1/mcp` search equals the stdio result, tenant ends on `DELETE`; ❌ `daemon status` shows `mcp-http:mcp-http:default:…` and `pid 0` (M3) |
+
+The findings are tasks M1–M3 of
+[20261204_PLAN_DAEMON_FOLLOWUPS](20261204_PLAN_DAEMON_FOLLOWUPS.md) §5.
+Not checked here: VS Code's own rendering of progress, and an HTTP MCP server
+added in VS Code itself (step 19 used `curl`).
 
 ## 11. Follow-ups
 

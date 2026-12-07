@@ -1,8 +1,8 @@
 # Plan: store daemon follow-ups
 
-**Date:** 2026-12-04 · **Status:** 🚧 F1–F8 done; M and DOC open ·
+**Date:** 2026-12-04 · **Status:** 🚧 F1–F8 done; M1–M3 and DOC open ·
 **Builds on:** [20261201_PLAN_CONTEXT_DAEMON](20261201_PLAN_CONTEXT_DAEMON.md)
-(done; its manual check §9 is pending) ·
+(done; manual check §9 run 2026-12-07, see its §10) ·
 **Scope:** transports only: `context-api` (control, error, host tenant
 registry, connect), `tools/http/context-http`, `tools/cli/context-cli`,
 `tools/mcp/context-mcp`, `packages/context-types` (generated bindings),
@@ -441,13 +441,67 @@ disjoint files and may run in parallel.
 | F8 | 2 | G9–G14 | Fix the live-test problems as designed in §2.2 (reproductions in §2.1): G9 one `create_store` (`0700`) for every path, the socket in a private runtime directory when the store is not private, and probing both candidates; G10 remove `build_id`; the daemon reports `binary_replaced` (identity of its executable recorded at start, checked per `/health`/`hello`/`status`); G11 one `Lease::expires_in` for estimates and `status`; G12 exit code `EXIT_ALREADY_RUNNING` (75) gates the retry, no `eprintln!` beside `tracing::error!`, and no `hint` beside `hints` in MCP results; G13 one `State::live()` for `backend()` and `is_connected()`; G14 a pinned-lease set in `RemoteBackend` and `Busy { reason }` with a message per reason. Each with a test that fails before the fix. | `context-api/src/{daemon,connect,host,error,client,session,control}.rs`, `context-api/src/store/mod.rs`, `tools/http/context-http/src/{main,daemon,lib,state,routes}.rs`, `tools/mcp/context-mcp/src/{client,server}.rs`, tests | Sonnet 5.5 |
 | F3 | 3 | G2 | Tenant limit per token (§4.2, Q2). | `context-http/src/{state,mcp,daemon,admin}.rs`, `context-cli/src/args/mod.rs` (`daemon run`/`serve` flag), `context-api/src/control.rs` (`Configure` field, `ErrorKind`), tests | Sonnet 5.5 |
 | F4 | 4 | G3 | `Host::rename_tenant`; `/v1/mcp` renames on `initialize`. | `context-api/src/host.rs` (registry only), `context-http/src/mcp.rs`, tests | Sonnet 5.5 |
-| M | after F4 | — | Fix the findings of the daemon plan's manual check (§9 there); one task per finding, appended here. | as found | by finding |
+| M | after F4 | — | Fix the findings of the daemon plan's manual check (§9 there); one task per finding, appended here (M1–M3, §5.1). | as found | by finding |
+| M1 | M | §9 step 11 | Queued read: no fake read progress while waiting (§5.1). | `context-mcp/src/server.rs` (`forward_progress`, `Observed`), tests | Sonnet 5.5 |
+| M2 | M | §9 step 13 | "loading graph" progress for every graph tool (§5.1). | `context-api/src/host.rs` (`ensure_loaded`), `context-mcp/src/server.rs` (tool handlers, `wait_text`), `context-cli/src/progress.rs` (`Loading` text), tests | Sonnet 5.5 |
+| M3 | M | §9 step 19 | Tenant names without a doubled kind; no `pid 0` (§5.1). | `context-http/src/mcp.rs` (tenant name), `context-cli/src/daemon.rs` (status line), tests | Haiku 5.5 |
 | DOC | last | all | READMEs, `04_CLIENT_SHELL.md`, `05_MCP.md`: tenant end, the limit, tenant names, one token per client, `?token=` removal, build cleanup. Mark this plan done and update INDEX. | docs only | Haiku 5.5 |
 
 Waves exist because tasks share files: F8 changes files of F1 (`error.rs`)
 and F2 (`connect.rs`, `client.rs`, `control.rs`, `context-mcp/src/client.rs`); F3 changes
 `context-http/src/daemon.rs` (also F8); F3 and F4 both change
 `context-http/src/mcp.rs`.
+
+### 5.1 Findings of the manual check (M1–M3)
+
+Found on 2026-12-07 (daemon plan §10). M1 and M2 both change
+`context-mcp/src/server.rs`, so they run one after the other.
+
+**M1 — fake read progress while queued.** Reproduce: two MCP stdio clients
+send `context_read` of a large file (e.g. `Cargo.lock`) on `test` one after
+the other, both with a `progressToken`. The second one's notifications
+alternate "waiting for test: write by mcp:… (~N left), 1 ahead" (progress n,
+no total) with "input · ETA estimating…" (progress n, total n+1). Cause:
+`observe` sets `Observed.reading` from `reads(&command)` before any read
+event, and `forward_progress` passes the number of waits sent as `offset` to
+`notification`; every wait raises the offset, so the unchanged empty read
+snapshot counts as new progress and is sent again. Fix: send read progress
+only while no wait is pending (a `waiting` flag set by `Wait`, cleared by
+`WaitEnd`), so a queued read sends only wait messages. Test: a
+`forward_progress` test with `Wait`, `Wait`, `WaitEnd`, `ReadProgress`
+events expects two wait messages and then read progress, and no "input"
+message before the `WaitEnd`.
+
+**M2 — no "loading graph" progress.** Reproduce: `context-cli close test`,
+then `context_search` on `test` from an MCP client with a `progressToken`:
+the call takes about 4 s and sends no notification; two concurrent searches
+send none either. The plan's §5.8 promises "loading graph test (19 MB,
+~2 s)". Causes: (a) only `context_create_graph`, `context_read` and
+`context_execute` pass a `ProgressTarget` to `typed_with`; search, vertex,
+render, info, inputs, open and the other graph tools call `typed` without
+one, so their waits and loads never reach the client. (b)
+`Host::ensure_loaded` sends `Wait { reason: Loading }` only to requests that
+wait for another request's load; the request that loads sends nothing.
+Fix: (a) every graph tool takes `Meta` and `Peer` and passes
+`ProgressTarget::new`; (b) the loading request sends `Wait { reason:
+Loading, holder: None, eta: file size / load rate }` before
+`session.load` and `WaitEnd` after it (through the same `Waiter`), and
+`wait_text`/the CLI text show it as "loading graph test (24 MB, ~4s)". Tests:
+a host test that a request loading a closed graph gets `Wait(Loading)` and
+`WaitEnd`; a context-mcp test that `context_search` with a progress token
+forwards a wait.
+
+**M3 — tenant names in `daemon status`.** Reproduce: `context-cli serve
+--http 127.0.0.1:8787`, `initialize` on `/v1/mcp` with `clientInfo.name`
+"Visual Studio Code" and call a tool; `context-cli daemon status` shows
+`mcp-http:mcp-http:default:Visual Studio Code (…), pid 0`. Causes: F4
+puts the kind into the name (`mcp-http:<token>:<client>`) and
+`holder_text` prefixes the kind again (also in wait messages); the status
+line prints `tenant.pid` even when it is 0 (no process). Fix: name the
+tenant `<token>:<client>` (the kind is shown from `TenantKind`), keeping
+the 64-char cap on the client part; omit `pid` when it is 0. Tests: the F4
+rename test expects `default:<client>`; a status formatting test for a
+tenant without pid.
 
 ## 6. Verification
 
