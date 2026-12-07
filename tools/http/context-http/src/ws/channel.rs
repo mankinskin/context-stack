@@ -1,0 +1,171 @@
+//! The event channel of a tenant and the forwarding of subscribed events.
+
+use std::{
+    collections::VecDeque,
+    sync::{
+        atomic::{
+            AtomicU64,
+            Ordering,
+        },
+        Arc,
+        Mutex,
+    },
+};
+
+use axum::extract::ws::Message;
+use context_api::{
+    host::{
+        Caller,
+        ChannelId,
+        TenantId,
+    },
+    util::sync::lock,
+    Event,
+    EventSink,
+};
+use tokio::{
+    sync::{
+        broadcast,
+        mpsc,
+    },
+    task::JoinHandle,
+};
+
+use super::Subscriptions;
+use crate::state::AppState;
+
+/// Events of a tenant channel buffered before they count as lagged.
+const CHANNEL_CAPACITY: usize = 1024;
+/// Recently sent events remembered to send an event that arrives through
+/// both the tenant channel and a subscription once.
+const RECENT_EVENTS: usize = 256;
+
+/// Where an event came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Channel,
+    Subscription,
+}
+
+/// Events sent recently, by source.
+#[derive(Clone, Default)]
+pub(super) struct Recent(Arc<Mutex<VecDeque<(Source, String)>>>);
+
+impl Recent {
+    /// Whether to send `text`: not if the other source sent it recently.
+    fn admit(
+        &self,
+        source: Source,
+        text: &str,
+    ) -> bool {
+        let mut recent = lock(&self.0);
+        if let Some(index) = recent
+            .iter()
+            .position(|(from, sent)| *from != source && sent == text)
+        {
+            recent.remove(index);
+            return false;
+        }
+        recent.push_back((source, text.to_string()));
+        if recent.len() > RECENT_EVENTS {
+            recent.pop_front();
+        }
+        true
+    }
+}
+
+/// An open event channel of a tenant and the task forwarding its events.
+pub(super) struct Channel {
+    pub(super) tenant: TenantId,
+    pub(super) id: ChannelId,
+    pub(super) task: JoinHandle<()>,
+}
+
+/// Open the tenant's event channel: the host's sink only queues events
+/// (it must not block or call back into the host); a task sends them.
+pub(super) fn open_channel(
+    state: &AppState,
+    tenant: TenantId,
+    tx: &mpsc::Sender<Message>,
+    recent: &Recent,
+) -> Option<Channel> {
+    let (events, mut queued) = mpsc::channel::<Event>(CHANNEL_CAPACITY);
+    let lagged = Arc::new(AtomicU64::new(0));
+    let dropped = lagged.clone();
+    let sink: EventSink = Arc::new(move |event: &Event| {
+        if events.try_send(event.clone()).is_err() {
+            dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+    let id = state.host().open_channel(tenant, sink).ok()?;
+    tracing::info!(tenant = %state.caller_label(Caller::Tenant(tenant)), "event channel opened");
+    let tx = tx.clone();
+    let recent = recent.clone();
+    let task = tokio::spawn(async move {
+        while let Some(event) = queued.recv().await {
+            let skipped = lagged.swap(0, Ordering::Relaxed);
+            if skipped > 0 {
+                let lag = serde_json::to_string(&Event::Lagged { skipped })
+                    .unwrap_or_default();
+                if tx.send(Message::Text(lag.into())).await.is_err() {
+                    return;
+                }
+            }
+            let Ok(text) = serde_json::to_string(&event) else {
+                continue;
+            };
+            if recent.admit(Source::Channel, &text)
+                && tx.send(Message::Text(text.into())).await.is_err()
+            {
+                return;
+            }
+        }
+    });
+    Some(Channel { tenant, id, task })
+}
+
+pub(super) async fn forward_events(
+    mut events: broadcast::Receiver<Event>,
+    subscriptions: Subscriptions,
+    tx: mpsc::Sender<Message>,
+    recent: Recent,
+) {
+    loop {
+        let event = match events.recv().await {
+            Ok(event) => {
+                let wanted = {
+                    let subscriptions =
+                        lock(&subscriptions);
+                    event.graph().zip(event.topic()).is_some_and(
+                        |(graph, topic)| {
+                            subscriptions
+                                .get(graph)
+                                .is_some_and(|topics| topics.contains(&topic))
+                        },
+                    )
+                };
+                if !wanted {
+                    continue;
+                }
+                event
+            },
+            Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                let subscribed = !lock(&subscriptions).is_empty();
+                if !subscribed {
+                    continue;
+                }
+                Event::Lagged { skipped }
+            },
+            Err(broadcast::error::RecvError::Closed) => return,
+        };
+        let Ok(text) = serde_json::to_string(&event) else {
+            continue;
+        };
+        if !recent.admit(Source::Subscription, &text) {
+            continue;
+        }
+        if tx.send(Message::Text(text.into())).await.is_err() {
+            return;
+        }
+    }
+}
