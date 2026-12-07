@@ -74,7 +74,7 @@ impl Shell {
         };
         let format = command.own_format().unwrap_or(self.format);
         // stdin carries the shell's commands, never inputs.
-        let prepared = match crate::prepare(
+        let prepared = match crate::run::prepare(
             &command,
             format,
             Some(&sub),
@@ -83,7 +83,7 @@ impl Shell {
         ) {
             Ok(prepared) => prepared,
             Err(err) => {
-                crate::report_error(&err.response, err.exit, format);
+                crate::run::report_error(&err.response, err.exit, format);
                 self.last_error = err.exit;
                 return;
             },
@@ -94,12 +94,12 @@ impl Shell {
             .is_mutation()
             .then(|| prepared.command.graph().map(str::to_string))
             .flatten();
-        let display = crate::start_display(&prepared.command, prepared.input_bytes, self.quiet);
+        let display = crate::run::start_display(&prepared.command, prepared.input_bytes, self.quiet);
         self.relay.set(display.as_ref().map(ProgressDisplay::sink));
         let request = Request::new(prepared.command);
         let response = match &self.mode {
             Mode::Open { connection, .. } =>
-                crate::execute(connection, request, display.as_ref(), self.quiet),
+                crate::run::execute(connection, request, display.as_ref(), self.quiet),
             Mode::Closed => Response::from_result(
                 None,
                 Err(context_api::ApiError::Internal("no backend".into())),
@@ -112,7 +112,7 @@ impl Shell {
         self.notes();
         self.record_own(&response);
         let code =
-            crate::finish(command.name(), response, &prepared.post, format);
+            crate::run::finish(command.name(), response, &prepared.post, format);
         if code != EXIT_OK {
             self.last_error = code;
         }
@@ -300,7 +300,7 @@ impl Shell {
     /// Print the connection's notes and the load-time hint (once).
     fn notes(&mut self) {
         if let Mode::Open { connection, .. } = &self.mode {
-            crate::print_notes(connection, self.quiet, &mut self.hinted);
+            crate::run::print_notes(connection, self.quiet, &mut self.hinted);
         }
     }
 

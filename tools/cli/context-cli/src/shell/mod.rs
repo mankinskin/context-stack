@@ -248,7 +248,7 @@ impl Shell {
         &mut self,
         err: CliError,
     ) {
-        crate::report_error(&err.response, err.exit, self.format);
+        crate::run::report_error(&err.response, err.exit, self.format);
         self.last_error = err.exit;
     }
 
