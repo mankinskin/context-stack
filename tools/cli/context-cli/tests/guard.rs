@@ -2,8 +2,9 @@
 //! their backend through `context_api::connect`. A front end's source under
 //! `tools/*/src` that constructs a `Session`, a `RemoteBackend` or a socket
 //! client itself fails this test, so routing, hints and the socket checks
-//! cannot be bypassed. Test modules (`#[cfg(test)] mod tests`) are not
-//! front-end code; other `#[cfg(test)]` items do not hide what follows.
+//! cannot be bypassed. Test modules (`#[cfg(test)] mod tests`, inline or
+//! as a `tests.rs` file or `tests/` directory) are not front-end code; other
+//! `#[cfg(test)]` items do not hide what follows.
 
 use std::path::{
     Path,
@@ -34,12 +35,41 @@ fn sources(
 ) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
+        if is_test_module(&path) {
+            continue;
+        }
         if path.is_dir() {
             sources(&path, out);
         } else if path.extension().is_some_and(|ext| ext == "rs") {
             out.push(path);
         }
     }
+}
+
+/// A `tests.rs` file or `tests/` directory whose parent module declares it
+/// as a test module (`#[cfg(test)] mod tests;`, see [`front_end_code`]).
+fn is_test_module(path: &Path) -> bool {
+    let is_tests = match path.file_name().and_then(|name| name.to_str()) {
+        Some("tests.rs") => path.is_file(),
+        Some("tests") => path.is_dir(),
+        _ => false,
+    };
+    let Some(dir) = path.parent().filter(|_| is_tests) else {
+        return false;
+    };
+    let mut parents = vec![
+        dir.join("mod.rs"),
+        dir.join("lib.rs"),
+        dir.join("main.rs"),
+    ];
+    if let (Some(up), Some(name)) = (dir.parent(), dir.file_name()) {
+        parents.push(up.join(name).with_extension("rs"));
+    }
+    parents.iter().any(|parent| {
+        std::fs::read_to_string(parent).is_ok_and(|text| {
+            text.contains("mod tests;") && !front_end_code(&text).contains("mod tests;")
+        })
+    })
 }
 
 /// The source without its test modules: a `#[cfg(test)]` (or
@@ -106,6 +136,25 @@ fn only_test_modules_are_skipped() {
     assert!(code.contains("RemoteBackend::new(url)"), "{code}");
     assert!(!code.contains("Session::with_y"), "{code}");
     assert!(!code.contains("mod tests"), "{code}");
+}
+
+#[test]
+fn test_module_files_are_skipped_only_when_declared_as_tests() {
+    let src = tempfile::tempdir().unwrap();
+    let server = src.path().join("server");
+    let client = src.path().join("client");
+    for (dir, declaration) in [
+        (&server, "#[cfg(test)]\nmod tests;\n"),
+        (&client, "mod tests;\n"),
+    ] {
+        std::fs::create_dir(dir).unwrap();
+        std::fs::write(dir.join("mod.rs"), declaration).unwrap();
+        std::fs::write(dir.join("tests.rs"), "fn t() { Session::new(c) }\n").unwrap();
+    }
+    let mut files = Vec::new();
+    sources(src.path(), &mut files);
+    assert!(!files.contains(&server.join("tests.rs")), "{files:?}");
+    assert!(files.contains(&client.join("tests.rs")), "{files:?}");
 }
 
 #[test]
