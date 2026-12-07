@@ -345,7 +345,7 @@ nothing visible; then the M tasks start.
 
 | Step | Commit | Result |
 |------|--------|--------|
-| S0 | | |
+| S0 | (this commit) | Gate green at 268faa5: 406 tests pass, 1 ignored, in 30 suites (context-api 173 lib + 35 acceptance + 2 start_retry; context-cli 25 + 56 integration; context-http 1 + 80 integration; context-mcp 8 + 26 integration). 28 `.rs` files over 500 lines (§3.1 plus the six integration tests). |
 
 Exceptions to R1:
 
