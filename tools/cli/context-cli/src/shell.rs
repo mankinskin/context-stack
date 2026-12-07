@@ -26,7 +26,6 @@ use std::{
     sync::{
         Arc,
         Mutex,
-        MutexGuard,
         atomic::{
             AtomicBool,
             Ordering,
@@ -56,6 +55,10 @@ use context_api::{
     TenantKind,
     Topic,
     client::EventWatcher,
+    util::{
+        sync::lock,
+        time::approx,
+    },
 };
 use rustyline::{
     Config,
@@ -115,10 +118,6 @@ graph argument may be omitted:  search \"fox\" --view parents
   :close <GRAPH>            save and unload a graph in the daemon
   :help                     this text
   :quit, exit, Ctrl-D       leave the shell";
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 /// State shared with event callbacks (other threads).
 struct Shared {
@@ -632,7 +631,7 @@ impl Shell {
                             LeaseMode::Exclusive => "exclusive",
                         },
                         ttl_ms
-                            .map(|ttl| format!(", ends in {}", progress::approx(std::time::Duration::from_millis(ttl))))
+                            .map(|ttl| format!(", ends in {}", approx(std::time::Duration::from_millis(ttl))))
                             .unwrap_or_default()
                     ),
                     ControlReply::Released { graph } => format!("released {graph}"),

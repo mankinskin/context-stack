@@ -117,6 +117,10 @@ use crate::{
     },
     store::GraphLocation,
     types::SaveReport,
+    util::{
+        sync::lock,
+        time::unix_ms,
+    },
 };
 
 /// Load rate assumed before one was measured: 19 MB in 2.2 s.
@@ -142,10 +146,7 @@ impl Clock for SystemClock {
     }
 
     fn unix_ms(&self) -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or_default()
+        unix_ms()
     }
 }
 
@@ -1566,7 +1567,7 @@ impl Drop for Admission<'_> {
 
 impl Inner {
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
+        lock(&self.state)
     }
 
     /// Admit a host call of `tenant`; `DaemonUnavailable` while a shutdown

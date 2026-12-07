@@ -15,6 +15,28 @@ use crate::ts_export;
 
 mod parse;
 
+impl VertexRef {
+    /// `"#123"` is an index, anything else a text.
+    pub fn parse(text: impl Into<String>) -> Self {
+        let text = text.into();
+        match text.strip_prefix('#').and_then(|n| n.parse().ok()) {
+            Some(index) => Self::Index(index),
+            None => Self::Text(text),
+        }
+    }
+
+    /// Digits only (`"123"`) are an index, anything else a text: for
+    /// vertices in URL paths and query strings, where `#` starts a
+    /// fragment.
+    pub fn parse_digits(text: impl Into<String>) -> Self {
+        let text = text.into();
+        match text.parse() {
+            Ok(index) if text.bytes().all(|b| b.is_ascii_digit()) => Self::Index(index),
+            _ => Self::Text(text),
+        }
+    }
+}
+
 /// A graph: a name in the store (`<store>/<name>.ctx`) or a path ending in
 /// `.ctx`.
 pub type GraphRef = String;
@@ -434,5 +456,25 @@ ts_export! {
         InterchangeV3 { document: String },
         /// `.ctx` file bytes, base64 encoded.
         Native { base64: String },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vertex_refs() {
+        assert_eq!(VertexRef::parse("#12"), VertexRef::Index(12));
+        assert_eq!(VertexRef::parse("#x"), VertexRef::Text("#x".into()));
+        assert_eq!(VertexRef::parse("abc"), VertexRef::Text("abc".into()));
+        assert_eq!(VertexRef::parse("12"), VertexRef::Text("12".into()));
+    }
+
+    #[test]
+    fn vertex_refs_from_digits() {
+        assert_eq!(VertexRef::parse_digits("12"), VertexRef::Index(12));
+        assert_eq!(VertexRef::parse_digits("+12"), VertexRef::Text("+12".into()));
+        assert_eq!(VertexRef::parse_digits("#12"), VertexRef::Text("#12".into()));
     }
 }

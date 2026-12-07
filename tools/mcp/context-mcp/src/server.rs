@@ -35,9 +35,6 @@ use context_api::{
     ProgressTracker,
     Request,
     Response,
-    WaitHolder,
-    WaitReason,
-    TenantKind,
     types::{
         Gate,
         Input,
@@ -47,6 +44,11 @@ use context_api::{
         SearchView,
         VertexRef,
     },
+    util::{
+        sync::lock,
+        time::approx,
+    },
+    wait_text,
 };
 use rmcp::{
     ErrorData as McpError,
@@ -522,31 +524,14 @@ fn error_response(
     message: String,
     hint: Option<String>,
 ) -> Response {
-    Response {
-        id,
-        outcome: Outcome::Error(ErrorResponse {
-            kind,
-            message,
-            hint,
-            hints: Vec::new(),
-            holder: None,
-            eta_ms: None,
-        }),
-    }
+    Response::error(id, ErrorResponse::new(kind, message).with_hint(hint))
 }
 
 fn error_text(
     kind: ErrorKind,
     message: String,
 ) -> ErrorResponse {
-    ErrorResponse {
-        kind,
-        message,
-        hint: None,
-        hints: Vec::new(),
-        holder: None,
-        eta_ms: None,
-    }
+    ErrorResponse::new(kind, message)
 }
 
 /// Graphs are store names, not paths.
@@ -723,10 +708,6 @@ where
     response
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 /// Send the observed state whenever `changes` signals an update, at most
 /// once per `interval` (updates in between are coalesced into the latest
 /// state). A wait is sent as a message with the number of waits sent so far
@@ -817,71 +798,6 @@ fn notification(
     )
 }
 
-/// The text of a `wait` event: `waiting for test: write by mcp:chat-2
-/// (~1m 10s left), 1 ahead`; without an estimate the time is omitted.
-fn wait_text(event: &Event) -> Option<String> {
-    let Event::Wait {
-        graph,
-        reason,
-        holder,
-        position,
-        eta_ms,
-        ..
-    } = event
-    else {
-        return None;
-    };
-    let eta = eta_ms
-        .map(|ms| {
-            format!(
-                " ({} left)",
-                eta_text(Eta::Remaining(Duration::from_millis(ms)))
-            )
-        })
-        .unwrap_or_default();
-    let by = |prefix: &str| {
-        holder
-            .as_ref()
-            .map(|holder| format!(" {prefix} {}", holder_text(holder)))
-            .unwrap_or_default()
-    };
-    let what = match reason {
-        WaitReason::DaemonStart =>
-            return Some(format!("waiting for the daemon to start{eta}")),
-        WaitReason::WriterQueue => format!("write{}", by("by")),
-        WaitReason::ExclusiveLease => format!("exclusive lease{}", by("of")),
-        WaitReason::LeaseUpgrade => "running requests".into(),
-        WaitReason::Loading => "loading".into(),
-        WaitReason::Closing => "closing".into(),
-        WaitReason::FileLock => format!("file lock{}", by("held by")),
-        WaitReason::Unknown => "busy".into(),
-    };
-    let ahead = if *position > 0 {
-        format!(", {position} ahead")
-    } else {
-        String::new()
-    };
-    Some(format!("waiting for {graph}: {what}{eta}{ahead}"))
-}
-
-/// Who a request waits for: `mcp:chat-2`, `pid 4711`, or `an anonymous
-/// client`.
-fn holder_text(holder: &WaitHolder) -> String {
-    let kind = match holder.kind {
-        Some(TenantKind::Mcp) => "mcp",
-        Some(TenantKind::McpHttp) => "mcp-http",
-        Some(TenantKind::Cli) => "cli",
-        Some(TenantKind::Shell) => "shell",
-        Some(TenantKind::Viewer) => "viewer",
-        Some(TenantKind::Unknown) | None => "client",
-    };
-    match (&holder.tenant, holder.pid) {
-        (Some(name), _) => format!("{kind}:{name}"),
-        (None, Some(pid)) => format!("pid {pid}"),
-        (None, None) => "an anonymous client".into(),
-    }
-}
-
 /// `input 2/5 chapter-02.txt · ETA ~4m 10s`, `saving graph` or `finishing`.
 fn progress_message(snapshot: &ProgressSnapshot) -> String {
     match snapshot.phase {
@@ -909,14 +825,7 @@ fn eta_text(eta: Eta) -> String {
     match eta {
         Eta::Estimating => "estimating…".into(),
         Eta::Stalled => "?".into(),
-        Eta::Remaining(remaining) => {
-            let secs = remaining.as_secs();
-            match (secs / 3600, secs / 60 % 60, secs % 60) {
-                (0, 0, s) => format!("~{s}s"),
-                (0, m, s) => format!("~{m}m {s:02}s"),
-                (h, m, _) => format!("~{h}h {m:02}m"),
-            }
-        },
+        Eta::Remaining(remaining) => approx(remaining),
     }
 }
 
@@ -924,14 +833,6 @@ fn text_inputs(texts: Vec<String>) -> impl Iterator<Item = Input> {
     texts
         .into_iter()
         .map(|text| Input::Text { text, label: None })
-}
-
-/// `"#123"` is an index, anything else a text.
-fn vertex_ref(vertex: String) -> VertexRef {
-    match vertex.strip_prefix('#').and_then(|n| n.parse().ok()) {
-        Some(index) => VertexRef::Index(index),
-        None => VertexRef::Text(vertex),
-    }
 }
 
 #[tool_router]
@@ -1045,7 +946,7 @@ impl ContextServer {
     ) -> Result<CallToolResult, McpError> {
         let command = Command::Vertex {
             graph: p.graph,
-            vertex: vertex_ref(p.vertex),
+            vertex: VertexRef::parse(p.vertex),
             limits: Limits {
                 limit: p.limit,
                 label_width: p.label_width,
@@ -1066,7 +967,7 @@ impl ContextServer {
         let command = Command::Render {
             graph: p.graph,
             format: p.format.unwrap_or(RenderFormat::Mermaid),
-            root: p.root.map(vertex_ref),
+            root: p.root.map(VertexRef::parse),
             depth: p.depth,
             gate: Gate {
                 max_vertices: self.config.render_cap,
@@ -1328,43 +1229,5 @@ mod tests {
         let saving = notification(&snapshot, &token, Some(10.0), 0.0).unwrap();
         assert_eq!((saving.progress, saving.total), (101.0, Some(101.0)));
         assert_eq!(saving.message.as_deref(), Some("saving graph"));
-    }
-
-    #[test]
-    fn wait_lines() {
-        let wait = |reason, holder, position, eta_ms| Event::Wait {
-            request_id: None,
-            graph: "test".into(),
-            reason,
-            holder,
-            position,
-            eta_ms,
-            since: 0,
-        };
-        let holder = WaitHolder {
-            tenant: Some("chat-2".into()),
-            kind: Some(TenantKind::Mcp),
-            ..WaitHolder::default()
-        };
-        assert_eq!(
-            wait_text(&wait(
-                WaitReason::WriterQueue,
-                Some(holder.clone()),
-                1,
-                Some(70_000)
-            ))
-            .as_deref(),
-            Some("waiting for test: write by mcp:chat-2 (~1m 10s left), 1 ahead")
-        );
-        assert_eq!(
-            wait_text(&wait(WaitReason::WriterQueue, Some(holder), 0, None))
-                .as_deref(),
-            Some("waiting for test: write by mcp:chat-2")
-        );
-        assert_eq!(
-            wait_text(&wait(WaitReason::DaemonStart, None, 0, Some(9_000)))
-                .as_deref(),
-            Some("waiting for the daemon to start (~9s left)")
-        );
     }
 }

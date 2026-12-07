@@ -66,6 +66,8 @@ use context_api::{
         Caller,
         HostTiming,
     },
+    connect::parse_duration,
+    util::unix::current_uid,
     ErrorResponse,
 };
 use fs2::FileExt;
@@ -81,7 +83,6 @@ use tokio::{
 
 use crate::{
     args::{
-        parse_duration,
         parse_save,
         parse_size,
         SaveArg,
@@ -325,11 +326,6 @@ fn open_paths_log(candidates: Result<Vec<DaemonPaths>, context_api::ApiError>) -
         .append(true)
         .mode(0o600)
         .open(&paths.log)
-}
-
-fn current_uid() -> u32 {
-    // SAFETY: getuid has no preconditions and cannot fail.
-    unsafe { libc::getuid() }
 }
 
 /// Whether another daemon holds the lock at `path`, which is never created

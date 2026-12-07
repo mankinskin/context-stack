@@ -37,6 +37,7 @@ mod attach;
 mod daemon;
 mod mcp;
 mod routes;
+mod shutdown;
 mod state;
 mod tokens;
 mod ws;
@@ -74,6 +75,7 @@ pub use self::{
         daemon_router,
         status_for,
     },
+    shutdown::shutdown_signal,
     state::{
         Access,
         AppState,

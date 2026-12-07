@@ -66,6 +66,7 @@ use crate::{
         SavePolicy,
         SaveReport,
     },
+    util::sync::lock,
 };
 
 /// When `SavePolicy::Auto` saves.
@@ -172,10 +173,6 @@ impl GraphSlot {
         *self.meta.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(open.meta.clone());
         self.dirty.store(open.is_dirty(), Ordering::SeqCst);
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// The writer slot of a graph, exclusively locked for one mutating command.

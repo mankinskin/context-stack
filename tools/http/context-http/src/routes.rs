@@ -253,25 +253,14 @@ pub(crate) fn error(
     kind: ErrorKind,
     message: impl Into<String>,
 ) -> ErrorResponse {
-    ErrorResponse {
-        kind,
-        message: message.into(),
-        hint: None,
-        hints: Vec::new(),
-        holder: None,
-        eta_ms: None,
-    }
+    ErrorResponse::new(kind, message)
 }
 
 pub(crate) fn error_reply(
     status: StatusCode,
     error: ErrorResponse,
 ) -> HttpResponse {
-    let response = Response {
-        id: None,
-        outcome: Outcome::Error(error),
-    };
-    (status, Json(response)).into_response()
+    (status, Json(Response::error(None, error))).into_response()
 }
 
 /// A refused request, replied as `{"error": ...}` with its status.
@@ -855,15 +844,6 @@ fn bool_param(
     }
 }
 
-/// Digits select a vertex by index, anything else by text.
-fn vertex_ref(text: String) -> VertexRef {
-    match text.parse() {
-        Ok(index) if text.bytes().all(|b| b.is_ascii_digit()) =>
-            VertexRef::Index(index),
-        _ => VertexRef::Text(text),
-    }
-}
-
 async fn search(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
@@ -907,7 +887,7 @@ async fn vertex(
         known_params(&params, &["label_width", "span"])?;
         Ok(Command::Vertex {
             graph,
-            vertex: vertex_ref(vertex),
+            vertex: VertexRef::parse_digits(vertex),
             limits: Limits {
                 label_width: parsed_param::<LabelWidth>(&params, "label_width")?,
                 span: parsed_param::<Span>(&params, "span")?,
@@ -937,7 +917,7 @@ async fn render(
         Ok(Command::Render {
             graph,
             format: format.unwrap_or_default(),
-            root: params.get("root").cloned().map(vertex_ref),
+            root: params.get("root").cloned().map(VertexRef::parse_digits),
             depth: usize_param(&params, "depth")?,
             gate: Gate {
                 force: bool_param(&params, "force")?,

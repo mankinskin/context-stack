@@ -12,7 +12,6 @@ use std::{
         Arc,
         Condvar,
         Mutex,
-        MutexGuard,
     },
     thread::JoinHandle,
     time::{
@@ -29,9 +28,11 @@ use context_api::{
     ProgressSnapshot,
     ProgressTracker,
     ReadPlan,
-    TenantKind,
-    WaitHolder,
-    WaitReason,
+    util::{
+        sync::lock,
+        time::approx,
+    },
+    wait_text,
 };
 
 /// Read inputs of at least this many bytes (all inputs together) show
@@ -104,10 +105,6 @@ pub fn terminal_width() -> usize {
         .and_then(|columns| columns.trim().parse().ok())
         .filter(|&columns: &usize| columns > 0)
         .unwrap_or(80)
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 type Output = Arc<Mutex<Box<dyn Write + Send>>>;
@@ -340,66 +337,6 @@ fn record(
     }
 }
 
-/// Who a request waits for: `mcp:chat-2`, `pid 4711`, or `an anonymous
-/// client`.
-pub fn holder_text(holder: &WaitHolder) -> String {
-    let kind = |kind: Option<TenantKind>| match kind {
-        Some(TenantKind::Mcp) => "mcp",
-        Some(TenantKind::McpHttp) => "mcp-http",
-        Some(TenantKind::Cli) => "cli",
-        Some(TenantKind::Shell) => "shell",
-        Some(TenantKind::Viewer) => "viewer",
-        Some(TenantKind::Unknown) | None => "client",
-    };
-    match (&holder.tenant, holder.pid) {
-        (Some(name), _) => format!("{}:{name}", kind(holder.kind)),
-        (None, Some(pid)) => format!("pid {pid}"),
-        (None, None) => "an anonymous client".into(),
-    }
-}
-
-/// The wait line of a `wait` event (§5.8 of the daemon plan): `waiting for
-/// test: write by mcp:chat-2 (~1m 10s left), 1 ahead`; without an estimate
-/// the time is omitted (`waiting for test: write by mcp:chat-2, 1 ahead`).
-pub fn wait_text(event: &Event) -> Option<String> {
-    let Event::Wait {
-        graph,
-        reason,
-        holder,
-        position,
-        eta_ms,
-        ..
-    } = event
-    else {
-        return None;
-    };
-    let eta = eta_ms
-        .map(|ms| format!(" ({} left)", approx(Duration::from_millis(ms))))
-        .unwrap_or_default();
-    let by = |prefix: &str| {
-        holder
-            .as_ref()
-            .map(|holder| format!(" {prefix} {}", holder_text(holder)))
-            .unwrap_or_default()
-    };
-    let what = match reason {
-        WaitReason::DaemonStart => return Some(format!("waiting for the daemon to start{eta}")),
-        WaitReason::WriterQueue => format!("write{}", by("by")),
-        WaitReason::ExclusiveLease => format!("exclusive lease{}", by("of")),
-        WaitReason::LeaseUpgrade => "running requests".into(),
-        WaitReason::Loading => "loading".into(),
-        WaitReason::Closing => "closing".into(),
-        WaitReason::FileLock => format!("file lock{}", by("held by")),
-        WaitReason::Unknown => "busy".into(),
-    };
-    let ahead = if *position > 0 {
-        format!(", {position} ahead")
-    } else {
-        String::new()
-    };
-    Some(format!("waiting for {graph}: {what}{eta}{ahead}"))
-}
-
 /// Length of the full bar.
 const BAR_WIDTH: usize = 20;
 /// The bar is dropped rather than drawn shorter than this.
@@ -568,27 +505,13 @@ fn elapsed(duration: Duration) -> String {
     }
 }
 
-/// An estimate: below a minute in seconds (`~40s`); below an hour rounded
-/// to 5 s, without the seconds when they round to 0 (`~2m 05s`, `~4m`);
-/// above in hours and minutes (`~1h 05m`).
-pub fn approx(duration: Duration) -> String {
-    let secs = duration.as_secs_f64().round() as u64;
-    if secs < 60 {
-        return format!("~{secs}s");
-    }
-    let secs = (secs + 2) / 5 * 5;
-    if secs < 3600 {
-        return match secs % 60 {
-            0 => format!("~{}m", secs / 60),
-            s => format!("~{}m {s:02}s", secs / 60),
-        };
-    }
-    let minutes = (secs + 30) / 60;
-    format!("~{}h {:02}m", minutes / 60, minutes % 60)
-}
-
 #[cfg(test)]
 mod tests {
+    use context_api::{
+        WaitHolder,
+        WaitReason,
+    };
+
     use super::*;
 
     fn snapshot(
@@ -643,7 +566,7 @@ mod tests {
             (
                 reading((1, 5), "chapter-02.txt", 121_000, 400_000, 100, eta(241)),
                 '⠸',
-                "⠸ 2/5 chapter-02.txt  [######--------------]  30%  121 000/400 000 chars  1m 40s  ETA ~4m",
+                "⠸ 2/5 chapter-02.txt  [######--------------]  30%  121 000/400 000 chars  1m 40s  ETA ~4m 01s",
             ),
             (
                 reading((2, 5), "chapter-03.txt", 196_400, 400_000, 182, Eta::Stalled),
@@ -720,12 +643,12 @@ mod tests {
             .collect();
         assert_eq!(lines[0], "⠹ notes.txt  52%  2m 10s  ETA ~2m 05s");
         assert_eq!(lines[1], "⠋ notes.txt  0%  0m 12s  ETA estimating…");
-        assert_eq!(lines[2], "⠸ 2/5 chapter-02.txt 30% ETA ~4m");
+        assert_eq!(lines[2], "⠸ 2/5 chapter-02.txt 30% ETA ~4m 01s");
         assert_eq!(lines[3], "⠼ 3/5 chapter-03.txt  49%  3m 02s  ETA ?");
         assert_eq!(lines[5], "⠦ finishing…  400 000 chars  6m 18s");
         let long = reading((1, 5), "a-very-long-chapter-name-02.txt", 121_000, 400_000, 100, eta(241));
-        assert_eq!(render_line(&long, '⠹', 40), "⠹ 2/5 a-v…e-02.txt  30%  1m 40s  ETA ~4m");
-        assert_eq!(render_line(&long, '⠹', 30), "⠹ 2/5 a-v…e-02.txt 30% ETA ~4m");
+        assert_eq!(render_line(&long, '⠹', 40), "⠹ 2/5 a-…2.txt  30%  1m 40s  ETA ~4m 01s");
+        assert_eq!(render_line(&long, '⠹', 30), "⠹ 2/5 a-…2.txt 30% ETA ~4m 01s");
         for width in [1, 5, 10, 20, 30, 40, 60, 80, 120] {
             for (snapshot, spinner, _) in examples().iter().chain([(long.clone(), '⠹', "")].iter()) {
                 let line = render_line(snapshot, *spinner, width);
@@ -741,10 +664,6 @@ mod tests {
         assert_eq!(number(1_000), "1 000");
         assert_eq!(number(1_234_567), "1 234 567");
         assert_eq!(elapsed(Duration::from_secs(3_900)), "1h 05m");
-        assert_eq!(approx(Duration::from_secs(42)), "~42s");
-        assert_eq!(approx(Duration::from_secs(62)), "~1m");
-        assert_eq!(approx(Duration::from_secs(3_598)), "~1h 00m");
-        assert_eq!(approx(Duration::from_secs(3_900)), "~1h 05m");
         assert_eq!(shorten_middle("äöüäöüäöü", 5), "ä…äöü");
     }
 
@@ -763,37 +682,6 @@ mod tests {
             eta_ms,
             since: 0,
         }
-    }
-
-    #[test]
-    fn wait_lines_with_and_without_estimates() {
-        let chat = WaitHolder {
-            tenant: Some("chat-2".into()),
-            kind: Some(TenantKind::Mcp),
-            ..WaitHolder::default()
-        };
-        let text = |event: Event| wait_text(&event).unwrap();
-        assert_eq!(
-            text(wait(WaitReason::WriterQueue, Some(chat.clone()), 1, Some(70_000))),
-            "waiting for test: write by mcp:chat-2 (~1m 10s left), 1 ahead"
-        );
-        assert_eq!(
-            text(wait(WaitReason::WriterQueue, Some(chat), 1, None)),
-            "waiting for test: write by mcp:chat-2, 1 ahead"
-        );
-        let pid = WaitHolder {
-            pid: Some(4711),
-            ..WaitHolder::default()
-        };
-        assert_eq!(
-            text(wait(WaitReason::FileLock, Some(pid), 0, None)),
-            "waiting for test: file lock held by pid 4711"
-        );
-        assert_eq!(
-            text(wait(WaitReason::DaemonStart, None, 0, Some(9_000))),
-            "waiting for the daemon to start (~9s left)"
-        );
-        assert_eq!(wait_text(&Event::WaitEnd { request_id: None, graph: "test".into() }), None);
     }
 
     /// Off a terminal every new wait is one line; repeats are not printed

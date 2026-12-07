@@ -3,6 +3,13 @@
 //! with an estimate of the remaining time. Pure code without I/O, shared by
 //! the CLI and the MCP server.
 
+mod text;
+
+pub use text::{
+    holder_text,
+    wait_text,
+};
+
 use std::{
     collections::VecDeque,
     sync::{
@@ -1245,7 +1252,7 @@ mod tests {
     /// window-rate estimator from before the plan.
     #[test]
     fn replay_the_recorded_1m_read() {
-        let rows: Vec<(f64, usize)> = include_str!("../tests/data/read_trace_1m.csv")
+        let rows: Vec<(f64, usize)> = include_str!("../../tests/data/read_trace_1m.csv")
             .lines()
             .skip(1)
             .map(|line| {

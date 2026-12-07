@@ -36,14 +36,7 @@ impl CliError {
         message: impl Into<String>,
     ) -> Self {
         Self {
-            response: ErrorResponse {
-                kind,
-                message: message.into(),
-                hint: None,
-                hints: Vec::new(),
-                holder: None,
-                eta_ms: None,
-            },
+            response: ErrorResponse::new(kind, message),
             exit: exit_code(kind),
         }
     }

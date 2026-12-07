@@ -24,6 +24,8 @@ use context_api::{
     TenantKind,
     connect::daemon_running,
     daemon::socket_path,
+    holder_text,
+    util::time::approx,
 };
 
 use crate::{
@@ -43,11 +45,7 @@ use crate::{
         EXIT_OK,
         exit_code,
     },
-    progress::{
-        self,
-        approx,
-        holder_text,
-    },
+    progress,
     report_error,
     tokens,
 };
@@ -555,6 +553,6 @@ fn run_daemon(
     }
     crate::runtime::block_on(context_http::run_daemon(
         run.args.into_config(),
-        crate::serve::shutdown_signal(),
+        context_http::shutdown_signal(),
     ))
 }

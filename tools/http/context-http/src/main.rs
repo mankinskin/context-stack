@@ -59,7 +59,7 @@ async fn main() {
                 .with_writer(std::io::stderr)
                 .init();
             let config = cli.serve.into_config();
-            if let Err(err) = context_http::serve(config, shutdown_signal()).await {
+            if let Err(err) = context_http::serve(config, shutdown()).await {
                 eprintln!("context-http: {err}");
                 std::process::exit(1);
             }
@@ -87,7 +87,7 @@ async fn run_daemon(args: context_http::DaemonArgs) {
             },
         }
     }
-    if let Err(err) = context_http::run_daemon(args.into_config(), shutdown_signal()).await {
+    if let Err(err) = context_http::run_daemon(args.into_config(), shutdown()).await {
         tracing::error!("{err}");
         std::process::exit(match err {
             context_http::Error::AlreadyRunning(..) => context_api::daemon::EXIT_ALREADY_RUNNING,
@@ -96,27 +96,8 @@ async fn run_daemon(args: context_http::DaemonArgs) {
     }
 }
 
-/// Ctrl-C or SIGTERM.
-async fn shutdown_signal() {
-    let ctrl_c = async {
-        let _ = tokio::signal::ctrl_c().await;
-    };
-    #[cfg(unix)]
-    let terminate = async {
-        match tokio::signal::unix::signal(
-            tokio::signal::unix::SignalKind::terminate(),
-        ) {
-            Ok(mut signal) => {
-                signal.recv().await;
-            },
-            Err(_) => std::future::pending().await,
-        }
-    };
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
-    tokio::select! {
-        _ = ctrl_c => {},
-        _ = terminate => {},
-    }
+/// Waits for the shutdown signal and logs it.
+async fn shutdown() {
+    context_http::shutdown_signal().await;
     tracing::info!("shutting down");
 }

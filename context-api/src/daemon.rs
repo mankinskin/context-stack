@@ -27,7 +27,10 @@ use sha2::{
     Sha256,
 };
 
-use crate::error::ApiError;
+use crate::{
+    error::ApiError,
+    util::unix::current_uid,
+};
 
 pub const LOCK_FILE: &str = ".daemon.lock";
 pub const SOCKET_FILE: &str = ".daemon.sock";
@@ -316,18 +319,6 @@ pub fn sockets(candidates: Vec<DaemonPaths>) -> Vec<PathBuf> {
         }
     }
     sockets
-}
-
-/// The uid of this process.
-#[cfg(unix)]
-fn current_uid() -> u32 {
-    // SAFETY: getuid has no preconditions and cannot fail.
-    unsafe { libc::getuid() }
-}
-
-#[cfg(not(unix))]
-fn current_uid() -> u32 {
-    0
 }
 
 /// Whether only this user can change `store`: it owns it and neither group

@@ -10,7 +10,9 @@ use context_api::{
     CommandResult,
     ErrorResponse,
     Response,
+    holder_text,
     types::TokenInfo,
+    util::time::approx,
 };
 
 /// Print the response JSON on stdout (pretty on a terminal).
@@ -32,9 +34,9 @@ pub fn print_error(error: &ErrorResponse) {
     {
         let eta = error
             .eta_ms
-            .map(|ms| format!(" ({} left)", crate::progress::approx(std::time::Duration::from_millis(ms))))
+            .map(|ms| format!(" ({} left)", approx(std::time::Duration::from_millis(ms))))
             .unwrap_or_default();
-        eprintln!("held by: {}{eta}", crate::progress::holder_text(holder));
+        eprintln!("held by: {}{eta}", holder_text(holder));
     }
     if error.hints.is_empty() {
         if let Some(hint) = &error.hint {

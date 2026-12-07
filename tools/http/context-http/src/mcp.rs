@@ -26,7 +26,6 @@ use std::{
     sync::{
         Arc,
         Mutex,
-        MutexGuard,
         OnceLock,
     },
     task::{
@@ -53,6 +52,7 @@ use context_api::{
         Host,
         TenantId,
     },
+    util::sync::lock,
     Backend,
     Control,
     ControlReply,
@@ -116,8 +116,13 @@ use crate::{
 /// id was issued.
 const INIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|e| e.into_inner())
+/// The base name of a session's tenant: `mcp-http`, plus `:<token name>`
+/// for a session of a token.
+fn tenant_name(grant: Option<&Arc<crate::tokens::Grant>>) -> String {
+    match grant {
+        Some(grant) => format!("mcp-http:{}", grant.name),
+        None => "mcp-http".to_string(),
+    }
 }
 
 /// Longest client name in a session's tenant name (characters).
@@ -301,11 +306,7 @@ impl Sessions {
         let (tenant, base) = {
             let entries = lock(&self.entries);
             let Some(entry) = entries.get(id) else { return };
-            let base = match &entry.grant {
-                Some(grant) => format!("mcp-http:{}", grant.name),
-                None => "mcp-http".to_string(),
-            };
-            (entry.tenant, base)
+            (entry.tenant, tenant_name(entry.grant.as_ref()))
         };
         let _ = host.rename_tenant(tenant, &format!("{base}:{client}"));
     }
@@ -386,10 +387,7 @@ impl SessionManager for Sessions {
         let slot = lock(&scope.pending)
             .take()
             .ok_or_else(|| io_error("no session was prepared for this request"))?;
-        let name = match scope.access.grant() {
-            Some(grant) => format!("mcp-http:{}", grant.name),
-            None => "mcp-http".to_string(),
-        };
+        let name = tenant_name(scope.access.grant());
         let registration = scope
             .state
             .register(&name, TenantKind::McpHttp, 0, scope.state.info().protocol, &scope.access)

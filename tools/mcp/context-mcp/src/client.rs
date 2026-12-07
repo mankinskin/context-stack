@@ -17,7 +17,6 @@ use std::{
     sync::{
         Arc,
         Mutex,
-        MutexGuard,
     },
     time::{
         Duration,
@@ -45,6 +44,7 @@ use context_api::{
     TenantKind,
     connect,
     connect::daemon_running,
+    util::sync::lock,
 };
 use serde_json::{
     Value,
@@ -65,10 +65,6 @@ pub const START_SPACING: Duration = Duration::from_secs(2);
 const STOP_WAIT: Duration = Duration::from_secs(5);
 
 const MCP_HINT: &str = "to run without a daemon in an MCP server: set \"--daemon\", \"off\" in its arguments (.mcp.json)";
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
 
 #[derive(Default)]
 struct State {

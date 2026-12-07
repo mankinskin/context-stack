@@ -5,7 +5,10 @@
 //! [`ErrorResponse`] whose [`ErrorKind`] maps to exit codes (CLI) and status
 //! codes (HTTP).
 
-use std::fmt;
+use std::{
+    fmt,
+    time::Duration,
+};
 
 use serde::{
     Deserialize,
@@ -18,6 +21,7 @@ use crate::{
         WaitReason,
     },
     ts_export,
+    util::time::approx,
 };
 
 /// The message of [`ApiError::Busy`].
@@ -34,7 +38,7 @@ fn busy_message(
                 .and_then(|holder| holder.tenant.as_deref())
                 .unwrap_or("another client");
             let end = match eta_ms {
-                Some(ms) => format!("releases it or after {}", approx(*ms)),
+                Some(ms) => format!("releases it or after {}", approx(Duration::from_millis(*ms))),
                 None => "releases it".to_string(),
             };
             format!("graph '{graph}' is held by an exclusive lease of {tenant}; it ends when the holder {end}")
@@ -42,23 +46,6 @@ fn busy_message(
         Some(WaitReason::WriterQueue) => format!("too many queued requests of this client on '{graph}'"),
         _ => format!("graph '{graph}' is in use by another command; retry when it finishes"),
     }
-}
-
-/// A duration in milliseconds as `~45s`, `~5m` or `~1h 05m`.
-fn approx(ms: u64) -> String {
-    let secs = (ms + 500) / 1000;
-    if secs < 60 {
-        return format!("~{secs}s");
-    }
-    let secs = (secs + 2) / 5 * 5;
-    if secs < 3600 {
-        return match secs % 60 {
-            0 => format!("~{}m", secs / 60),
-            s => format!("~{}m {s:02}s", secs / 60),
-        };
-    }
-    let minutes = (secs + 30) / 60;
-    format!("~{}h {:02}m", minutes / 60, minutes % 60)
 }
 
 /// Errors of every command.
@@ -284,6 +271,32 @@ ts_export! {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts-gen", ts(type = "number | null"))]
         pub eta_ms: Option<u64>,
+    }
+}
+
+impl ErrorResponse {
+    /// An error of `kind` without hints, holder or estimate.
+    pub fn new(
+        kind: ErrorKind,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+            hint: None,
+            hints: Vec::new(),
+            holder: None,
+            eta_ms: None,
+        }
+    }
+
+    /// Sets the hint (`None` keeps the error without one).
+    pub fn with_hint(
+        mut self,
+        hint: impl Into<Option<String>>,
+    ) -> Self {
+        self.hint = hint.into();
+        self
     }
 }
 

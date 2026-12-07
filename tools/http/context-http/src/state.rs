@@ -17,15 +17,10 @@ use std::{
         },
         Arc,
         Mutex,
-        MutexGuard,
         OnceLock,
         Weak,
     },
-    time::{
-        Duration,
-        SystemTime,
-        UNIX_EPOCH,
-    },
+    time::Duration,
 };
 
 use context_api::{
@@ -42,6 +37,10 @@ use context_api::{
     types::{
         Input,
         Limits,
+    },
+    util::{
+        sync::lock,
+        time::unix_ms,
     },
     ApiError,
     Command,
@@ -362,16 +361,6 @@ impl WeakState {
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-fn unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or_default()
-}
 
 fn into_millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)

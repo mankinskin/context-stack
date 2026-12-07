@@ -387,6 +387,17 @@ impl Request {
 }
 
 impl Response {
+    /// A reply carrying `error`.
+    pub fn error(
+        id: Option<u64>,
+        error: ErrorResponse,
+    ) -> Self {
+        Self {
+            id,
+            outcome: Outcome::Error(error),
+        }
+    }
+
     pub fn from_result(
         id: Option<u64>,
         result: Result<CommandResult, ApiError>,

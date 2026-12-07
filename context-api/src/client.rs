@@ -85,6 +85,7 @@ use crate::{
     Topic,
     progress::unique_request_id,
     types::Split,
+    util::sync::lock,
 };
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -131,28 +132,7 @@ fn error(
     message: impl Into<String>,
     hint: Option<String>,
 ) -> ErrorResponse {
-    ErrorResponse {
-        kind,
-        message: message.into(),
-        hint,
-        hints: Vec::new(),
-        holder: None,
-        eta_ms: None,
-    }
-}
-
-fn error_reply(
-    id: Option<u64>,
-    error: ErrorResponse,
-) -> Response {
-    Response {
-        id,
-        outcome: Outcome::Error(error),
-    }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|e| e.into_inner())
+    ErrorResponse::new(kind, message).with_hint(hint)
 }
 
 /// Percent-encode a path segment.
@@ -497,7 +477,7 @@ impl RemoteBackend {
                 _ => Ok(response),
             }
         });
-        result.unwrap_or_else(|error| error_reply(id, error))
+        result.unwrap_or_else(|error| Response::error(id, error))
     }
 
     fn post(
@@ -609,7 +589,7 @@ impl RemoteBackend {
     ) -> Response {
         let (status, body) = match self.read_reply(result, write) {
             Ok(reply) => reply,
-            Err(err) => return error_reply(id, err),
+            Err(err) => return Response::error(id, err),
         };
         match serde_json::from_str::<Response>(&body) {
             Ok(mut response) => {
@@ -625,7 +605,7 @@ impl RemoteBackend {
                 response.id = response.id.or(id);
                 response
             },
-            Err(err) => error_reply(id, self.foreign(status, &body, err)),
+            Err(err) => Response::error(id, self.foreign(status, &body, err)),
         }
     }
 
@@ -1008,7 +988,7 @@ impl Backend for RemoteBackend {
         let body = match serde_json::to_string(&request) {
             Ok(body) => body,
             Err(err) =>
-                return error_reply(
+                return Response::error(
                     id,
                     error(
                         ErrorKind::Internal,
@@ -1491,11 +1471,7 @@ pub mod unix {
         },
     };
 
-    /// The uid of this process.
-    pub fn current_uid() -> u32 {
-        // SAFETY: getuid has no preconditions and cannot fail.
-        unsafe { libc::getuid() }
-    }
+    pub use crate::util::unix::current_uid;
 
     /// Refuse a socket that is not a socket or not owned by `uid` (a
     /// socket planted by another user), before connecting to it.

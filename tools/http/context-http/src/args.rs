@@ -11,6 +11,8 @@ use std::{
     time::Duration,
 };
 
+use context_api::connect::parse_duration;
+
 use crate::{
     ServerConfig,
     DEFAULT_ADDR,
@@ -134,23 +136,6 @@ pub fn parse_save(text: &str) -> Result<SaveArg, String> {
                 "invalid save policy '{text}': expected on-read, interval=30s or manual"
             )),
         },
-    }
-}
-
-pub(crate) fn parse_duration(text: &str) -> Result<Duration, String> {
-    let split = text
-        .find(|c: char| !c.is_ascii_digit())
-        .unwrap_or(text.len());
-    let (number, unit) = text.split_at(split);
-    let number: u64 = number
-        .parse()
-        .map_err(|_| format!("invalid duration '{text}'"))?;
-    match unit {
-        "ms" => Ok(Duration::from_millis(number)),
-        "" | "s" => Ok(Duration::from_secs(number)),
-        "m" => Ok(Duration::from_secs(number * 60)),
-        "h" => Ok(Duration::from_secs(number * 3600)),
-        _ => Err(format!("invalid duration '{text}': use ms, s, m or h")),
     }
 }
 

@@ -28,7 +28,6 @@ use std::{
     io::{
         IsTerminal,
         Read,
-        Write,
     },
     path::Path,
     process::ExitCode,
@@ -42,6 +41,7 @@ use clap::{
     parser::ValueSource,
 };
 use context_api::{
+    ApiError,
     Command,
     CommandResult,
     Connection,
@@ -342,7 +342,7 @@ fn prepare(
                 command: Command::Render {
                     graph: a.graph.clone(),
                     format: show_format.into(),
-                    root: a.root.as_deref().map(vertex_ref),
+                    root: a.root.as_deref().map(VertexRef::parse),
                     depth: a.depth,
                     gate: Gate {
                         max_vertices: a.max_vertices,
@@ -363,7 +363,7 @@ fn prepare(
         },
         CliCommand::Vertex(a) => simple(Command::Vertex {
             graph: a.graph.clone(),
-            vertex: vertex_ref(&a.vertex),
+            vertex: VertexRef::parse(&a.vertex),
             limits: Limits {
                 limit: a.limit,
                 label_width: a.label_width,
@@ -441,15 +441,6 @@ fn read_inputs(
         ));
     }
     input::resolve(&sources, &args.options(), stdin)
-}
-
-/// `#123` is an index, anything else is text.
-fn vertex_ref(vertex: &str) -> VertexRef {
-    vertex
-        .strip_prefix('#')
-        .and_then(|index| index.parse().ok())
-        .map(VertexRef::Index)
-        .unwrap_or_else(|| VertexRef::Text(vertex.to_string()))
 }
 
 /// Native `.ctx` bytes (by magic) or a v3 interchange JSON document.
@@ -559,7 +550,7 @@ fn write_outputs(
             if !content.ends_with('\n') {
                 content.push('\n');
             }
-            write_atomic(path, content.as_bytes())
+            write_output(path, content.as_bytes())
         },
         (
             Post::Export { output: Some(path) },
@@ -576,38 +567,21 @@ fn write_outputs(
                         })?,
                 ExportFormat::InterchangeV3 => export.data.clone().into_bytes(),
             };
-            write_atomic(path, &bytes)
+            write_output(path, &bytes)
         },
         _ => Ok(()),
     }
 }
 
-/// Write via a temporary sibling file and rename.
-fn write_atomic(
+/// Writes an output file atomically; the error texts are the CLI's.
+fn write_output(
     path: &Path,
     bytes: &[u8],
 ) -> Result<(), CliError> {
-    let io = |e: std::io::Error| {
-        CliError::io(format!("cannot write '{}': {e}", path.display()))
-    };
-    let name = path.file_name().ok_or_else(|| {
-        CliError::invalid(format!("invalid output path '{}'", path.display()))
-    })?;
-    let tmp = path.with_file_name(format!(
-        ".{}.tmp{}",
-        name.to_string_lossy(),
-        std::process::id()
-    ));
-    let result = (|| {
-        let mut file = fs::File::create(&tmp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        fs::rename(&tmp, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    result.map_err(io)
+    context_api::store::file::write_atomic(path, bytes).map_err(|err| match err {
+        ApiError::Io(e) => CliError::io(format!("cannot write '{}': {e}", path.display())),
+        _ => CliError::invalid(format!("invalid output path '{}'", path.display())),
+    })
 }
 
 #[cfg(test)]
@@ -718,13 +692,6 @@ mod tests {
             labels_and_texts(&prepared.command),
             [("piped".to_string(), Some("<stdin>".to_string()))]
         );
-    }
-
-    #[test]
-    fn vertex_refs() {
-        assert_eq!(vertex_ref("#12"), VertexRef::Index(12));
-        assert_eq!(vertex_ref("#x"), VertexRef::Text("#x".into()));
-        assert_eq!(vertex_ref("abc"), VertexRef::Text("abc".into()));
     }
 
     #[test]

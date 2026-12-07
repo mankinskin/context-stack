@@ -82,6 +82,7 @@ use crate::{
     },
     control::DaemonInfo,
     daemon::DaemonPaths,
+    util::sync::lock,
 };
 
 /// How long a client waits for a daemon to start or to answer.
@@ -279,10 +280,6 @@ pub struct Connection {
 }
 
 type ChannelHandler = Arc<Mutex<Box<dyn FnMut(Event) + Send>>>;
-
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 impl fmt::Debug for Connection {
     fn fmt(
