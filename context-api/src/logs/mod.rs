@@ -5,6 +5,9 @@
 //! variants.
 
 mod cleanup;
+pub mod jq;
+pub mod log_parser;
+pub mod tracing_capture;
 #[cfg(test)]
 mod tests;
 

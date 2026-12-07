@@ -31,13 +31,14 @@ pub mod types;
 pub mod util;
 
 #[cfg(feature = "logs")]
-pub mod jq;
-#[cfg(feature = "logs")]
-pub mod log_parser;
-#[cfg(feature = "logs")]
 pub mod logs;
+// The log tooling keeps its paths from before `logs/`.
 #[cfg(feature = "logs")]
-pub mod tracing_capture;
+pub use self::logs::{
+    jq,
+    log_parser,
+    tracing_capture,
+};
 
 // The modules of the daemon side keep their paths from before `daemon/`.
 #[cfg(feature = "client")]
