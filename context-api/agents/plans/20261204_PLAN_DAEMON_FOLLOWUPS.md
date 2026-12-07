@@ -449,7 +449,7 @@ disjoint files and may run in parallel.
 | F4 | 4 | G3 | `Host::rename_tenant`; `/v1/mcp` renames on `initialize`. | `context-api/src/daemon/host/tenants.rs` (registry only), `context-http/src/mcp/`, tests | Sonnet 5.5 |
 | M | after F4 | — | Fix the findings of the daemon plan's manual check (§9 there); one task per finding, appended here (M1–M3, §5.1). | as found | by finding |
 | M1 | M | §9 step 11 | Queued read: no fake read progress while waiting (§5.1). | `context-mcp/src/server/progress.rs` (`forward_progress`, `Observed`), tests | Sonnet 5.5 |
-| M2 | M | §9 step 13 | "loading graph" progress for every graph tool (§5.1). | `context-api/src/daemon/host/execute.rs` (`ensure_loaded`), `context-mcp/src/server/` (tool handlers in `tools.rs`, `wait_text` in `progress.rs`), `context-api/src/progress/text.rs` (`Loading` text, shared by CLI and MCP), tests | Sonnet 5.5 |
+| M2 | M | §9 step 13 | "loading graph" progress for every graph tool (§5.1). | `context-api/src/daemon/host/execute.rs` (`ensure_loaded`), `context-mcp/src/server/tools.rs` (tool handlers), `context-api/src/progress/text.rs` (`Loading` text, shared by CLI and MCP), tests | Sonnet 5.5 |
 | M3 | M | §9 step 19 | Tenant names without a doubled kind; no `pid 0` (§5.1). | `context-http/src/mcp/names.rs` (tenant name), `context-cli/src/daemon/status.rs` (status line), tests | Haiku 5.5 |
 | DOC | last | all | READMEs, `04_CLIENT_SHELL.md`, `05_MCP.md`: tenant end, the limit, tenant names, one token per client, `?token=` removal, build cleanup. Mark this plan done and update INDEX. | docs only | Haiku 5.5 |
 
@@ -494,7 +494,8 @@ Fix: (a) every graph tool takes `Meta` and `Peer` and passes
 `ProgressTarget::new`; (b) the loading request sends `Wait { reason:
 Loading, holder: None, eta: file size / load rate }` before
 `session.load` and `WaitEnd` after it (through the same `Waiter`), and
-`wait_text`/the CLI text show it as "loading graph test (24 MB, ~4s)". Tests:
+the shared `wait_text` (`context-api/src/progress/text.rs`, used by CLI and
+MCP) shows it as "loading graph test (24 MB, ~4s)". Tests:
 a host test that a request loading a closed graph gets `Wait(Loading)` and
 `WaitEnd`; a context-mcp test that `context_search` with a progress token
 forwards a wait.
