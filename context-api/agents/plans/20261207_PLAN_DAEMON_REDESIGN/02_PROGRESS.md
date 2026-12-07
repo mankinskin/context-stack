@@ -1,162 +1,164 @@
-# 02 — Progress: work estimates, blocking, one event
+# 02 — Progress: cost models, blocking, one event
 
 ## 1. Today (what is replaced)
 
 | Piece | Where | Replaced by |
 |-------|-------|-------------|
-| `ReadPlan`, `plan_read` (mirror of the reader's split) | `context-api/src/progress/mod.rs`; used by `daemon/host/{cost,admission,state}.rs`, `context-cli/src/{run,progress,backend/remote}.rs` | item sizes from the reader's signals (§3) |
-| `ProgressTracker` (chars, window rate, cost exponent fit, displayed-ETA anchor, `round_eta`) | `context-api/src/progress/{tracker,estimate}.rs`; run in the daemon (queue estimates), the CLI and MCP | one `WorkTracker` per request in `context-daemon` (§4) |
-| `Cost { Zero, Chars, Save, Unknown }`, `Rates { load, save, read }` in memory | `daemon/host/cost.rs` | `Work` and `Rates` with a model for every command (§4) |
-| `read_progress` (chars), `wait`, `wait_end` events | `context-api/src/event.rs` | `progress` event (§5) |
-| `WaitReason::Loading` for requests waiting on another's load; nothing for the loading request (M2) | `daemon/host/execute.rs` (`ensure_loaded`) | phase `loading` for both (O7) |
+| `ReadPlan`, `plan_read` (mirror of the reader's split) | `context-api/src/progress/mod.rs`; used by `daemon/host/{cost,admission,state}.rs`, `context-cli/src/{run,progress,backend/remote}.rs` | the request's char total at admission, item sizes from the reader's `Items` signal (§3) |
+| `ProgressTracker` (window rate, cost exponent fit, displayed-ETA anchor, `round_eta`) | `context-api/src/progress/{tracker,estimate}.rs`; run in the daemon, the CLI and MCP | one `WorkTracker` per request in `context-daemon` (§4); the fit moves into `CostCurve` |
+| `Cost { Zero, Chars, Save, Unknown }`, `Rates { load, save, read }` | `daemon/host/cost.rs` | `Work` with a `CostCurve` per kind and graph (§4) |
+| `read_progress`, `wait`, `wait_end` events | `context-api/src/event.rs` | `progress` event (§5) |
+| Loading request sends nothing; requests on its load get `wait(loading)` (M2) | `daemon/host/execute.rs` (`ensure_loaded`) | phase `loading` for the loader, `blocked(loading)` for the others (D7) |
 | MCP forwarder counting waits + chars (M1) | `context-mcp/src/server/progress.rs` | elapsed/total mapping (§6) |
-| Time text in four places, one rounding | `util::time::approx`, `progress/estimate.rs` `round_eta`, CLI `progress/line.rs` `elapsed`, `daemon/status.rs` `duration`, MCP `eta_text` | `context_api::display` (§7) |
+| Time text in four places, one rounding | `util::time::approx`, `round_eta`, CLI `progress/line.rs` `elapsed`, `daemon/status.rs` `duration`, MCP `eta_text` | `context_api::display` (§7) |
 
 ## 2. Terms
 
-- **Request work:** everything the daemon does for one request after
-  admission: load the graph if needed, run the command (read, query, …),
-  save if the command saves. It is a sequence of **phases**.
-- **Phase:** `starting` (client side, O8), `loading`, `reading`, `running`
-  (non-read commands), `saving`. Each phase has bytes (done/total) when it
-  processes bytes, and an estimated duration.
-- **Blocked:** time before or between phases in which another request, an
-  exclusive lease or a close holds the request up. It has a reason, a
-  holder, a queue position and an estimated remaining time — the remaining
-  time of the work it waits for.
-- **Remaining time** of a request = remaining blocked time + remaining time
-  of the current phase + estimates of the later phases. **Total** = elapsed
-  + remaining.
+- **Work** of a request: everything the daemon does for it after
+  admission, as a sequence of **phases**: `loading`, `reading`, `running`,
+  `saving`. Before the request reaches the daemon, the client may show
+  `starting` (D14).
+- **Blocked:** time in which another request, an exclusive lease or a
+  close holds the request up. Reasons: `writer_queue`, `exclusive_lease`,
+  `lease_upgrade`, `closing`, `file_lock`, `loading` (another request
+  loads the graph). It has a holder, a queue position and a remaining
+  time — the remaining time of the work it waits for.
+- **Remaining** = remaining blocked time + remaining time of the current
+  phase + estimates of the later phases. **Total** = elapsed + remaining.
 
-## 3. Reader signals in bytes (C1)
+## 3. Reader signals (B1)
 
-- `context-api/src/ops/read.rs` (or `context-daemon` after B1) reports
-  reader progress to a callback as `ReadSignal`s instead of building
-  `Event`s:
-  - `Items { items: [(label, bytes)] }` once at the start, after the
-    request's inputs are split — the reader's own split, not a mirror;
-  - `Item { index }` when an item starts;
-  - `Bytes { done }` throttled (today's 100 ms), the byte offset in the
-    request, computed from the reader's char position by advancing a
-    `char_indices` cursor (linear over the text, no second pass);
-  - `Saving` when the read starts saving.
-- Byte totals of a request are known at admission (texts arrive as
-  strings; `Input::File` is resolved by the client), so admission can
-  estimate the read before it starts.
+`ops/read.rs` (in `context-daemon` after A8) reports to a callback instead
+of building `Event`s:
 
-## 4. Work model (C2, in `context-daemon/src/work/`)
+- `Items { items: [(label, chars)] }` once, after the inputs are split —
+  the reader's own split;
+- `Item { index }` when an item starts;
+- `Chars { done }` throttled (100 ms, as today), chars of the request;
+- `Saving` when the read starts saving.
+
+Until C1 the daemon turns these into today's `read_progress` events, so
+clients keep working between the phases. If Q1 chooses bytes, `Chars`
+also carries the byte offset (a `char_indices` cursor advanced with the
+reader, linear).
+
+## 4. Cost models (B2–B4, `context-daemon/src/work/`)
 
 ```rust
 enum Phase { Loading, Reading, Running, Saving }
+enum Kind { Load, Save, Read, Search, Vertex, Render, Info, Inputs, List, New, Delete, … }
 
-struct Work {            // built at admission, for every command
-    phases: Vec<PhaseCost>,
+struct CostCurve {         // t ≈ c·xᵖ over a size measure x, fitted from samples
+    c: f64, p: f64,        // defaults per Kind until fitted
+    samples: …,            // bounded, newest first
 }
-struct PhaseCost {
-    phase: Phase,
-    bytes: u64,          // 0 for phases without a byte measure
-    kind: CostKind,      // which rate/history applies
+struct Models {            // per graph: one CostCurve per Kind
+    curves: HashMap<Kind, CostCurve>,
 }
-enum CostKind { Load, Read, Save, Query(QueryKind), Fixed(Duration) }
+struct Work { phases: Vec<(Phase, Kind, Size)> }   // built at admission
 ```
 
-| Command | Phases |
-|---------|--------|
-| `read`, `create` | `loading` (if not loaded, graph file bytes), `reading` (input bytes), `saving` (graph file bytes, if the save policy saves) |
-| `search`, `vertex`, `render`, `info`, `inputs`, `list`, … | `loading` (if needed), `running` (history per graph and kind, O5) |
-| `save`, `close` | `loading` (no), `saving` (file bytes) |
-| `open` | `loading` |
-| `new`, `delete` | `running` (`Fixed`, measured history; default a few ms) |
+- **One fitter for every kind** (D9): least squares of `ln t` over `ln x`,
+  `p` clamped to `[1, 3.5]` for reads and `[0, 3.5]` otherwise; the
+  code of today's exponent fit (`progress/tracker.rs` `exponent`) moves
+  here and is generalized. With a constant size measure the fit reduces to
+  a moving average of `t`.
+- **Size measure per kind:**
 
-- **No `Unknown`.** Every `CostKind` has a default rate or duration before
-  the first measurement (constants in `work/defaults.rs`, documented with
-  how they were measured, O5).
-- **Rates** (`work/rates.rs`) per graph: load and save bytes/s, read cost
-  (O3: rate, or the fitted `c`, `p` per item), query durations per kind as
-  moving averages. Updated after every phase from the measured duration.
-  Kept per O4.
-- **`WorkTracker`** (`work/tracker.rs`), one per admitted request: the
-  phase list, the current phase with its start time and bytes done (from
-  `ReadSignal`s and load/save hooks), and `remaining(now)` =
-  current phase estimate (live: bytes left ÷ live rate blended with
-  history, or the fit of O3) + later phases from `Rates`.
-- **Blocked estimates** use the same trackers: blocked behind a writer =
-  that writer's `remaining(now)` + the full work estimate of every
-  request ahead in the queue; behind an exclusive lease = the holder's
-  running work, else the lease's expiry; behind a close = the close's
-  remaining work. Never `None`.
-- `status` (`QueueEntry.eta_ms`), `GraphBusy.eta_ms` and the
-  `ApiError::Busy` estimate read the same trackers.
+  | Kind | Phase | x |
+  |------|-------|---|
+  | Load, Save | loading, saving | graph file bytes |
+  | Read | reading | chars of the item (the curve restarts per item, D8); the request's items are summed |
+  | Search | running | query chars (graph size is constant per graph) |
+  | Vertex, Render, Info, Inputs, List | running | the requested size (`limit`, depth, …) where the command has one, else 1 |
+  | New, Delete, Open, Close | running/saving | 1 (moving average) |
 
-## 5. The `progress` event (C3)
+- **Live refinement of a read:** during an item, the current item's
+  remaining time comes from the item's own checkpoints (today's
+  log-spaced checkpoints and extrapolation limit of 5×), and the curve of
+  the graph is updated when the item ends.
+- **Defaults:** constants in `work/defaults.rs` per kind, measured once on
+  the oracle fixtures and documented with the measurement; later replaced
+  by functions derived from records and the algorithms' complexity
+  (README §6).
+- **`WorkTracker`**, one per admitted request: phases, current phase with
+  start time and amount done, `remaining(now)`.
+- **Blocked estimates (B3):** behind a writer = the writer's
+  `remaining(now)` + the full work estimates of the requests ahead; behind
+  an exclusive lease = the holder's running work, else the lease's
+  expiry; behind a close = the close's remaining work; behind a load =
+  the load's remaining time. Never `None`. `status` (`QueueEntry.eta_ms`),
+  `GraphBusy.eta_ms` and the `Busy` error read the same trackers.
+- **Debug records (B4, `cfg(debug_assertions)` only):** after every phase
+  the daemon appends `{time, graph, kind, x, seconds, c, p}` as one JSON
+  line to `measurements.jsonl` in the store's daemon directory
+  (`DaemonPaths`, mode `0600`); estimates never read it. Release builds
+  write nothing.
+
+## 5. The `progress` event (C1)
 
 ```rust
 Event::Progress {
     request_id: Option<u64>,
     graph: String,
-    phase: ProgressPhase,          // starting | blocked | loading | reading | running | saving
-    elapsed_ms: u64,               // since the request was received (client: since sent)
-    remaining_ms: u64,             // whole request, blocked time included
-    bytes: Option<ByteProgress>,   // { done, total } of the current phase
-    item: Option<ItemProgress>,    // reading: { index, count, label }
-    blocked: Option<Blocked>,      // phase == blocked: { reason, holder, position }
+    phase: ProgressPhase,       // starting | blocked | loading | reading | running | saving
+    elapsed_ms: u64,            // since the daemon received the request
+    remaining_ms: u64,          // whole request, blocked time included
+    amount: Option<Amount>,     // { done, total, unit } of the current phase (Q1)
+    item: Option<ItemProgress>, // reading: { index, count, label }
+    blocked: Option<Blocked>,   // phase == blocked: { reason, holder, position }
 }
 ```
 
-- `BlockReason`: `writer_queue`, `exclusive_lease`, `lease_upgrade`,
-  `closing`, `file_lock`. `loading` and `daemon_start` are no longer
-  reasons (phases instead, O7, O8).
-- Sent by the daemon to the request's sink (or its tenant's channels, as
-  today) at the start of every phase, on every change of the blocking
-  reason or position, and every `progress_interval` (O6, a `HostTiming`
-  field) while the request is admitted or blocked — one timer thread per
-  `Host` walks the active trackers.
-- No `wait_end`: the next `progress` event (another phase) or the
-  response ends a blocked phase.
-- `GraphBusy` stays (sent to the other leaseholders) with `eta_ms` from
-  the work model.
-- Protocol: O2. TypeScript bindings regenerated (`packages/context-types`).
+- Sent to the request's sink (or its tenant's channels, as today) at every
+  phase change, at every change of the blocking reason or position, and
+  every `HostTiming::progress` (1 s) — one timer thread per `Host` walks
+  the active trackers.
+- No `wait_end`: the next event or the response ends a phase.
+- `GraphBusy` stays (to the other leaseholders) with `eta_ms` from the
+  models.
+- Protocol 1 (D16): additive; receivers map unknown events to `Unknown`.
+  TypeScript bindings regenerated (`packages/context-types`).
 
-## 6. Clients (C4)
+## 6. Clients (C2)
 
-- **Shared view** (`context_api::progress::ProgressView`): the last
-  `progress` event plus its receive time; `at(now)` returns elapsed
-  (`elapsed_ms + (now − received)`) and remaining
-  (`remaining_ms − (now − received)`, not below 0). Uses the client's own
-  clock only, so clock skew between daemon and client does not matter.
-  This is the only client-side progress logic.
-- **CLI** (`context-cli/src/progress/`): redraws `ProgressView::at(now)`
-  every tick on a terminal; in line mode prints each phase change and each
-  blocked reason once. Same text as MCP (§7).
-- **MCP** (`context-mcp/src/server/progress.rs`): for each `progress`
-  event, one notification with `progress` = elapsed seconds (`f64`, ms
+- **`context_api::progress::ProgressView`** — the only client-side
+  progress logic: the last event plus its receive time; `at(now)` gives
+  elapsed (`elapsed_ms + (now − received)`) and remaining
+  (`remaining_ms − (now − received)`, not below 0). Only the client's
+  clock is used.
+- **`starting`** (D14): `connect` emits `progress` events with phase
+  `starting` to the caller's sink while it waits for a daemon it started,
+  with a default start estimate.
+- **CLI:** redraws `ProgressView::at(now)` every tick on a terminal; in
+  line mode prints each phase change and blocking reason once. One request
+  per read (A9), so no group mapping.
+- **MCP:** per event one notification: `progress` = elapsed seconds (ms
   precision), `total` = elapsed + remaining seconds, `message` =
   `display::progress_text`. Elapsed grows between events, so `progress`
-  increases as the MCP specification requires; no counters or offsets.
-  Every graph tool passes its progress target (A7).
+  increases as the MCP specification requires.
 - **WebSocket / viewer:** the event as is.
-- Batches (a CLI `read` sent as several requests, `backend/remote.rs`): O10.
+- **Older daemon** without `progress` events: Q2.
 
-## 7. Display (A3, extended in C4)
+## 7. Display (A3, extended in C2)
 
-- New module `context_api::display` (`context-api/src/display/`):
-  - `time.rs`: `duration_text(Duration)` — exact (`45s`, `2m 03s`,
-    `1h 02m 03s`, sub-second as `0.4s`); replaces `util::time::approx`,
-    the CLI's `elapsed` and status `duration`, MCP's `eta_text`.
-    `round_eta` is deleted.
-  - `progress.rs` (C4): `progress_text(&ProgressView, now)` — e.g.
-    `reading 2/5 chapter-02.txt · 3.1 of 12.0 MB · 1m 04s left`,
-    `loading graph test · 24.0 of 24.0 MB · 2s left`,
-    `blocked on test: write by mcp-http:laptop:VS Code · 1 ahead · 41s left`.
-  - `holder.rs`: `holder_text` (moved from `progress/text.rs`).
-  - bytes text (`24.0 MB`) once, used by status and progress.
-- Until C4, `wait_text` moves to `display/` unchanged (A3) so all text
-  lives in one module.
+`context_api::display` (`context-api/src/display/`):
+
+- `time.rs`: `duration_text(Duration)`, exact (`0.4s`, `47s`, `2m 03s`,
+  `1h 02m 03s`); replaces `util::time::approx`, the CLI's `elapsed` and
+  status `duration`, MCP's `eta_text`; `round_eta` is deleted (A3).
+- `holder.rs`: `holder_text`; `wait.rs`: today's `wait_text` until C3
+  removes it (A3 moves both here, `pub use` at the old paths).
+- `amount.rs`: `12.0 MB`, `3.1M chars` (C2).
+- `progress.rs` (C2): `progress_text(&ProgressView, now)`, e.g.
+  `loading graph test · 18.2 of 24.0 MB · 1s left`,
+  `reading 2/5 chapter-02.txt · 3.1M of 12.0M chars · 1m 04s left`,
+  `blocked on test: write by mcp-http:laptop:VS Code · 1 ahead · 41s left`.
 
 ## 8. How the findings are resolved
 
 | Finding | Resolved by |
 |---------|-------------|
-| M1 fake read progress while queued | C3/C4: a blocked request sends `phase: blocked` events; MCP maps elapsed/total, no offsets. Regression test: a blocked read's notifications all say `blocked` until the writer ends, `progress` strictly increases, `total` ≥ `progress`. |
-| M2 no "loading graph" progress | A7 (every tool forwards progress) + C3 (`loading` phase for the loading request and for requests on the same load). Regression tests: a request on a closed graph gets a `loading` event with the file's bytes; `context_search` with a progress token forwards it. |
+| M1 fake read progress while queued | C1/C2: a blocked request sends `blocked` events; MCP maps elapsed/total, no offsets. Test: a blocked read's notifications all say `blocked` until the writer ends, `progress` strictly increases, `total ≥ progress`. |
+| M2 no "loading graph" progress | A7 (every tool forwards progress) and C1 (`loading` for the loader, `blocked(loading)` for the others). Tests: a request on a closed graph gets `loading` with the file's bytes; a concurrent one gets `blocked` with reason `loading`; `context_search` with a progress token forwards both. |
 | M3 doubled kind, `pid 0` | A1 |

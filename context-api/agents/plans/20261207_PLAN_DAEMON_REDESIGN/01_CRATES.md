@@ -32,22 +32,25 @@ context-mcp ──┐          │          │  routes, listeners, tokens, /v1/
               │          │          ├──► context-mcp (tool handlers for /v1/mcp)
               ▼          ▼          ▼
            context-api ◄──────── context-daemon (Host: tenants, leases,
-   (protocol, client, connect,       admission, blocking, work estimates,
-    display, paths, progress view)   progress events; with O1(b) also
-                                      Session, ops, store, logs)
+   (protocol, client, connect,       admission, blocking, cost models,
+    display, paths, progress view;   progress events; Session, ops,
+    no graph crates)                 store, logs; acceptance suite)
+                                          │
+                                          ▼
+                                   context-trace/search/insert/read
 ```
 
 | Crate | Role | Depends on |
 |-------|------|-----------|
-| `context-api` | Protocol (`Request`, `Response`, `Command`, `Control`, `Event`), the `Backend` trait, the client (`RemoteBackend`, `connect`), daemon paths, the display module, the client-side progress view, test fixtures (`test-api`) | graph crates only for the types the protocol carries (O1) |
-| `context-daemon` (new, `context-daemon/`) | Hosting: `Host` and its backend, work estimates and rates, progress emission | `context-api` (and the graph crates) |
+| `context-api` | Protocol (`Request`, `Response`, `Command`, `Control`, `Event`), the `Backend` trait, the client (`RemoteBackend`, `connect`), daemon paths, the display module, the client-side progress view, test fixtures (`test-api`) | no graph crates (D1) |
+| `context-daemon` (new, `context-daemon/`) | Hosting (`Host` and its backend, cost models, progress emission) and graph access (`Session`, `ops`, `store`, `logs`, `ascii_graph`) | `context-api`, the graph crates |
 | `context-http` | The daemon process and network server: `daemon run`, `serve`, listeners, auth, routes, WebSocket, `/v1/mcp` | `context-daemon`, `context-api`, `context-mcp` |
 | `context-mcp` | MCP stdio server (`server/`) and its daemon backend (`backend/`, renamed from `client/`) | `context-api` |
 | `context-cli` | Commands, shell, display; starts `context-http daemon run` as a process | `context-api` |
 
 Rules:
 
-- Only `context-daemon` opens graphs (after B1 with O1(b), only it can).
+- Only `context-daemon` opens graphs; after A8 no other crate can.
 - Clients never construct `Host`, `HostBackend` or `Session`; the CLI guard
   test (`tools/cli/context-cli/tests/guard.rs`) is extended to the MCP
   crate's `src/` and to `context-daemon` types.
@@ -71,7 +74,23 @@ Rules:
   `context_daemon`.
 - No behaviour change; the host tests move along and keep their names.
 
-## 4. Pure CLI (A5)
+## 4. Graph access to `context-daemon` (A8)
+
+- Moves `context-api/src/{session,ops,store,logs,ascii_graph.rs,base64.rs}`
+  (and whatever only they use) and `context-api/tests/acceptance/**`
+  (with `tests/data`) to `context-daemon`. `store::file::write_atomic`,
+  the CLI's only use of these modules (`run/outputs.rs`), moves to
+  `context_api::util::file`.
+- `context-api/Cargo.toml` drops `context-trace`, `context-search`,
+  `context-read` and the `logs` feature's dependencies (`jaq-*`, `regex`,
+  `once_cell`) unless a remaining module needs them; `cargo tree -p
+  context-cli` and `-p context-mcp` show no graph crate afterwards.
+- Test fixtures that build graphs (`context_api::testing`) move to
+  `context_daemon::testing` (feature `test-api`); fixtures that only spawn
+  or address a daemon stay in `context-api`.
+- The guard test forbids `context_daemon` in the `src/` of clients.
+
+## 5. Pure CLI (A5)
 
 - Remove features `server` and `mcp` and the optional dependencies on
   `context-http`, `context-mcp`, `tokio` (if only these use it) and
@@ -93,11 +112,12 @@ Rules:
   `context-cli mcp`; the VS Code MCP config examples point to
   `context-mcp`.
 
-## 5. No in-process mode (A6)
+## 6. No in-process mode (A6)
 
-- `DaemonMode` keeps `Connect` and `Start` (`NAMES` = `["connect",
-  "start"]`); default `Start` (O9). `--daemon off|auto` are rejected by
-  clap with the list of values.
+- `DaemonMode` keeps `Connect` (never start) and `Start` (connect if the
+  daemon runs, else start it; D3); `NAMES` = `["connect", "start"]`;
+  default `Start` for the CLI, the shell and `context-mcp`. `--daemon
+  off|auto` are rejected by clap with the list of values.
 - Remove `connect/in_process.rs` (`InProcess`), `Route::InProcess` and the
   branches choosing it (`connect/mod.rs`, `connect/connection.rs`,
   `connect/reach/mod.rs`); `Lifetime` keeps only what remote connections
@@ -117,7 +137,30 @@ Rules:
 - Memory/doc update: the repository memory about `--daemon off|auto|…`
   routing is replaced when A6 lands.
 
-## 6. Rename (A2)
+## 7. One request per read (A9)
+
+- Today `execute_remote` (`context-cli/src/backend/remote.rs`) sends each
+  text above `STREAM_THRESHOLD` (1 MiB) as its own streamed request to
+  `/v1/graphs/{graph}/read` and the small ones together through
+  `/v1/execute`, then merges the reports.
+- New: one request per read. Small reads (all inputs together below the
+  threshold) go through `/v1/execute` as today. Larger reads use the read
+  route with a framed body that carries all inputs:
+  `Content-Type: application/x-context-inputs`, a JSON header line
+  `{"id", "split", "save", …, "inputs": [{"label", "chars", "bytes"}]}`
+  followed by the raw UTF-8 bytes of the inputs, in order. The daemon
+  checks each input's byte length and UTF-8 while streaming and runs one
+  `Command::Read`. The single-text body of today's route stays (additive,
+  protocol 1).
+- Limits: as today, each input may have at most `max_body` bytes
+  (64 MiB); the body is streamed, so there is no total limit. The
+  header's byte sizes are checked before the body is read (`413` with a
+  hint naming `--max-body`).
+- The CLI's group loop, `watch_group`, the request-id mapping and
+  `ProgressTracker::update_offset` are removed; one request id, one
+  progress stream.
+
+## 8. Rename (A2)
 
 `tools/mcp/context-mcp/src/client/` → `src/backend/` (`git mv`), module
 `client` → `backend`, doc comments say "the server's backend: a client of
