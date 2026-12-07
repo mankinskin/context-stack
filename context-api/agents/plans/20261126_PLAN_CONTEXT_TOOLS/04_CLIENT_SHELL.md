@@ -26,7 +26,7 @@ the CLI, the shell and `context-mcp`.
 
 ## 4.2 `Backend`
 
-`Backend` (`context-api/src/session.rs`) is the trait the front ends call:
+`Backend` (`context-api/src/session/backend.rs`) is the trait the front ends call:
 `execute`, and `execute_observed` for a request whose read progress and waits
 go to a sink. Its implementations are `Session` (in process) and
 `RemoteBackend` (`client` feature), which talks HTTP over TCP or over the
@@ -89,7 +89,7 @@ other> exit
 | Test | Asserts |
 |---|---|
 | `client_equivalence` | the stage-2 CLI integration suite runs twice: local and with `--server` against an in-test server; outputs (text and JSON) identical |
-| `tests/daemon.rs` | the `--daemon` modes: `auto` uses a running daemon and runs in process only without one; `connect` on a cold store fails with `daemon unavailable` and hints; a daemon that cannot start is an error, never a fallback |
+| `tests/daemon/` | the `--daemon` modes: `auto` uses a running daemon and runs in process only without one; `connect` on a cold store fails with `daemon unavailable` and hints; a daemon that cannot start is an error, never a fallback |
 | `client_files_are_local` | `read -f` with `--server` sends text; the server needs no `--allow-fs` |
 | `shell_script` | `context-cli shell < script.txt` (non-TTY mode reads commands line by line) produces the expected transcript, local and remote |
 | `shell_events` | two remote shells; a read in one produces a `graph_changed` line in the other |

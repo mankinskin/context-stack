@@ -60,8 +60,8 @@ All four tool crates compile (`cargo check -p context-api -p context-cli
 | Crate | What it provides | Backend dependency |
 |---|---|---|
 | `context-api` (≈13 k lines) | `Command` enum (≈45 variants, `#[serde(tag = "command")]`, `command.rs`), `execute` dispatcher (`commands/dispatch.rs`), `WorkspaceManager` with named workspaces under `.context-engine/<name>/` (`graph.bin` bincode, `metadata.json`, fs2 `.lock`, atomic tmp+rename, `workspace/persistence.rs`), atoms/patterns/insert/search/read commands, ASCII layered renderer (`ascii_graph.rs`), JSON/bincode export/import, graph compare, per-command tracing capture and JQ log queries (`tracing_capture.rs`, `logs.rs`, `jq.rs`), ts-rs bindings into `packages/context-types` | `context-trace/legacy` `Hypergraph<BaseGraphKind>`, `context-read::legacy`, `ngrams::parse_corpus_legacy` (`workspace/manager.rs:41`) |
-| `context-cli` | clap subcommands mirroring `Command` 1:1 (`src/main.rs`), rustyline REPL (`src/repl.rs`), text/JSON output (`src/output.rs`), integration tests incl. legacy oracle comparisons | `context-api` only (tests: legacy trace + ngrams) |
-| `context-mcp` | rmcp 0.14 stdio server with three tools: `execute` (any `Command` JSON), `help`, `workflow` (`src/server.rs`) | `context-api` |
+| `context-cli` | clap subcommands mirroring `Command` 1:1 (`src/main.rs`), rustyline REPL (`src/repl.rs`), text/JSON output (`src/output/`), integration tests incl. legacy oracle comparisons | `context-api` only (tests: legacy trace + ngrams) |
+| `context-mcp` | rmcp 0.14 stdio server with three tools: `execute` (any `Command` JSON), `help`, `workflow` (`src/server/`) | `context-api` |
 | `context-http` | axum 0.8: `POST /api/execute`, REST convenience routes, log REST routes, optional GraphQL, permissive CORS, static file fallback (`src/router.rs`) | `context-api` |
 
 Missing entirely:

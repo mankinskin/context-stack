@@ -253,6 +253,6 @@ Not yet: structured content / output schemas (the `Response` schema would add
 ## Tests
 
 ```bash
-cargo test -p context-mcp   # tests/tools.rs (in process); tests/daemon.rs runs the binary (context-http is built on demand)
+cargo test -p context-mcp   # tests/tools/ (in process); tests/daemon/ runs the binary (context-http is built on demand)
 npx @modelcontextprotocol/inspector cargo run -p context-mcp -- --store ./ctx-store   # manual
 ```

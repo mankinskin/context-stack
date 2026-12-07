@@ -1,6 +1,6 @@
 # Plan: code-quality refactoring of the transport crates
 
-**Date:** 2026-12-07 · **Status:** 📋 planned (decisions Q1–Q5 taken, §9) ·
+**Date:** 2026-12-07 · **Status:** ✅ done (2026-12-07, §8) ·
 **Scope:** `context-api`, `context-cli`, `context-http`, `context-mcp`
 (sources and tests) ·
 **Before:** M1–M3 of [20261204_PLAN_DAEMON_FOLLOWUPS](20261204_PLAN_DAEMON_FOLLOWUPS.md)
@@ -353,8 +353,11 @@ nothing visible; then the M tasks start.
 | Step | Commit | Result |
 |------|--------|--------|
 | S0 | (this commit) | Gate green at 268faa5: 406 tests pass, 1 ignored, in 30 suites (context-api 173 lib + 35 acceptance + 2 start_retry; context-cli 25 + 56 integration; context-http 1 + 80 integration; context-mcp 8 + 26 integration). 28 `.rs` files over 500 lines (§3.1 plus the six integration tests). |
+| S8 | 8569afe | Docs only, no code. Updated to the new layout: the follow-up plan's §2 (G1–G14), §2.2, §5 task files and §5.1 (M1–M3) and the §5.1 note; removed items (`build_id`, `deprecated_query_token`, `check_socket_dir`, `report_build_id`) point to their former folder and are marked removed. `context-mcp` and `context-cli` READMEs: `tests/tools.rs`, `tests/daemon.rs` → folders. 20261126 plan (README, 02_CLI, 04_CLIENT_SHELL, 05_MCP): `server.rs`, `output.rs`, `backend.rs`, `progress.rs`, `session.rs`, `tests/daemon.rs` → new paths. `context-api` and `context-http` READMEs name no moved file. Every repo-rooted path in the edited docs resolves. This plan: §8 and status; INDEX row. |
 
 Exceptions to R1:
+
+None: no `.rs` file in the four crates is over 500 lines. Ten files are between 400 and 500 lines (largest `context-api/src/ops/read.rs`, 496).
 
 ## 9. Decisions (2026-12-07)
 

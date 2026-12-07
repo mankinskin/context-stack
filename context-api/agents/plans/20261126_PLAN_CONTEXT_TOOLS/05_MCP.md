@@ -16,7 +16,7 @@ Part of [20261126_PLAN_CONTEXT_TOOLS](README.md). Depends on
 
 | Today | Fate |
 |---|---|
-| rmcp 0.14 stdio server (`src/server.rs`), `ContextServer { Arc<Mutex<WorkspaceManager>> }` | keep rmcp and stdio; state becomes `Box<dyn Backend + Send>` (local `Session` or remote) |
+| rmcp 0.14 stdio server (`src/server/`), `ContextServer { Arc<Mutex<WorkspaceManager>> }` | keep rmcp and stdio; state becomes `Box<dyn Backend + Send>` (local `Session` or remote) |
 | tool `execute` (any `Command` JSON) | keep as an escape hatch (`context_execute`), schema = `Request` |
 | tools `help`, `workflow` with hand-written help text (`server/help/*`, `workflow.rs`, ≈1 100 lines) | **replace** by typed tools whose JSON schemas (schemars) document themselves; keep a short `context_help` returning usage guidance |
 | `main.rs` bin | thin wrapper over `context_mcp::run(config)`; `context-cli mcp` calls the same function |

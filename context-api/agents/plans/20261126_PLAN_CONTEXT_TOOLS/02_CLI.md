@@ -14,7 +14,7 @@ Part of [20261126_PLAN_CONTEXT_TOOLS](README.md). Depends on
 |---|---|
 | `src/main.rs`: ≈45 clap subcommands mirroring legacy `Command` variants, explicit open/save per call | **rewrite**: the command set below; each one-shot command opens, executes and (for mutations) saves itself |
 | `src/repl.rs` (1 371 lines, rustyline) | **replaced** by `shell` in [stage 4](04_CLIENT_SHELL.md); reuse its rustyline setup, history file and completion |
-| `src/output.rs` | **rewrite**: text renderers per `CommandResult`, `--format json` = the `Response` JSON unchanged |
+| `src/output/` | **rewrite**: text renderers per `CommandResult`, `--format json` = the `Response` JSON unchanged |
 | `tests/integration/*` (atoms, dedup, legacy oracle, skill3 exploration) | **delete** legacy suites; new suites §2.6 |
 | `tests/common/graph_compare.rs` (legacy) | **delete**; use `positioned::diff` |
 
@@ -140,9 +140,9 @@ tools/cli/context-cli/src/
   main.rs          clap root, global flags, dispatch to backend
   args/            one module per command group: graph.rs, input.rs, search.rs, show.rs
   input.rs         INPUT resolution: args/files/dirs/stdin → Vec<Input::Text{label}>
-  backend.rs       trait Backend + LocalBackend (stage 4 adds RemoteBackend)
+  backend/         trait Backend + LocalBackend (stage 4 adds RemoteBackend)
   output/          text renderers per result type; json passthrough
-  progress.rs      stderr progress from read events
+  progress/        stderr progress from read events
 ```
 
 Input resolution reads files on the CLI side and always sends

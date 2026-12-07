@@ -449,7 +449,7 @@ cargo test -p context-cli
 Integration tests (`tests/`) run the binary against a temporary store with
 `assert_cmd`; `tests/client.rs` (client equivalence, `--server` only, shell,
 events, tokens) and `tests/mcp_proxy.rs` start `context-cli serve` child
-processes on ephemeral ports. `tests/daemon.rs` covers the `--daemon` modes,
+processes on ephemeral ports. `tests/daemon/` covers the `--daemon` modes,
 starting the daemon, the daemon host lookup, version and protocol checks,
 the socket owner check, the spawned daemon's environment, wait lines and the
 load-time hint; `tests/guard.rs` fails if a front end under `tools/*/src`
