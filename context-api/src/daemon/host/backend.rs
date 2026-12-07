@@ -1,0 +1,57 @@
+//! A host as a [`Backend`] of one caller.
+
+use super::{
+    Caller,
+    ExecOptions,
+    Host,
+};
+use crate::{
+    command::{
+        Request,
+        Response,
+    },
+    event::EventSink,
+    session::Backend,
+};
+
+impl Host {
+    /// A [`Backend`] executing as `caller` (for handlers written against
+    /// `Backend`, such as the MCP tools).
+    pub fn backend(
+        &self,
+        caller: Caller,
+    ) -> HostBackend {
+        HostBackend {
+            host: self.clone(),
+            caller,
+        }
+    }
+}
+
+/// [`Host::execute`] as one caller.
+#[derive(Clone)]
+pub struct HostBackend {
+    host: Host,
+    caller: Caller,
+}
+
+impl Backend for HostBackend {
+    fn execute(
+        &self,
+        request: Request,
+    ) -> Response {
+        self.host.execute(self.caller, request, &ExecOptions::default())
+    }
+
+    fn execute_observed(
+        &self,
+        request: Request,
+        on_event: EventSink,
+    ) -> Response {
+        let opts = ExecOptions {
+            wait_ms: None,
+            on_event: Some(on_event),
+        };
+        self.host.execute(self.caller, request, &opts)
+    }
+}

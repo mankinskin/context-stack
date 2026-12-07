@@ -17,16 +17,10 @@
 
 pub mod ascii_graph;
 mod base64;
-#[cfg(feature = "client")]
-pub mod client;
 pub mod command;
-#[cfg(feature = "client")]
-pub mod connect;
-pub mod control;
 pub mod daemon;
 pub mod error;
 pub mod event;
-pub mod host;
 mod ops;
 pub mod progress;
 pub mod session;
@@ -45,6 +39,16 @@ pub mod logs;
 #[cfg(feature = "logs")]
 pub mod tracing_capture;
 
+// The modules of the daemon side keep their paths from before `daemon/`.
+#[cfg(feature = "client")]
+pub use self::daemon::{
+    client,
+    connect,
+};
+pub use self::daemon::{
+    control,
+    host,
+};
 #[cfg(feature = "client")]
 pub use self::connect::{
     ConnectOptions,

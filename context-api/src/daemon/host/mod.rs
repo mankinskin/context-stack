@@ -1,0 +1,287 @@
+//! Tenants, leases and writer queues of a store daemon over one [`Session`].
+//!
+//! A [`Host`] is what the daemon drives: it registers tenants (`hello`),
+//! tracks their event channels and lifetime, keeps a lease table per graph
+//! (shared or exclusive, implicit or pinned), queues writers, closes and
+//! unloads graphs, and reports waits with estimates. The transport only
+//! maps credentials to a [`Caller`] and forwards requests and events.
+//!
+//! **Locking.** All coordination state (tenants, leases, queues, running
+//! requests) lives in one mutex, `Inner::state`, with one condition
+//! variable, `Inner::changed`. The mutex is held only for bookkeeping:
+//! never across a graph operation (load, query, read, save, unload), never
+//! while an event sink runs, and never while calling the [`Session`]. A
+//! request is first *admitted* under the mutex (a query joins `running`; a
+//! write takes a ticket in the graph's FIFO `queue` and becomes the
+//! graph's `writer` when granted), then runs without it, then is removed
+//! again under the mutex, which wakes all waiters. Queries therefore never
+//! wait for a running read (the session's own locks let them run
+//! concurrently), and writes run one at a time per graph.
+//!
+//! A waiter re-evaluates its condition under the mutex right before it
+//! sleeps on the condition variable, and every state change notifies all
+//! waiters, so no wakeup is lost; sleeps are also bounded by
+//! [`HostTiming::poll`] so expiries, deadlines and an injected clock are
+//! noticed. Exclusive operations (`close`, `delete`, overwrites) and
+//! lease upgrades go through the same queue: once such a ticket is first
+//! and no write runs, it *drains* (new requests of others wait, or get
+//! `Closed` for a close) until the running requests finish, and it is
+//! granted in the same critical section that checks that nothing runs, so
+//! no request can start between the exclusive grant and the operation.
+//!
+//! **Shutdown.** Every request enters the host as a *call* (recorded under
+//! the mutex). [`Host::begin_shutdown`] and [`Host::begin_idle_exit`] check
+//! the leases and calls of other tenants (or that nothing is loaded) and
+//! set `draining` in one critical section, so no lease or request slips in
+//! between; from then on new calls get `DaemonUnavailable`, while admitted
+//! ones, running or queued, finish ([`Host::wait_drained`]). Then
+//! [`Host::unload_all`] saves and unloads; a graph that fails to save stays
+//! loaded, and [`Host::end_shutdown`] admits requests again.
+//!
+//! **Event sinks** (`ExecOptions::on_event`, channel sinks of
+//! [`Host::open_channel`], `HostConfig::events`) run synchronously on the
+//! thread of a request, for example in the middle of a read. They must not
+//! block and must not call back into the [`Host`]: a sink that, say, closes
+//! the graph it gets events of would wait for the very request that runs
+//! it. A transport hands events to its own queue and sends them from
+//! another task. Debug builds assert that no host call comes from a sink.
+
+mod admission;
+mod backend;
+mod clock;
+mod cost;
+mod execute;
+mod guards;
+mod leases;
+mod lifecycle;
+mod state;
+mod status;
+mod tenants;
+#[cfg(test)]
+mod tests;
+mod wait;
+
+pub use self::{
+    backend::HostBackend,
+    clock::{
+        Clock,
+        HostTiming,
+        SystemClock,
+    },
+};
+
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        Condvar,
+        Mutex,
+    },
+    time::Duration,
+};
+
+use self::{
+    state::State,
+    wait::emit,
+};
+use crate::{
+    control::{
+        DaemonInfo,
+        Secret,
+    },
+    error::ErrorResponse,
+    event::{
+        Event,
+        EventSink,
+    },
+    session::{
+        Session,
+        SessionConfig,
+    },
+};
+
+/// Settings of a [`Host`].
+#[derive(Clone)]
+pub struct HostConfig {
+    pub timing: HostTiming,
+    /// Returned by `hello`.
+    pub daemon: DaemonInfo,
+    /// Requests one tenant may have waiting in writer queues; the next one
+    /// gets `Busy`.
+    pub max_queued_per_tenant: usize,
+    /// Receives every session event and every `graph_busy` (subscribers
+    /// that are not tenants). Must not block or call back into the host
+    /// (see the module docs).
+    pub events: Option<EventSink>,
+}
+
+impl HostConfig {
+    pub fn new(daemon: DaemonInfo) -> Self {
+        Self {
+            timing: HostTiming::default(),
+            daemon,
+            max_queued_per_tenant: 4,
+            events: None,
+        }
+    }
+}
+
+/// A registered tenant (opaque; obtained from [`Host::hello`] or
+/// [`Host::authenticate`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TenantId(u64);
+
+/// An open event channel of a tenant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ChannelId(u64);
+
+/// Who sends a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Caller {
+    /// No tenant secret: an implicit shared lease for the request only.
+    Anonymous,
+    Tenant(TenantId),
+}
+
+impl Caller {
+    fn tenant(self) -> Option<TenantId> {
+        match self {
+            Caller::Anonymous => None,
+            Caller::Tenant(tenant) => Some(tenant),
+        }
+    }
+}
+
+/// Options of one request.
+#[derive(Clone, Default)]
+pub struct ExecOptions {
+    /// Wait up to this long for locks held by others instead of failing
+    /// with `Busy` (a writer queues without it as long as needed, but gets
+    /// `Busy` at once while another tenant holds an exclusive lease).
+    pub wait_ms: Option<u64>,
+    /// Receives this request's events (read progress, `wait`, `wait_end`);
+    /// without it they go to the tenant's open event channels. Runs on the
+    /// request's thread: it must not block or call back into the host
+    /// (see the module docs).
+    pub on_event: Option<EventSink>,
+}
+
+impl ExecOptions {
+    fn with_wait(
+        &self,
+        wait_ms: Option<u64>,
+    ) -> Self {
+        Self {
+            wait_ms: wait_ms.or(self.wait_ms),
+            on_event: self.on_event.clone(),
+        }
+    }
+}
+
+/// Result of [`Host::hello`].
+#[derive(Debug, Clone)]
+pub struct Registration {
+    pub tenant: TenantId,
+    pub secret: Secret,
+    pub public_id: String,
+}
+
+/// What [`Host::reap`] ended.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Reaped {
+    /// Public ids of ended tenants.
+    pub tenants: Vec<String>,
+    /// Names of unloaded graphs.
+    pub unloaded: Vec<String>,
+    /// Graphs that stay loaded because saving them failed.
+    pub failed: Vec<(String, ErrorResponse)>,
+}
+
+struct Inner {
+    session: Session,
+    clock: Arc<dyn Clock>,
+    daemon: DaemonInfo,
+    max_queued: usize,
+    events: Option<EventSink>,
+    state: Mutex<State>,
+    changed: Condvar,
+}
+
+/// The tenants, leases and queues of a store daemon over its [`Session`].
+/// Cheap to clone; all clones share the state.
+#[derive(Clone)]
+pub struct Host {
+    inner: Arc<Inner>,
+}
+
+impl Host {
+    /// A host over a new session of `config`: graphs stay loaded and
+    /// exclusively file-locked until closed or idle (`keep_open`, no lease
+    /// mode).
+    pub fn new(
+        config: SessionConfig,
+        host: HostConfig,
+    ) -> Self {
+        Self::with_clock(config, host, Arc::new(SystemClock))
+    }
+
+    pub fn with_clock(
+        mut config: SessionConfig,
+        host: HostConfig,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
+        config.keep_open = true;
+        config.lease = false;
+        let inner = Arc::new_cyclic(|weak: &std::sync::Weak<Inner>| {
+            let mut session = Session::new(config);
+            let external = host.events.clone();
+            let weak = weak.clone();
+            session.set_event_sink(Arc::new(move |event: &Event| {
+                if let Some(sink) = &external {
+                    emit(sink, event);
+                }
+                if matches!(event, Event::GraphChanged { .. } | Event::Saved { .. })
+                    && let Some(inner) = weak.upgrade()
+                {
+                    inner.broadcast(event, None);
+                }
+            }));
+            Inner {
+                session,
+                clock,
+                daemon: host.daemon,
+                max_queued: host.max_queued_per_tenant,
+                events: host.events.clone(),
+                state: Mutex::new(State {
+                    timing: host.timing,
+                    next_id: 0,
+                    tenants: HashMap::new(),
+                    secrets: HashMap::new(),
+                    graphs: HashMap::new(),
+                    rates: HashMap::new(),
+                    draining: false,
+                    calls: HashMap::new(),
+                }),
+                changed: Condvar::new(),
+            }
+        });
+        Self { inner }
+    }
+
+    pub fn session(&self) -> &Session {
+        &self.inner.session
+    }
+
+    pub fn timing(&self) -> HostTiming {
+        self.inner.lock().timing.clone()
+    }
+
+    /// Change `graph-idle` at runtime (`configure`).
+    pub fn set_graph_idle(
+        &self,
+        graph_idle: Duration,
+    ) {
+        self.inner.lock().timing.graph_idle = graph_idle;
+        self.inner.changed.notify_all();
+    }
+}
