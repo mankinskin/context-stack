@@ -36,8 +36,9 @@ use context_api::{
         ProgressTracker,
         ReadPlan,
     },
-    store::GraphLocation,
 };
+
+use crate::store::GraphLocation;
 
 pub(super) struct Tenant {
     pub(super) secret: String,

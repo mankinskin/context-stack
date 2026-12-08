@@ -75,7 +75,7 @@ fn large_inputs_are_streamed_in_order() {
         let _ = stopped.await;
     }));
     let local = context_daemon::Host::new(
-        context_api::SessionConfig::new(dir.path().join("local")),
+        context_daemon::SessionConfig::new(dir.path().join("local")),
         context_daemon::HostConfig::this_process(),
     )
     .backend(context_daemon::Caller::Anonymous);

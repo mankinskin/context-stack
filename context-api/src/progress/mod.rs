@@ -30,11 +30,11 @@ use std::{
 };
 
 use crate::{
-    ops::read::split_each,
     types::{
         Input,
         Split,
     },
+    util::split::split_each,
 };
 
 /// A request id unlikely to collide with other clients' (process id in the

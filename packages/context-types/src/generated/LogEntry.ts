@@ -5,7 +5,7 @@ import type { AssertionDiff } from "./AssertionDiff";
  * A parsed log entry — the full representation with all fields.
  *
  * This is the canonical log entry type. The `LogEntryInfo` type in
- * `crate::types` is a simplified view for API responses.
+ * `context_api::types` is a simplified view for API responses.
  */
 export type LogEntry = { 
 /**

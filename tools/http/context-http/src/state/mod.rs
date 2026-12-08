@@ -34,7 +34,6 @@ use context_api::{
     DaemonSave,
     ErrorResponse,
     Event,
-    Session,
     PROTOCOL_VERSION,
 };
 use context_daemon::{
@@ -42,6 +41,7 @@ use context_daemon::{
     Host,
     HostConfig,
     HostTiming,
+    Session,
     TenantId,
 };
 use tokio::{

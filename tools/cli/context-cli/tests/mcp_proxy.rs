@@ -86,7 +86,7 @@ async fn mcp_proxy() {
 
     // The reference: the tools on a host of a local store in this process.
     let host = context_daemon::Host::new(
-        context_api::SessionConfig::new(local_dir.path()),
+        context_daemon::SessionConfig::new(local_dir.path()),
         context_daemon::HostConfig::this_process(),
     );
     let local = connect(ContextServer::with_backend(

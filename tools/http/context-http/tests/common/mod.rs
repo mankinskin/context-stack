@@ -10,6 +10,8 @@ use std::{
 use context_api::{
     Request,
     Response,
+};
+use context_daemon::{
     Session,
     SessionConfig,
 };

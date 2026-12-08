@@ -31,6 +31,8 @@ use context_api::{
     Outcome,
     Request,
     Response,
+};
+use context_daemon::{
     Session,
     store::{
         GraphStore,

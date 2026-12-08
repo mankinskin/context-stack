@@ -14,16 +14,18 @@ use common::Store;
 use context_api::{
     Command,
     CommandResult,
+    types::{
+        Input,
+        SavePolicy,
+        Split,
+    },
+};
+use context_daemon::{
     Session,
     SessionConfig,
     store::{
         GraphStore,
         OpenMode,
-    },
-    types::{
-        Input,
-        SavePolicy,
-        Split,
     },
 };
 use context_trace::positioned::diff;

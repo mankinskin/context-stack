@@ -8,7 +8,7 @@ use std::time::{
 };
 
 use common::*;
-use context_api::store::GraphStore;
+use context_daemon::store::GraphStore;
 use context_http::SaveArg;
 use reqwest::StatusCode;
 

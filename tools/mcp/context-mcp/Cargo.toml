@@ -2,7 +2,7 @@
 name = "context-mcp"
 version = "0.1.0"
 edition = "2024"
-description = "MCP server for context-engine graphs: typed tools over the context-api Session"
+description = "MCP server for context-engine graphs: typed tools over the store daemon"
 
 [lib]
 path = "src/lib.rs"

@@ -2169,23 +2169,8 @@ dependencies = [
 name = "context-api"
 version = "0.1.0"
 dependencies = [
- "ascii-dag",
- "bincode",
- "chrono",
- "context-read",
- "context-search",
- "context-trace",
- "crc32fast",
  "fs2",
- "jaq-core",
- "jaq-interpret",
- "jaq-std",
- "jaq-syn",
  "libc",
- "ngrams",
- "once_cell",
- "pretty_assertions",
- "regex",
  "schemars 1.2.1",
  "serde",
  "serde_json",
@@ -2226,8 +2211,31 @@ dependencies = [
 name = "context-daemon"
 version = "0.1.0"
 dependencies = [
+ "ascii-dag",
+ "bincode",
+ "chrono",
  "context-api",
+ "context-read",
+ "context-search",
+ "context-trace",
+ "crc32fast",
+ "fs2",
+ "jaq-core",
+ "jaq-interpret",
+ "jaq-std",
+ "jaq-syn",
+ "libc",
+ "ngrams",
+ "once_cell",
+ "pretty_assertions",
+ "regex",
+ "schemars 1.2.1",
+ "serde",
+ "serde_json",
  "tempfile",
+ "thiserror 2.0.18",
+ "tracing",
+ "ts-rs",
 ]
 
 [[package]]

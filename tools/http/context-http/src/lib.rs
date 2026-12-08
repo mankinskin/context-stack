@@ -2,7 +2,7 @@
 //!
 //! The server is the **store daemon**: one process per store directory
 //! keeps graphs open in one [`context_daemon::Host`] (a
-//! [`context_api::Session`] with tenants, leases and writer queues) and
+//! [`context_daemon::Session`] with tenants, leases and writer queues) and
 //! executes the same [`context_api::Request`]s as the CLI:
 //!
 //! - `POST /v1/execute` — any request, body and reply are the stage-1
@@ -50,8 +50,8 @@ use std::{
     time::Duration,
 };
 
-use context_api::{
-    ErrorResponse,
+use context_api::ErrorResponse;
+use context_daemon::{
     SaveMode,
     SessionConfig,
 };

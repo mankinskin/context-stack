@@ -95,10 +95,11 @@ use context_api::{
         Event,
         EventSink,
     },
-    session::{
-        Session,
-        SessionConfig,
-    },
+};
+
+use crate::session::{
+    Session,
+    SessionConfig,
 };
 
 /// Settings of a [`Host`].

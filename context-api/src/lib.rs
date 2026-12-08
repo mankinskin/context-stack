@@ -1,45 +1,34 @@
-//! `context-api` — the command API of the context stack.
+//! `context-api` — the protocol, client and display layer of the context
+//! stack, shared by every crate.
 //!
-//! Every tool (CLI, shell, HTTP/WebSocket server, MCP server) sends a
-//! [`Request`] to a [`Session`] (in process or through a server) and gets a
-//! [`Response`]. The session owns a store of graphs (`<store>/<name>.ctx`),
-//! reads text into them with `context_read::read` (the only mutation),
-//! searches them with `context-search`, and renders small graphs.
+//! Clients (CLI, shell, MCP server) send [`Request`]s to the store daemon
+//! through a [`Backend`] (see `connect`, feature `client`) and get a
+//! [`Response`]. The daemon (`context_daemon::Session`, hosted by
+//! `context-http`) executes them: it owns the store of graphs
+//! (`<store>/<name>.ctx`), reads text into them with `context_read::read`
+//! (the only mutation), searches them with `context-search`, and renders
+//! small graphs. This crate does not depend on the graph crates.
 //!
 //! ```text
 //! context-cli / shell ─┐
-//! context-http ────────┼──► Session::execute(Request) -> Response
-//! context-mcp ─────────┘          │
-//!                     context-read · context-search · context-trace
+//! context-mcp ─────────┴──► Request ──► context-http ──► context_daemon::Session::execute -> Response
+//!                                                              │
+//!                                          context-read · context-search · context-trace
 //! ```
 //!
 //! Plan: `agents/plans/20261126_PLAN_CONTEXT_TOOLS/`.
 
-pub mod ascii_graph;
-mod base64;
+pub mod backend;
 pub mod command;
 pub mod daemon;
 pub mod display;
 pub mod error;
 pub mod event;
-mod ops;
 pub mod progress;
-pub mod session;
-pub mod store;
 #[cfg(all(unix, feature = "test-api"))]
 pub mod testing;
 pub mod types;
 pub mod util;
-
-#[cfg(feature = "logs")]
-pub mod logs;
-// The log tooling keeps its paths from before `logs/`.
-#[cfg(feature = "logs")]
-pub use self::logs::{
-    jq,
-    log_parser,
-    tracing_capture,
-};
 
 // The modules of the daemon side keep their paths from before `daemon/`.
 #[cfg(feature = "client")]
@@ -58,6 +47,7 @@ pub use self::connect::{
     connect,
 };
 pub use self::{
+    backend::Backend,
     command::{
         Command,
         CommandResult,
@@ -111,12 +101,6 @@ pub use self::{
         plan_read,
         unique_request_id,
         wait_text,
-    },
-    session::{
-        Backend,
-        SaveMode,
-        Session,
-        SessionConfig,
     },
 };
 

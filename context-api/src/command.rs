@@ -1,7 +1,8 @@
 //! Commands, the request/response envelope and command results.
 //!
-//! Every transport (CLI, HTTP, WebSocket, MCP) sends a [`Request`] to
-//! [`crate::Session::execute`] and returns its [`Response`] unchanged.
+//! Every transport (CLI, HTTP, WebSocket, MCP) sends a [`Request`] to the
+//! daemon, which executes it (`context_daemon::Session::execute`), and
+//! returns its [`Response`] unchanged.
 //!
 //! JSON shapes:
 //! - request: `{"id": 1, "command": "search", "graph": "g", "query": "ab"}`

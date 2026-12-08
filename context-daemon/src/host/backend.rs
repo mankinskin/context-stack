@@ -6,12 +6,12 @@ use super::{
     Host,
 };
 use context_api::{
+    backend::Backend,
     command::{
         Request,
         Response,
     },
     event::EventSink,
-    session::Backend,
 };
 
 impl Host {

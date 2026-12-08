@@ -34,13 +34,13 @@ use context_api::{
     Request,
     Topic,
     client::RemoteBackend,
-    store::GraphStore,
     types::{
         Input,
         SavePolicy,
         Split,
     },
 };
+use context_daemon::store::GraphStore;
 use predicates::prelude::*;
 
 /// Output of one CLI run, normalized.

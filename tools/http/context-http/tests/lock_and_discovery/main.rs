@@ -44,10 +44,6 @@ use context_api::{
         BinaryIdentity,
         EXIT_ALREADY_RUNNING,
     },
-    store::{
-        GraphStore,
-        OpenMode,
-    },
     testing::{
         self,
         chmod,
@@ -60,6 +56,10 @@ use context_api::{
     },
     util::unix::current_uid,
     ErrorKind,
+};
+use context_daemon::store::{
+    GraphStore,
+    OpenMode,
 };
 use context_http::{
     Daemon,

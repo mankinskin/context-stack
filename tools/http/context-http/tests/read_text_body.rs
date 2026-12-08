@@ -4,7 +4,7 @@
 mod common;
 
 use common::*;
-use context_api::store::GraphStore;
+use context_daemon::store::GraphStore;
 use reqwest::StatusCode;
 use serde_json::{
     json,

@@ -19,9 +19,11 @@ use std::{
 
 use context_api::{
     Request,
+    command::DRY_RUN_REMOVED,
+};
+use context_daemon::{
     Session,
     SessionConfig,
-    command::DRY_RUN_REMOVED,
 };
 use context_daemon::{
     Caller,

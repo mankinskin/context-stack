@@ -16,8 +16,8 @@ use context_api::{
     ErrorKind,
     ErrorResponse,
     ListenerInfo,
-    SaveMode,
 };
+use context_daemon::SaveMode;
 
 use super::AppState;
 use crate::routes::error;

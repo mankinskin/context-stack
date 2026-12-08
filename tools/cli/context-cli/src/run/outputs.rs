@@ -143,7 +143,7 @@ fn write_output(
     path: &Path,
     bytes: &[u8],
 ) -> Result<(), CliError> {
-    context_api::store::file::write_atomic(path, bytes).map_err(|err| match err {
+    context_api::util::file::write_atomic(path, bytes).map_err(|err| match err {
         ApiError::Io(e) => CliError::io(format!("cannot write '{}': {e}", path.display())),
         _ => CliError::invalid(format!("invalid output path '{}'", path.display())),
     })
