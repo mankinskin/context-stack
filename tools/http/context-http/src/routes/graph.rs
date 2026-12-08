@@ -7,8 +7,10 @@ use axum::{
     },
     extract::{
         rejection::BytesRejection,
+        FromRequest,
         Path,
         Query,
+        Request as HttpRequest,
         State,
     },
     http::header,
@@ -18,8 +20,11 @@ use axum::{
     },
     Extension,
 };
+use std::collections::HashMap;
+
 use context_api::{
     command::DRY_RUN_REMOVED,
+    framed::INPUTS_CONTENT_TYPE,
     types::{
         Gate,
         Input,
@@ -35,6 +40,7 @@ use context_api::{
     Command,
     CommandResult,
     ControlRequest,
+    TokenPermission,
     Outcome,
     Request,
     Response,
@@ -57,9 +63,15 @@ use super::{
         usize_param,
         Params,
     },
+    read_stream::{
+        framed_request,
+        Limits as FramedLimits,
+    },
     reply::{
         bad_request,
         body,
+        refused,
+        utf8_text,
         Rejected,
     },
     reply,
@@ -260,41 +272,67 @@ pub(super) async fn render(
     }
 }
 
+/// `read` of the `text/plain` body as one input, or of a framed body
+/// ([`context_api::framed`]) with all inputs of the read; the framed body
+/// carries the options in its header and takes no query parameters.
 pub(super) async fn read(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
     Extension(access): Extension<Access>,
     Path(graph): Path<String>,
     Query(params): Params,
-    raw: Result<Bytes, BytesRejection>,
+    request: HttpRequest,
 ) -> HttpResponse {
-    let request: Result<Request, Rejected> = (|| {
-        known_params(&params, &["split", "id", "label", "create", "dry_run"])?;
-        // Removed; `false` from older clients is accepted and ignored.
-        if bool_param(&params, "dry_run")? {
-            return Err(bad_request(DRY_RUN_REMOVED));
-        }
-        let raw = body(raw)?;
-        let text = String::from_utf8(Vec::from(raw)).map_err(|err| {
-            bad_request(format!("request body is not valid UTF-8: {err}"))
-        })?;
-        let split: Option<Split> = enum_param(&params, "split")?;
-        let id = u64_param(&params, "id")?;
-        let command = Command::Read {
-            graph,
-            inputs: vec![Input::Text {
-                text,
-                label: params.get("label").cloned(),
-            }],
-            split: split.unwrap_or_default(),
-            create: bool_param(&params, "create")?,
-            save: SavePolicy::Auto,
-            steps: false,
+    let framed = request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case(INPUTS_CONTENT_TYPE));
+    let request = if framed {
+        // A read needs `write`: checked before the body is read, so a token
+        // without it cannot make the daemon buffer inputs.
+        let limits = FramedLimits {
+            max_body: state.config().max_body,
+            max_read_total: state.config().max_read_total,
         };
-        Ok(Request { id, command })
-    })();
+        match known_params(&params, &[]).and_then(|()| access.check(Some(TokenPermission::Write)).map_err(refused)) {
+            Ok(()) => framed_request(graph, request.into_body(), limits).await,
+            Err(rejected) => Err(rejected),
+        }
+    } else {
+        let raw = Bytes::from_request(request, &state).await;
+        text_request(graph, &params, raw)
+    };
     match request {
         Ok(request) => reply(state.execute_as(caller, &access, request, None).await),
         Err(rejected) => rejected.into_response(),
     }
+}
+
+fn text_request(
+    graph: String,
+    params: &HashMap<String, String>,
+    raw: Result<Bytes, BytesRejection>,
+) -> Result<Request, Rejected> {
+    known_params(params, &["split", "id", "label", "create", "dry_run"])?;
+    // Removed; `false` from older clients is accepted and ignored.
+    if bool_param(params, "dry_run")? {
+        return Err(bad_request(DRY_RUN_REMOVED));
+    }
+    let text = utf8_text(Vec::from(body(raw)?), "request body")?;
+    let split: Option<Split> = enum_param(params, "split")?;
+    let id = u64_param(params, "id")?;
+    let command = Command::Read {
+        graph,
+        inputs: vec![Input::Text {
+            text,
+            label: params.get("label").cloned(),
+        }],
+        split: split.unwrap_or_default(),
+        create: bool_param(params, "create")?,
+        save: SavePolicy::Auto,
+        steps: false,
+    };
+    Ok(Request { id, command })
 }

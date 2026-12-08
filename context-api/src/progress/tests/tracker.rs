@@ -107,31 +107,6 @@ fn plan_totals_are_never_shrunk_by_events() {
 }
 
 #[test]
-fn offsets_map_batch_groups() {
-    let start = Instant::now();
-    let plan = ReadPlan {
-        inputs: vec![
-            PlannedInput { label: "a".into(), chars: 10 },
-            PlannedInput { label: "b".into(), chars: 20 },
-            PlannedInput { label: "c".into(), chars: 30 },
-        ],
-    };
-    let mut tracker = ProgressTracker::new(start).with_plan(plan);
-    tracker.update_offset(&progress(0, 10, 10, 10, 10, 1), 0, 0, start);
-    // Second group: items 1 and 2, starting at char 10.
-    let mut event = progress(1, 6, 30, 26, 50, 2);
-    if let Event::ReadProgress { label, .. } = &mut event {
-        *label = None;
-    }
-    tracker.update_offset(&event, 1, 10, start);
-    let snapshot = tracker.snapshot(start);
-    assert_eq!(
-        (snapshot.input, snapshot.label.as_deref(), snapshot.done, snapshot.total),
-        (Some(2), Some("c"), 36, 60)
-    );
-}
-
-#[test]
 fn reconcile_covers_a_lost_final_event() {
     let start = Instant::now();
     let mut tracker = ProgressTracker::new(start);
@@ -163,13 +138,9 @@ fn phases() {
     assert_eq!(snapshot.eta, Eta::Remaining(Duration::ZERO));
     tracker.update(&saving(10, 1), start);
     assert_eq!(tracker.snapshot(start).phase, ProgressPhase::Saving);
-    // A late reading event of the same group does not end saving.
+    // A late reading event does not end saving.
     tracker.update(&progress(0, 10, 10, 10, 10, 1), start);
     assert_eq!(tracker.snapshot(start).phase, ProgressPhase::Saving);
-    // The next group reads on.
-    tracker.update_offset(&progress(0, 0, 5, 0, 5, 1), 1, 10, start);
-    let snapshot = tracker.snapshot(start);
-    assert_eq!((snapshot.phase, snapshot.done, snapshot.total), (ProgressPhase::Reading, 10, 15));
 }
 
 #[test]

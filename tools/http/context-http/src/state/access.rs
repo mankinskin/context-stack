@@ -88,7 +88,7 @@ impl Access {
 
     /// Whether the token (if any) allows `needed`; `None` needs only a
     /// valid token.
-    pub(super) fn check(
+    pub(crate) fn check(
         &self,
         needed: Option<TokenPermission>,
     ) -> Result<(), ErrorResponse> {

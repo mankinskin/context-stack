@@ -111,11 +111,6 @@ pub fn terminal_width() -> usize {
 
 type Output = Arc<Mutex<Box<dyn Write + Send>>>;
 
-/// Mapped `(request, input, request chars)` of every event (tests).
-#[cfg(test)]
-pub(crate) type Trace = Arc<Mutex<Vec<(Option<u64>, usize, usize)>>>;
-
-
 /// What the display shows besides read progress.
 #[derive(Default)]
 struct WaitState {
@@ -138,8 +133,6 @@ pub struct ProgressDisplay {
     live: bool,
     /// Something was drawn in place, so the line is cleared at the end.
     drawn: Arc<std::sync::atomic::AtomicBool>,
-    #[cfg(test)]
-    pub(crate) trace: Trace,
 }
 
 impl ProgressDisplay {
@@ -229,27 +222,13 @@ impl ProgressDisplay {
             wait: Default::default(),
             live,
             drawn: Default::default(),
-            #[cfg(test)]
-            trace: Default::default(),
         }
     }
 
     /// A sink folding the events of the observed request into the line.
     pub fn sink(&self) -> EventSink {
-        self.offset_sink(0, 0)
-    }
-
-    /// A sink for the events of a batch group starting at item
-    /// `item_offset` and char `char_offset` of the whole read.
-    pub fn offset_sink(
-        &self,
-        item_offset: usize,
-        char_offset: usize,
-    ) -> EventSink {
         let tracker = self.tracker.clone();
         let (wait, out, live) = (self.wait.clone(), self.out.clone(), self.live);
-        #[cfg(test)]
-        let trace = self.trace.clone();
         Arc::new(move |event: &Event| match event {
             Event::Wait { .. } => {
                 let text = wait_text(event);
@@ -268,11 +247,7 @@ impl ProgressDisplay {
                 wait.current = None;
                 wait.printed = None;
             },
-            _ => {
-                #[cfg(test)]
-                record(&trace, event, item_offset, char_offset);
-                lock(&tracker).update_offset(event, item_offset, char_offset, Instant::now());
-            },
+            _ => lock(&tracker).update(event, Instant::now()),
         })
     }
 
@@ -313,29 +288,6 @@ impl ProgressDisplay {
 impl Drop for ProgressDisplay {
     fn drop(&mut self) {
         self.stop();
-    }
-}
-
-#[cfg(test)]
-fn record(
-    trace: &Trace,
-    event: &Event,
-    item_offset: usize,
-    char_offset: usize,
-) {
-    if let Event::ReadProgress {
-        request,
-        input,
-        chars,
-        request_chars,
-        ..
-    } = event
-    {
-        lock(trace).push((
-            *request,
-            item_offset + input,
-            char_offset + request_chars.unwrap_or(*chars),
-        ));
     }
 }
 

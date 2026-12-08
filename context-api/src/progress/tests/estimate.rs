@@ -11,14 +11,13 @@ fn error(
 }
 
 /// A simulated read of `sizes` (chars per item, 0 = skipped) at
-/// `cost(item, chars)` seconds per char, with an event every 10 chars,
-/// in batch groups starting at the items `groups`. Returns the largest
+/// `cost(item, chars)` seconds per char, with an event every 10 chars.
+/// Returns the largest
 /// relative ETA error from 20% progress while at least 20 s remain
 /// (shorter remaining times make relative errors large).
 fn simulate(
     sizes: &[usize],
     cost: impl Fn(usize, usize) -> f64,
-    groups: &[usize],
     drop_boundaries: bool,
 ) -> f64 {
     let plan = ReadPlan {
@@ -54,14 +53,9 @@ fn simulate(
         while let Some(&(time, index, chars)) = events.get(next)
             && time <= now
         {
-            let group = groups.iter().rposition(|&g| g <= index).map_or(0, |g| groups[g]);
-            let group_end = groups.iter().find(|&&g| g > index).copied().unwrap_or(sizes.len());
-            let char_offset = plan.chars_before(group);
-            let request_chars = plan.chars_before(index) - char_offset + chars;
-            let request_total = plan.chars_before(group_end) - char_offset;
-            let event =
-                progress(index - group, chars, sizes[index], request_chars, request_total, group_end - group);
-            tracker.update_offset(&event, group, char_offset, start + secs(time));
+            let request_chars = plan.chars_before(index) + chars;
+            let event = progress(index, chars, sizes[index], request_chars, total, sizes.len());
+            tracker.update(&event, start + secs(time));
             next += 1;
         }
         let snapshot = tracker.snapshot(start + secs(now));
@@ -75,7 +69,7 @@ fn simulate(
 
 #[test]
 fn linear_cost_of_one_input_is_estimated_within_a_quarter() {
-    let worst = simulate(&[100_000], |_, _| 0.01, &[0], false);
+    let worst = simulate(&[100_000], |_, _| 0.01, false);
     assert!(worst <= 0.25, "{worst}");
 }
 
@@ -84,9 +78,9 @@ fn linear_cost_of_one_input_is_estimated_within_a_quarter() {
 /// time of a quadratic read at 20%.
 #[test]
 fn superlinear_cost_of_one_input_is_estimated_within_a_quarter() {
-    let quadratic = simulate(&[20_000], |_, c| 2e-7 * c as f64, &[0], false);
+    let quadratic = simulate(&[20_000], |_, c| 2e-7 * c as f64, false);
     assert!(quadratic <= 0.25, "quadratic {quadratic}");
-    let cubic = simulate(&[20_000], |_, c| 3e-10 * (c as f64).powi(2), &[0], false);
+    let cubic = simulate(&[20_000], |_, c| 3e-10 * (c as f64).powi(2), false);
     assert!(cubic <= 0.25, "cubic {cubic}");
 }
 
@@ -94,20 +88,18 @@ fn superlinear_cost_of_one_input_is_estimated_within_a_quarter() {
 fn small_inputs_before_a_large_one_are_estimated_within_a_quarter() {
     let mut sizes = vec![1000; 10];
     sizes.push(30_000);
-    let worst = simulate(&sizes, |_, _| 0.01, &[0], false);
+    let worst = simulate(&sizes, |_, _| 0.01, false);
     assert!(worst <= 0.25, "{worst}");
 }
 
-/// Skipped (empty) items, lost first and last events of every item,
-/// batch groups: the per-input state follows the item changes.
+/// Skipped (empty) items, lost first and last events of every item: the
+/// per-input state follows the item changes.
 #[test]
-fn skipped_items_lost_boundaries_and_groups_keep_the_estimate() {
+fn skipped_items_and_lost_boundaries_keep_the_estimate() {
     let sizes = [1000, 0, 2000, 0, 1000, 30_000];
-    for (groups, drop_boundaries) in
-        [(&[0][..], true), (&[0, 3][..], false), (&[0, 2, 5][..], true)]
-    {
-        let worst = simulate(&sizes, |_, _| 0.01, groups, drop_boundaries);
-        assert!(worst <= 0.25, "{groups:?} {drop_boundaries}: {worst}");
+    for drop_boundaries in [true, false] {
+        let worst = simulate(&sizes, |_, _| 0.01, drop_boundaries);
+        assert!(worst <= 0.25, "{drop_boundaries}: {worst}");
     }
 }
 

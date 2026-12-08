@@ -122,6 +122,11 @@ The render gate defaults to 64 vertices and 4 096 label characters;
   `/v1/health` reports. Requests reject unknown fields; replies, events and
   errors ignore them and map unknown event and error variants to `Unknown`.
   The version changes only for breaking changes.
+- The framed read body (`context_api::framed`, `application/x-context-inputs`,
+  see [context-http](../tools/http/context-http/README.md#framed-read-body))
+  is additive under protocol 1: the single-text body of the read route is
+  unchanged. `RemoteBackend::read_framed` sends a `read` of texts as one
+  request with that body.
 
 ## Daemon files
 

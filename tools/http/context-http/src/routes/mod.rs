@@ -17,6 +17,7 @@ mod auth;
 mod control;
 mod graph;
 mod params;
+mod read_stream;
 mod reply;
 
 use std::path::PathBuf;

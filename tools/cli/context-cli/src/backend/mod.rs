@@ -1,7 +1,8 @@
 //! How commands reach their graphs: the [`ConnectOptions`] of the CLI for
 //! [`context_api::connect`] (the store daemon or a server, plan
 //! `20261201_PLAN_CONTEXT_DAEMON.md` §5.9), and the execution of reads on a
-//! remote backend (streamed large texts, progress and wait events).
+//! remote backend (one request per read, large ones with a framed body;
+//! progress and wait events).
 
 mod remote;
 #[cfg(all(test, unix))]
@@ -19,7 +20,8 @@ pub(crate) use self::remote::{
 };
 use crate::args::Cli;
 
-/// Texts above this size are sent through the streamed read route.
+/// Reads whose texts together are above this size are sent as one framed
+/// body to the read route.
 pub const STREAM_THRESHOLD: usize = 1 << 20;
 
 /// The command name in hints.

@@ -117,8 +117,7 @@ pub fn plan_read(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProgressPhase {
     Reading,
-    /// All chars are read and no save was announced (manual save, a
-    /// finished batch group).
+    /// All chars are read and no save was announced (manual save).
     Finishing,
     /// The graph is being saved.
     Saving,
@@ -205,9 +204,8 @@ pub struct ProgressTracker {
     done: usize,
     input: Option<usize>,
     label: Option<String>,
-    /// Item offset of the latest `Saving` event, until a later reading
-    /// event at a higher offset.
-    saving: Option<usize>,
+    /// A `Saving` event arrived.
+    saving: bool,
     /// `(time, done)` of every update within [`ETA_WINDOW`], plus one
     /// older anchor.
     samples: VecDeque<(Instant, usize)>,

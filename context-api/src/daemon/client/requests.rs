@@ -1,4 +1,4 @@
-//! Controls, streamed reads and health checks.
+//! Controls, framed reads and health checks.
 
 use std::{
     io::Read,
@@ -22,8 +22,12 @@ use crate::{
     ControlResponse,
     ErrorKind,
     ErrorResponse,
+    Request,
     Response,
-    types::Split,
+    framed::{
+        INPUTS_CONTENT_TYPE,
+        InputsHeader,
+    },
     util::sync::lock,
 };
 
@@ -87,54 +91,42 @@ impl RemoteBackend {
         })
     }
 
-    /// Read one text through the streamed `POST /v1/graphs/{g}/read`
-    /// route (no JSON encoding of the text; for large inputs). `id` tags
-    /// the request (its progress events and the response).
-    pub fn read_text(
+    /// Run a `read` of texts as ONE request to `POST /v1/graphs/{g}/read`
+    /// with a framed body ([`crate::framed`]): the header line, then the
+    /// texts streamed from `request` as they are (no JSON encoding, no
+    /// copy). The request id tags its progress events and the response.
+    /// Other commands are refused as `invalid_input`.
+    pub fn read_framed(
         &self,
-        graph: &str,
-        label: Option<&str>,
-        text: &str,
-        split: Split,
-        create: bool,
-        id: Option<u64>,
+        request: &Request,
     ) -> Response {
-        self.send_request(id, |credential| {
-            self.read_text_once(graph, label, text, split, create, id, credential)
-        })
-    }
-
-    fn read_text_once(
-        &self,
-        graph: &str,
-        label: Option<&str>,
-        text: &str,
-        split: Split,
-        create: bool,
-        id: Option<u64>,
-        credential: Option<&str>,
-    ) -> Response {
-        let split = match split {
-            Split::None => "none",
-            Split::Lines => "lines",
-            Split::Paragraphs => "paragraphs",
+        let id = request.id;
+        let Some((graph, (header, texts))) = request
+            .command
+            .graph()
+            .zip(InputsHeader::of_read(id, &request.command))
+        else {
+            return Response::error(
+                id,
+                error(
+                    ErrorKind::InvalidInput,
+                    "a framed read takes a read of texts without steps",
+                    None,
+                ),
+            );
         };
-        let mut request = self
-            .post(
-                &self.agent,
-                &format!("/v1/graphs/{}/read", encode_segment(graph)),
-                credential,
-            )
-            .header("Content-Type", "text/plain; charset=utf-8")
-            .query("split", split)
-            .query("create", if create { "true" } else { "false" });
-        if let Some(label) = label {
-            request = request.query("label", label);
-        }
-        if let Some(id) = id {
-            request = request.query("id", &id.to_string());
-        }
-        self.reply(id, request.send(text), true)
+        let line = header.to_line();
+        let length = line.len() + texts.iter().map(|text| text.len()).sum::<usize>();
+        let path = format!("/v1/graphs/{}/read", encode_segment(graph));
+        self.send_request(id, |credential| {
+            let mut body = Parts::new(&line, &texts);
+            let result = self
+                .post(&self.agent, &path, credential)
+                .header("Content-Type", INPUTS_CONTENT_TYPE)
+                .header("Content-Length", &length.to_string())
+                .send(ureq::SendBody::from_reader(&mut body));
+            self.reply(id, result, true)
+        })
     }
 
     /// `GET /v1/health` with the default timeouts.
@@ -187,5 +179,41 @@ impl RemoteBackend {
             .header("Content-Type", "application/json")
             .send(body);
         self.reply(id, result, write)
+    }
+}
+
+/// The header line and the texts of a framed body, read in order.
+struct Parts<'a> {
+    parts: Vec<&'a [u8]>,
+    next: usize,
+}
+
+impl<'a> Parts<'a> {
+    fn new(
+        line: &'a [u8],
+        texts: &[&'a str],
+    ) -> Self {
+        let mut parts = vec![line];
+        parts.extend(texts.iter().map(|text| text.as_bytes()));
+        Self {
+            parts,
+            next: 0,
+        }
+    }
+}
+
+impl Read for Parts<'_> {
+    fn read(
+        &mut self,
+        buf: &mut [u8],
+    ) -> std::io::Result<usize> {
+        while let Some(part) = self.parts.get_mut(self.next) {
+            if part.is_empty() {
+                self.next += 1;
+                continue;
+            }
+            return part.read(buf);
+        }
+        Ok(0)
     }
 }

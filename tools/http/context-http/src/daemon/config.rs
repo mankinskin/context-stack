@@ -20,6 +20,7 @@ use crate::{
     ServerConfig,
     DEFAULT_KEEPALIVE,
     DEFAULT_MAX_BODY,
+    DEFAULT_MAX_READ_TOTAL,
     DEFAULT_RENDER_CAP,
 };
 
@@ -49,6 +50,8 @@ pub struct DaemonConfig {
     pub max_tenants_per_token: u32,
     /// Request body limit in bytes.
     pub max_body: usize,
+    /// Limit of all inputs of one framed read together, in bytes.
+    pub max_read_total: usize,
     /// Hard vertex cap of render/export.
     pub render_cap: Option<usize>,
     /// Frontend served by public listeners for paths outside `/v1`.
@@ -87,6 +90,7 @@ impl DaemonConfig {
             max_queued_per_tenant: DEFAULT_MAX_QUEUED,
             max_tenants_per_token: DEFAULT_MAX_TENANTS_PER_TOKEN,
             max_body: DEFAULT_MAX_BODY,
+            max_read_total: DEFAULT_MAX_READ_TOTAL,
             render_cap: Some(DEFAULT_RENDER_CAP),
             static_dir: None,
             runtime_dir: std::env::var_os("XDG_RUNTIME_DIR")
@@ -104,6 +108,7 @@ impl DaemonConfig {
         let mut config = Self::new(&server.store_dir);
         config.save = server.save.unwrap_or(SaveArg::OnRead);
         config.max_body = server.max_body;
+        config.max_read_total = server.max_read_total;
         config.render_cap = server.render_cap;
         config.keepalive = server.keepalive;
         config.max_tenants_per_token = server.max_tenants_per_token.unwrap_or(DEFAULT_MAX_TENANTS_PER_TOKEN);
@@ -120,6 +125,7 @@ impl DaemonConfig {
         config.save = Some(self.save);
         config.static_dir = self.static_dir.clone();
         config.max_body = self.max_body;
+        config.max_read_total = self.max_read_total;
         config.render_cap = self.render_cap;
         config.keepalive = self.keepalive;
         config
@@ -179,6 +185,10 @@ pub struct DaemonArgs {
     #[arg(long, value_name = "SIZE", default_value = "64MiB", value_parser = parse_size)]
     pub max_body: usize,
 
+    /// Limit of all inputs of one framed read together, e.g. 1GiB.
+    #[arg(long, value_name = "SIZE", default_value = "1GiB", value_parser = parse_size)]
+    pub max_read_total: usize,
+
     /// Hard vertex cap of render/export, not liftable by `force`.
     #[arg(long, value_name = "N", default_value_t = DEFAULT_RENDER_CAP)]
     pub render_cap: usize,
@@ -208,6 +218,7 @@ impl DaemonArgs {
         config.max_queued_per_tenant = self.max_queued;
         config.max_tenants_per_token = self.max_tenants_per_token;
         config.max_body = self.max_body;
+        config.max_read_total = self.max_read_total;
         config.render_cap = Some(self.render_cap);
         config.keepalive = self.keepalive;
         config.report_protocol = self.report_protocol;

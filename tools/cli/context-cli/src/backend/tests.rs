@@ -1,8 +1,14 @@
+use std::time::Duration;
+
 use context_api::{
     Backend,
     Command,
     CommandResult,
+    ErrorKind,
+    Event,
     Request,
+    Response,
+    Topic,
     client::RemoteBackend,
     plan_read,
     testing::{
@@ -14,12 +20,17 @@ use context_api::{
         ExportFormat,
         Gate,
         Input,
+        ReadReport,
         SavePolicy,
         Split,
     },
 };
 
-use super::remote::execute_remote_with;
+use super::{
+    STREAM_THRESHOLD,
+    execute_remote,
+    remote::execute_remote_with,
+};
 use crate::progress::ProgressDisplay;
 
 fn text(
@@ -68,47 +79,127 @@ fn export(backend: &dyn Backend) -> String {
     }
 }
 
-/// Large texts go through the streamed route one by one, small ones
-/// together; the merged report equals a local read of all inputs.
-#[test]
-fn large_inputs_are_streamed_in_order() {
-    let dir = private_tempdir();
-    let (server, remote) = serve(&dir.path().join("remote"));
-    let local = context_daemon::Host::new(
-        context_daemon::SessionConfig::new(dir.path().join("local")),
+/// Text of `len` chars in lines of 60 (`seed` varies the letters).
+fn long(
+    seed: u32,
+    len: u32,
+) -> String {
+    (0..len)
+        .map(|n| match n % 61 {
+            60 => '\n',
+            _ => char::from(b'a' + ((n * 7 + seed) % 13) as u8),
+        })
+        .collect()
+}
+
+fn text_len(input: &Input) -> usize {
+    match input {
+        Input::Text { text, .. } => text.len(),
+        Input::File { .. } => 0,
+    }
+}
+
+fn local_backend(store: std::path::PathBuf) -> impl Backend {
+    context_daemon::Host::new(
+        context_daemon::SessionConfig::new(store),
         context_daemon::HostConfig::this_process(),
     )
-    .backend(context_daemon::Caller::Anonymous);
+    .backend(context_daemon::Caller::Anonymous)
+}
 
-    let inputs = vec![
-        text("ab", "a"),
-        text("abcabca\nbcab", "big1"),
-        text("", "empty"),
-        text("cd", "c"),
-        text("xyzxyz\nzy", "big2"),
-    ];
-    let local_report =
-        match local.execute(read(inputs.clone())).into_result() {
-            Ok(CommandResult::Read(report)) => report,
-            other => panic!("{other:?}"),
-        };
-    let response = execute_remote_with(&remote, read(inputs.clone()), 5, None, &mut Vec::new());
-    assert_eq!(response.id, Some(7));
-    let remote_report = match response.into_result() {
+fn report(response: Response) -> ReadReport {
+    match response.into_result() {
         Ok(CommandResult::Read(report)) => report,
         other => panic!("{other:?}"),
+    }
+}
+
+/// A read of two 2 MiB texts and three small ones is ONE request: the
+/// daemon commits it once (one `graph_changed`), and the report equals a
+/// local read of all inputs.
+#[test]
+fn a_large_read_is_one_request() {
+    let dir = private_tempdir();
+    let (server, remote) = serve(&dir.path().join("remote"));
+    let local = local_backend(dir.path().join("local"));
+    // 2 MiB each, mostly blank lines (multi-byte spaces) the reader skips,
+    // which keeps the test fast in debug builds.
+    let big = |first: &str, last: &str| {
+        let blank = "\u{3000}\n";
+        let fill = (2 << 20) - first.len() - last.len();
+        format!("{first}\n{}{last}", blank.repeat(fill / blank.len()))
     };
+    let inputs = vec![
+        text("ab", "a"),
+        text(&big("the quick brown fox", "äöü fox dog"), "big1"),
+        text("", "empty"),
+        text("cd", "c"),
+        text(&big("the lazy dog", "brown dog ß"), "big2"),
+    ];
+    assert!(text_len(&inputs[1]) > STREAM_THRESHOLD && text_len(&inputs[4]) > STREAM_THRESHOLD);
+    let local_report = report(local.execute(read(inputs.clone())));
+
+    let mut events = remote.subscribe("g", &[Topic::GraphChanged]).unwrap();
+    let response = execute_remote(&remote, read(inputs), None, &mut Vec::new());
+    assert_eq!(response.id, Some(7));
+    let remote_report = report(response);
     assert_eq!(remote_report.inputs, local_report.inputs);
     assert_eq!(remote_report.skipped, local_report.skipped);
     assert_eq!(remote_report.vertex_count_before, 0);
-    assert_eq!(
-        remote_report.vertex_count_after,
-        local_report.vertex_count_after
-    );
+    assert_eq!(remote_report.vertex_count_after, local_report.vertex_count_after);
     assert!(remote_report.saved.is_some());
     assert_eq!(export(&remote), export(&local));
 
-    // An error stops the sequence and is returned as is.
+    let mut commits = Vec::new();
+    loop {
+        match events.recv_timeout(Some(Duration::from_secs(30))) {
+            Ok(Some(Event::GraphChanged { vertex_count, new_inputs, .. })) => {
+                commits.push(new_inputs.len());
+                if vertex_count == remote_report.vertex_count_after {
+                    break;
+                }
+            },
+            other => panic!("{other:?} after {commits:?}"),
+        }
+    }
+    assert_eq!(commits.len(), 1, "one request, one commit: {commits:?}");
+    events.close();
+    server.stop();
+}
+
+/// A framed read with a display: one request id, one progress stream
+/// covering all inputs; errors are returned as they are.
+#[test]
+fn a_framed_read_shows_one_progress_stream() {
+    let dir = private_tempdir();
+    let (server, remote) = serve(&dir.path().join("remote"));
+    // Texts long enough that the start event arrives before the response
+    // (events in flight at the response are dropped).
+    let inputs = vec![
+        text(&long(1, 40), "a"),
+        text(&long(2, 500), "big1"),
+        text("", "empty"),
+        text(&long(4, 40), "c"),
+        text(&long(5, 300), "big2"),
+    ];
+    let plan = plan_read(&inputs, Split::Lines).unwrap();
+    for caller in [Some(7), None] {
+        let display = ProgressDisplay::start(Some(plan.clone()), Box::new(std::io::sink()), 80);
+        let mut warnings = Vec::new();
+        let request = Request {
+            id: caller,
+            ..read(inputs.clone())
+        };
+        let response = execute_remote_with(&remote, request, 100, Some(&display), &mut warnings);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(response.id, caller);
+        assert!(response.is_ok(), "{response:?}");
+        let snapshot = display.snapshot();
+        assert_eq!(snapshot.done, plan.total_chars());
+        assert_eq!(snapshot.inputs, plan.len());
+        display.finish();
+    }
+
     let response = execute_remote_with(
         &remote,
         Request::new(Command::Read {
@@ -123,60 +214,7 @@ fn large_inputs_are_streamed_in_order() {
         None,
         &mut Vec::new(),
     );
-    assert!(!response.is_ok());
-
-    // With a display: every group under its own fresh id, mapped onto
-    // the whole read; the caller's id stays (also `None`).
-    // Texts long enough that each group's start event arrives before
-    // its response (events in flight at the response are dropped).
-    let long = |seed: u32, len: u32| -> String {
-        (0..len).map(|n| char::from(b'a' + ((n * 7 + seed) % 13) as u8)).collect()
-    };
-    let inputs = vec![
-        text(&long(1, 40), "a"),
-        text(&format!("{}\n{}", long(2, 300), long(3, 200)), "big1"),
-        text("", "empty"),
-        text(&long(4, 40), "c"),
-        text(&long(5, 300), "big2"),
-    ];
-    let plan = plan_read(&inputs, Split::Lines).unwrap();
-    for caller in [Some(7), None] {
-        let display = ProgressDisplay::start(
-            Some(plan.clone()),
-            Box::new(std::io::sink()),
-            80,
-        );
-        let mut warnings = Vec::new();
-        let request = Request {
-            id: caller,
-            ..read(inputs.clone())
-        };
-        let response = execute_remote_with(&remote, request, 100, Some(&display), &mut warnings);
-        assert!(warnings.is_empty(), "{warnings:?}");
-        assert_eq!(response.id, caller);
-        assert!(response.is_ok(), "{response:?}");
-        let snapshot = display.snapshot();
-        assert_eq!(snapshot.done, plan.total_chars());
-        assert_eq!(snapshot.inputs, plan.len());
-        let trace = display.trace.lock().unwrap().clone();
-        display.finish();
-        // groups: [a], [big1], [empty, c], [big2]: one id each
-        let mut ids: Vec<u64> = Vec::new();
-        for (id, _, _) in &trace {
-            let id = id.expect("tagged event");
-            if ids.last() != Some(&id) {
-                assert!(!ids.contains(&id), "ids are not reused: {trace:?}");
-                ids.push(id);
-            }
-        }
-        assert_eq!(ids.len(), 4, "{trace:?}");
-        assert!(ids.iter().all(|id| Some(*id) != caller));
-        assert!(
-            trace.windows(2).all(|pair| pair[0].1 <= pair[1].1 && pair[0].2 <= pair[1].2),
-            "{trace:?}"
-        );
-    }
-
+    assert_eq!(response.into_result().unwrap_err().kind, ErrorKind::NotFound);
     server.stop();
 }
 
@@ -188,8 +226,6 @@ fn observed_remote_requests_get_fresh_ids() {
         Arc,
         Mutex,
     };
-
-    use context_api::Event;
 
     let dir = private_tempdir();
     let (server, remote) = serve(&dir.path().join("store"));

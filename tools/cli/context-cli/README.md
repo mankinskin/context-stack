@@ -141,8 +141,8 @@ terminals the bar shrinks and is dropped first, then the label is
 shortened in the middle (`ch…02.txt`), then counts and elapsed time go.
 
 Remote reads show the same line from the server's `read_progress` events
-of this command only (each request, and each streamed group of a large
-`read`, runs under its own request id). If the event subscription fails,
+of this command only (every read is one request under its own request
+id). If the event subscription fails,
 the command still runs and stderr shows `warning: no read progress:
 <message>` (not with `-q`).
 
@@ -315,10 +315,11 @@ Servers are never discovered: the store daemon's socket, derived from
 `--store`, takes the place of discovery (see the daemon plan
 `context-api/agents/plans/20261201_PLAN_CONTEXT_DAEMON.md`). Outputs are
 identical in all modes. Files and stdin are always read by the CLI and sent as text (the
-server needs no `--allow-fs`); a `read` input larger than 1 MiB is sent
-through the streamed `POST /v1/graphs/{g}/read` route, one input per request
-in order, and the reports are merged into one. Progress of remote reads
-(also of streamed ones) comes from the server's WebSocket events, see
+server needs no `--allow-fs`). A `read` is always one request: inputs of
+together at most 1 MiB go through `POST /v1/execute`, larger ones through
+`POST /v1/graphs/{g}/read` with a [framed body](../../http/context-http/README.md#framed-read-body)
+that streams the texts (at most 10 000 inputs; each at most the daemon's
+`--max-body`). Progress of remote reads comes from the server's WebSocket events, see
 [Progress](#progress).
 
 ```bash

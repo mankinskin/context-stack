@@ -32,7 +32,7 @@ impl ProgressTracker {
             done: 0,
             input: None,
             label: None,
-            saving: None,
+            saving: false,
             samples: VecDeque::new(),
             last_progress: None,
             input_samples: VecDeque::new(),
@@ -60,19 +60,6 @@ impl ProgressTracker {
         event: &Event,
         now: Instant,
     ) {
-        self.update_offset(event, 0, 0, now);
-    }
-
-    /// [`Self::update`] for an event of a part of the read (a batch group)
-    /// that starts at item `item_offset` and char `char_offset` of the
-    /// whole read.
-    pub fn update_offset(
-        &mut self,
-        event: &Event,
-        item_offset: usize,
-        char_offset: usize,
-        now: Instant,
-    ) {
         let Event::ReadProgress {
             input,
             chars,
@@ -87,19 +74,14 @@ impl ProgressTracker {
         else {
             return;
         };
-        let index = item_offset + input;
+        let index = *input;
         // Old events carry only the counts of their input: place it by the
-        // plan if there is one, else after the group's offset.
-        let input_offset = match &self.plan {
-            Some(plan) => plan.chars_before(index),
-            None => char_offset,
-        };
-        let done = request_chars.map_or(input_offset + chars, |chars| char_offset + chars);
-        let event_total = request_total.map_or(input_offset + total, |total| char_offset + total);
+        // plan if there is one.
+        let input_offset = self.plan.as_ref().map_or(0, |plan| plan.chars_before(index));
+        let done = request_chars.unwrap_or(input_offset + chars);
+        let event_total = request_total.unwrap_or(input_offset + total);
         self.event_total = self.event_total.max(event_total);
-        self.event_inputs = self
-            .event_inputs
-            .max(item_offset + inputs.unwrap_or(input + 1));
+        self.event_inputs = self.event_inputs.max(inputs.unwrap_or(input + 1));
         if self.input.is_none_or(|current| index >= current) {
             let same = self.input == Some(index);
             let label = label.clone().or_else(|| self.plan_label(index));
@@ -107,19 +89,14 @@ impl ProgressTracker {
                 self.label = label;
             }
             if !same {
-                let start = request_chars.map_or(input_offset, |request_chars| {
-                    (char_offset + request_chars).saturating_sub(*chars)
-                });
+                let start = request_chars.map_or(input_offset, |request_chars| request_chars.saturating_sub(*chars));
                 self.begin_input(start, done, now);
             }
             self.input = Some(index);
         }
-        match phase {
-            Some(ReadPhase::Saving) => self.saving = Some(item_offset),
-            _ =>
-                if self.saving.is_some_and(|saving| item_offset > saving) {
-                    self.saving = None;
-                },
+        // A late reading event does not end saving.
+        if *phase == Some(ReadPhase::Saving) {
+            self.saving = true;
         }
         self.advance(done, now);
     }

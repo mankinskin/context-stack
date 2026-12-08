@@ -87,6 +87,8 @@ pub use self::{
 pub const DEFAULT_ADDR: &str = "127.0.0.1:7878";
 /// Default request body limit (64 MiB).
 pub const DEFAULT_MAX_BODY: usize = 64 * 1024 * 1024;
+/// Default limit of all inputs of one framed read together (1 GiB).
+pub const DEFAULT_MAX_READ_TOTAL: usize = 1 << 30;
 /// Default hard vertex cap of render/export.
 pub const DEFAULT_RENDER_CAP: usize = 2000;
 /// Capacity of the event broadcast channel.
@@ -112,6 +114,8 @@ pub struct ServerConfig {
     pub token: Option<String>,
     /// Request body limit in bytes (also the WebSocket message limit).
     pub max_body: usize,
+    /// Limit of all inputs of one framed read together, in bytes.
+    pub max_read_total: usize,
     /// Hard vertex cap of render/export that `force` cannot lift.
     pub render_cap: Option<usize>,
     /// Live tenants one token may have; absent: 64 for a new daemon, and a
@@ -141,6 +145,7 @@ impl ServerConfig {
             save: None,
             token: None,
             max_body: DEFAULT_MAX_BODY,
+            max_read_total: DEFAULT_MAX_READ_TOTAL,
             render_cap: Some(DEFAULT_RENDER_CAP),
             max_tenants_per_token: None,
             cors_origins: Vec::new(),

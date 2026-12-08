@@ -36,7 +36,10 @@ pub use self::daemon::{
     client,
     connect,
 };
-pub use self::daemon::control;
+pub use self::daemon::{
+    control,
+    framed,
+};
 #[cfg(feature = "client")]
 pub use self::connect::{
     ConnectOptions,

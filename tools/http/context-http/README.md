@@ -47,6 +47,7 @@ text.
 | `--save <POLICY>` | `on-read` | `on-read` (save after every mutation), `interval=30s` (save dirty graphs periodically; `ms`/`s`/`m`/`h`), `manual` (only on `save`). Every policy saves dirty graphs on shutdown; for a running daemon, only a given `--save` changes its policy |
 | `--token <TOKEN>` | env `CONTEXT_TOKEN`; generated | value of the token `default` (all permissions) |
 | `--max-body <SIZE>` | `64MiB` | request body / WebSocket message limit (`B`, `KB`, `KiB`, `MB`, `MiB`, ...) |
+| `--max-read-total <SIZE>` | `1GiB` | all inputs of one framed read together |
 | `--render-cap <N>` | `2000` | hard vertex cap of render/export; `force` cannot exceed it |
 | `--cors-origin <ORIGIN>` | none | allowed CORS origin of the public listener (repeatable); no CORS headers by default |
 | `--static <DIR>` | — | serve a frontend for non-`/v1` paths (SPA fallback to `index.html`) |
@@ -111,6 +112,7 @@ All routes are under `/v1`. Unless noted, the body is the `Response` JSON
 | `GET /v1/graphs/{g}/vertex/{ref}?label_width=&span=` | `vertex`; digits select an index, anything else the vertex text; `span=A..B` labels the vertex with its chars `A..B` |
 | `GET /v1/graphs/{g}/render?format=&root=&depth=&force=&label_width=` | `render`; raw body: `dot` → `text/vnd.graphviz`, `ascii`/`ascii_dag`/`mermaid` → `text/plain; charset=utf-8`, `json` → the `Response` JSON |
 | `POST /v1/graphs/{g}/read?label=&split=&create=&id=` | `read` of the `text/plain` body (UTF-8) as one input source (`split`: `none`, `lines`, `paragraphs`); `id` (a `u64`, optional) tags the request: its `read_progress` events and the response carry it (an invalid id → 400 `invalid_input`) |
+| `POST /v1/graphs/{g}/read` with `Content-Type: application/x-context-inputs` | one `read` of all inputs of a [framed body](#framed-read-body); the options are in its header, the route then takes no query parameters |
 | `POST /v1/graphs/{g}/save` | `save` |
 | `POST /v1/hello`, `POST /v1/leases`, `DELETE /v1/leases/{g}`, `POST /v1/graphs/{g}/close`, `GET /v1/status` | the controls `hello`, `lease`, `release`, `close`, `status`; the body is the control's JSON object without `control` (and without `graph` where the route names it), the reply a `ControlResponse` (`{"ok":{"reply":"lease",...}}`). On both listeners, within the token's permissions |
 | `POST /v1/daemon/{shutdown,configure,listen,unlisten}`, `GET`/`POST /v1/daemon/tokens`, `DELETE /v1/daemon/tokens/{name}` | the admin controls (`configure` takes `save`, `save_interval_ms`, `graph_idle_ms`, `idle_exit_ms`, `max_tenants_per_token`); only on the daemon socket, a public listener answers 403 |
@@ -125,6 +127,41 @@ clients; `dry_run=true` is refused (400, "`dry_run` was removed: reads
 always commit"). `POST /v1/execute` and the WebSocket follow the
 [context-api compatibility rules](../../../context-api/README.md#compatibility):
 unknown command fields are refused, unknown `limits` fields are ignored.
+
+### Framed read body
+
+A read of several (large) inputs is one request: `POST
+/v1/graphs/{g}/read` with `Content-Type: application/x-context-inputs`
+(`context_api::framed`). The body is one header line of JSON ended by
+`\n`, then the raw UTF-8 bytes of the inputs, in order, without
+separators:
+
+```text
+{"id":42,"split":"lines","create":false,"save":"auto","inputs":[{"label":"a.txt","chars":5,"bytes":6},{"label":"b.txt","chars":3,"bytes":3}]}\n
+äbcde
+xyz
+```
+
+(the line break after `äbcde` is only for display: input 0 is the 6
+bytes `äbcde`, input 1 starts right after them). Header fields: `id`
+(optional, tags the request like `?id=`), `split` (default `none`),
+`create` (default `false`), `save` (`auto`, `now`, `defer`; default
+`auto`), `inputs` (`label` optional, `chars`, `bytes`); unknown fields are
+refused. The daemon checks the header before it reads the body:
+
+- the header line has at most 1 MiB (`MAX_FRAMED_HEADER`) and at most
+  10 000 inputs (`MAX_FRAMED_INPUTS`), else 400;
+- each input has at most `--max-body` bytes and all inputs together at
+  most `--max-read-total` bytes, else 413 `too_large` with a hint naming
+  the flag, sent without reading the body;
+- the token must allow `write`, checked before the body is read (403).
+
+Then it streams the body: each input must have exactly its `bytes`, be
+valid UTF-8 (a char split between two inputs is not) and have exactly its
+`chars`; a body that ends early or has bytes after the last input is
+refused. Every mismatch is 400 `invalid_input`, and nothing is read. The
+inputs then run as ONE `read` (the same as `/v1/execute` with these
+inputs), with one report and one request id for the progress events.
 
 Status codes by error kind: `invalid_input` 400, `forbidden` 403,
 `not_found` 404, `already_exists`/`locked` 409, `too_many_tenants` 429 (a

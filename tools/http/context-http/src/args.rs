@@ -68,6 +68,10 @@ pub struct ServeArgs {
     #[arg(long, value_name = "SIZE", default_value = "64MiB", value_parser = parse_size)]
     pub max_body: usize,
 
+    /// Limit of all inputs of one framed read together, e.g. 1GiB.
+    #[arg(long, value_name = "SIZE", default_value = "1GiB", value_parser = parse_size)]
+    pub max_read_total: usize,
+
     /// Hard vertex cap of render/export, not liftable by `force`.
     #[arg(long, value_name = "N", default_value_t = crate::DEFAULT_RENDER_CAP)]
     pub render_cap: usize,
@@ -95,6 +99,7 @@ impl ServeArgs {
             save: self.save,
             token: self.token.filter(|token| !token.is_empty()),
             max_body: self.max_body,
+            max_read_total: self.max_read_total,
             render_cap: Some(self.render_cap),
             max_tenants_per_token: self.max_tenants_per_token,
             cors_origins: self.cors_origins,

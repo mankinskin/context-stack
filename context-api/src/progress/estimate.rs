@@ -32,7 +32,7 @@ impl ProgressTracker {
         now: Instant,
     ) -> ProgressSnapshot {
         let total = self.total();
-        let phase = if self.saving.is_some() {
+        let phase = if self.saving {
             ProgressPhase::Saving
         } else if total > 0 && self.done >= total {
             ProgressPhase::Finishing

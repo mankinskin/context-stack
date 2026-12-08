@@ -2,8 +2,8 @@
 //!
 //! - [`RemoteBackend`]: a [`Backend`](crate::Backend) that sends every
 //!   [`Request`](crate::Request) to
-//!   `POST /v1/execute` (ureq, no async runtime), plus the streamed
-//!   `POST /v1/graphs/{g}/read` route for large texts, and the daemon's
+//!   `POST /v1/execute` (ureq, no async runtime), plus one request with a
+//!   framed body to `POST /v1/graphs/{g}/read` for large reads, and the daemon's
 //!   controls ([`RemoteBackend::control`], tenant registration with a new
 //!   `hello` when the daemon no longer knows the tenant). It talks TCP to
 //!   `--server URL`, or HTTP over the store daemon's Unix socket
