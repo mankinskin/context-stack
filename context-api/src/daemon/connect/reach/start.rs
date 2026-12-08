@@ -63,16 +63,13 @@ use crate::{
     },
 };
 
-/// The binary that runs `daemon run`: the caller if it hosts the
-/// daemon, else `context-http` next to it, else on `PATH`.
+/// The binary that runs `daemon run`: [`ConnectOptions::host`] if set,
+/// else `context-http` next to the caller, else on `PATH`.
 fn host(options: &ConnectOptions) -> Result<PathBuf, ErrorResponse> {
     if let Some(host) = &options.host {
         return Ok(host.clone());
     }
     let exe = std::env::current_exe().ok();
-    if options.self_hosts && let Some(exe) = &exe {
-        return Ok(exe.clone());
-    }
     let executable = |path: &Path| {
         std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
     };
@@ -93,7 +90,7 @@ fn host(options: &ConnectOptions) -> Result<PathBuf, ErrorResponse> {
     }
     Err(unavailable(
         options,
-        format!("no daemon host found: {} hosts no daemon, and no {HOST_BINARY} is next to it or on PATH", options.program),
+        format!("no daemon host found: no {HOST_BINARY} next to {} or on PATH", options.program),
         vec![format!(
             "install {HOST_BINARY} (cargo install --path tools/http/context-http) next to {} or on PATH",
             exe.as_deref().map_or_else(|| options.program.clone(), |exe| exe.display().to_string())

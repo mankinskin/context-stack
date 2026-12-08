@@ -18,8 +18,8 @@
 //! (admin scope, same user) and public TCP listeners (client scope: every
 //! request carries a per-client token, see [`Scope`]).
 //!
-//! [`serve`] is the entry point of the `context-http` binary and of
-//! `context-cli serve` (via [`ServeArgs`]): it runs the daemon in the
+//! [`serve`] is the entry point of `context-http serve` (also the
+//! binary's default, via [`ServeArgs`]): it runs the daemon in the
 //! foreground with a public listener and never exits when idle, or, when a
 //! daemon already runs on the store, attaches to it ([`admin`]) and asks it
 //! to listen. [`run_daemon`] runs the daemon without a public listener

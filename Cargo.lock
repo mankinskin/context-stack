@@ -2192,19 +2192,14 @@ dependencies = [
  "clap",
  "context-api",
  "context-daemon",
- "context-http",
- "context-mcp",
  "context-trace",
  "fs2",
  "globset",
  "predicates",
  "regex",
- "rmcp",
  "rustyline",
  "serde_json",
  "tempfile",
- "tokio",
- "tracing-subscriber",
 ]
 
 [[package]]

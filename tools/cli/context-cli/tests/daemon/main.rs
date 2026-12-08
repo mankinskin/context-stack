@@ -3,7 +3,7 @@
 //! version and protocol checks, the socket owner check, the spawned
 //! daemon's environment and wait lines.
 
-#![cfg(all(unix, feature = "server"))]
+#![cfg(unix)]
 
 #[path = "../common/mod.rs"]
 mod common;
@@ -36,6 +36,7 @@ use std::{
 
 use common::{
     Store,
+    host,
     daemon_pid,
     daemon_status as status,
     stop_daemon,
@@ -68,13 +69,15 @@ use context_api::{
 use fs2::FileExt;
 use predicates::prelude::*;
 
-const BIN: &str = env!("CARGO_BIN_EXE_context-cli");
+use common::BIN;
 
-/// `<bin> --store <store>` with a clean environment.
+/// `<bin> --store <store>` with a clean environment (`context-http` is
+/// built next to the CLI).
 fn cli_at(
     bin: &Path,
     store: &Path,
 ) -> assert_cmd::Command {
+    host();
     let mut cmd = assert_cmd::Command::new(bin);
     for var in [
         "CONTEXT_SERVER",
@@ -82,7 +85,6 @@ fn cli_at(
         "CONTEXT_TOKEN",
         "CONTEXT_DAEMON",
         "CONTEXT_DAEMON_TIMEOUT",
-        "CONTEXT_TEST_NOT_A_DAEMON_HOST",
         "CONTEXT_TEST_SOCKET_UID",
     ] {
         cmd.env_remove(var);
@@ -129,13 +131,13 @@ impl Drop for TestDaemon {
     }
 }
 
-/// A daemon run by the test itself (`daemon run ARGS`), ready when this
-/// returns.
+/// A daemon run by the test itself (`context-http daemon run ARGS`), ready
+/// when this returns.
 fn run_daemon(
     store: &Path,
     args: &[&str],
 ) -> TestDaemon {
-    run_daemon_at(Path::new(BIN), store, args)
+    run_daemon_at(host(), store, args)
 }
 
 /// [`run_daemon`] with the binary at `bin`.

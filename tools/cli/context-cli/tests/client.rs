@@ -1,8 +1,6 @@
 //! Client mode (plan 04 §4.5): `--server` (servers are never discovered),
-//! the shell, events and tokens, against `context-cli serve` child
+//! the shell, events and tokens, against `context-http serve` child
 //! processes.
-
-#![cfg(feature = "server")]
 
 mod common;
 

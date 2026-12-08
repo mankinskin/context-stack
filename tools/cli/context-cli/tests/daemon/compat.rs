@@ -71,15 +71,15 @@ fn protocol_mismatch_replaces_only_an_idle_daemon_and_a_replaced_binary_gives_on
     // Same protocol, same binary: no note. Another build installed over the
     // daemon's binary: one note, and `daemon status` shows it.
     let dir = link_dir();
-    let installed = link(dir.path(), "context-cli");
+    let installed = link(host(), dir.path(), "context-http");
     let mut other = run_daemon_at(&installed, store.path(), &[]);
     let output = cli(store.path()).args(["search", "g", "bca"]).output().unwrap();
     assert!(output.status.success());
     assert_eq!(stderr(&output).matches("note: ").count(), 0, "{}", stderr(&output));
     assert_eq!(status(store.path())["status"]["daemon"]["binary_replaced"], false);
 
-    let next = dir.path().join("context-cli.new");
-    fs::copy(BIN, &next).unwrap();
+    let next = dir.path().join("context-http.new");
+    fs::copy(host(), &next).unwrap();
     fs::rename(&next, &installed).unwrap();
     let output = cli(store.path()).args(["search", "g", "bca"]).output().unwrap();
     assert!(output.status.success());
@@ -100,30 +100,26 @@ fn link_dir() -> tempfile::TempDir {
     private_tempdir_in(Path::new(env!("CARGO_TARGET_TMPDIR")))
 }
 
-/// `dir/name` as a hard link of the CLI binary.
+/// `dir/name` as a hard link of `binary`.
 fn link(
+    binary: &Path,
     dir: &Path,
     name: &str,
 ) -> PathBuf {
     fs::create_dir_all(dir).unwrap();
     let path = dir.join(name);
-    fs::hard_link(BIN, &path).unwrap();
+    fs::hard_link(binary, &path).unwrap();
     path
 }
 
-/// `--daemon start` with `bin` and `PATH`, as a caller that does not host
-/// the daemon itself unless `hosts`; the daemon's program (argv[0]).
+/// `--daemon start` with `bin` and `PATH`; the daemon's program (argv[0]).
 fn started_host(
     bin: &Path,
     store: &Path,
     path: &str,
-    hosts: bool,
 ) -> Result<String, String> {
     let mut cmd = cli_at(bin, store);
     cmd.env("PATH", path);
-    if !hosts {
-        cmd.env("CONTEXT_TEST_NOT_A_DAEMON_HOST", "1");
-    }
     let output = cmd.args(["--daemon", "start", "-q", "list"]).output().unwrap();
     if !output.status.success() {
         return Err(stderr(&output));
@@ -135,8 +131,7 @@ fn started_host(
 }
 
 #[test]
-#[cfg(debug_assertions)]
-fn the_daemon_host_is_the_caller_then_its_directory_then_path() {
+fn the_daemon_host_is_next_to_the_caller_then_on_path() {
     let dir = link_dir();
     let store = dir.path().join("store");
     fs::create_dir(&store).unwrap();
@@ -144,22 +139,53 @@ fn the_daemon_host_is_the_caller_then_its_directory_then_path() {
     let _stop = Stopper(store.clone());
     let system = "/usr/bin:/bin";
 
-    // The caller hosts the daemon.
-    assert_eq!(started_host(Path::new(BIN), &store, system, true).unwrap(), BIN);
     // `context-http` next to the caller.
-    let caller = link(&dir.path().join("a"), "context-cli");
-    let next = link(&dir.path().join("a"), "context-http");
-    assert_eq!(started_host(&caller, &store, system, false).unwrap(), next.display().to_string());
+    let caller = link(Path::new(BIN), &dir.path().join("a"), "context-cli");
+    let next = link(host(), &dir.path().join("a"), "context-http");
+    assert_eq!(started_host(&caller, &store, system).unwrap(), next.display().to_string());
     // `context-http` on PATH.
-    let caller = link(&dir.path().join("b"), "context-cli");
-    let on_path = link(&dir.path().join("p"), "context-http");
+    let caller = link(Path::new(BIN), &dir.path().join("b"), "context-cli");
+    let on_path = link(host(), &dir.path().join("p"), "context-http");
     let path = format!("{}:{system}", dir.path().join("p").display());
-    assert_eq!(started_host(&caller, &store, &path, false).unwrap(), on_path.display().to_string());
+    assert_eq!(started_host(&caller, &store, &path).unwrap(), on_path.display().to_string());
     // None: `DaemonUnavailable` with the install hint.
-    let err = started_host(&caller, &store, system, false).unwrap_err();
+    let err = started_host(&caller, &store, system).unwrap_err();
     assert!(err.contains("error: daemon unavailable"), "{err}");
     assert!(err.contains("no daemon host found"), "{err}");
     assert!(err.contains("hint: install context-http"), "{err}");
+    assert!(!daemon_running(&store).unwrap());
+}
+
+/// `daemon start` spawns `context-http daemon run` (redesign D2): a fake
+/// `context-http` on `PATH` records its arguments.
+#[test]
+fn daemon_start_spawns_context_http_with_the_store_and_its_flags() {
+    let dir = link_dir();
+    let store = dir.path().join("store");
+    fs::create_dir(&store).unwrap();
+    make_private(&store);
+    let _stop = Stopper(store.clone());
+    // No `context-http` next to the caller: the one on PATH is the host.
+    let caller = link(Path::new(BIN), &dir.path().join("a"), "context-cli");
+    let fake = dir.path().join("p");
+    fs::create_dir(&fake).unwrap();
+    let argv = dir.path().join("argv");
+    let script = fake.join("context-http");
+    fs::write(&script, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", argv.display())).unwrap();
+    chmod(&script, 0o700);
+
+    let output = cli_at(&caller, &store)
+        .env("PATH", format!("{}:/usr/bin:/bin", fake.display()))
+        .args(["--daemon-timeout", "2s", "daemon", "start", "--idle-exit", "1m"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "the fake host runs no daemon");
+    assert!(stderr(&output).contains("context-http daemon run"), "{}", stderr(&output));
+    let store = store.canonicalize().unwrap();
+    assert_eq!(
+        fs::read_to_string(&argv).unwrap().lines().collect::<Vec<_>>(),
+        ["daemon", "run", "--store", store.to_str().unwrap(), "--idle-exit", "60000ms"]
+    );
     assert!(!daemon_running(&store).unwrap());
 }
 

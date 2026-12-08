@@ -86,6 +86,22 @@ fn usage_errors_exit_2() {
         .code(2);
 }
 
+/// The CLI is a pure client (redesign D2): the server, the MCP server and
+/// the daemon itself are other binaries.
+#[test]
+fn serve_mcp_and_daemon_run_are_unknown_subcommands() {
+    let store = Store::new();
+    for args in [&["serve"][..], &["mcp"], &["daemon", "run"]] {
+        store
+            .cmd()
+            .args(args)
+            .assert()
+            .code(2)
+            .stderr(predicate::str::contains(format!("unrecognized subcommand '{}'", args[args.len() - 1])));
+    }
+    assert!(!context_api::connect::daemon_running(store.path()).unwrap());
+}
+
 #[test]
 fn unreachable_server_and_daemon_override() {
     let store = Store::new();

@@ -27,9 +27,8 @@
 //! when they cannot have run (see [`crate::client`]).
 //!
 //! **Starting** (mode `start`): under the start lock (`.daemon.start.lock`, next to the daemon lock) the client
-//! probes again, then spawns `<host> daemon run --store <store>` (the caller's
-//! own binary if it hosts the daemon, else `context-http` next to it, else on
-//! `PATH`) in a new session, with stdin and stdout on `/dev/null`, stderr in
+//! probes again, then spawns `<host> daemon run --store <store>` (the host is
+//! `context-http` next to the caller, else on `PATH`) in a new session, with stdin and stdout on `/dev/null`, stderr in
 //! `.daemon.log`, the store as working directory and only `PATH`, `HOME`,
 //! `XDG_RUNTIME_DIR` and `RUST_LOG` in its environment; then it waits until
 //! `/v1/health` answers. Several clients starting at once spawn one daemon.
@@ -164,8 +163,6 @@ pub struct ConnectOptions {
     pub wait: Option<Duration>,
     /// How long to wait for a daemon to start or answer.
     pub start_timeout: Duration,
-    /// The calling binary can host the daemon (`<exe> daemon run`).
-    pub self_hosts: bool,
     /// Store-level flags of a daemon this client starts.
     pub daemon_args: Vec<OsString>,
     /// The front end's command name, used in hints.
@@ -210,7 +207,6 @@ impl ConnectOptions {
             lifetime: Lifetime::OneShot,
             wait: None,
             start_timeout: DEFAULT_START_TIMEOUT,
-            self_hosts: false,
             daemon_args: Vec::new(),
             program,
             events: None,

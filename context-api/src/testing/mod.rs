@@ -4,6 +4,7 @@
 
 mod dirs;
 mod process;
+mod server;
 mod status;
 mod text;
 
@@ -24,6 +25,12 @@ pub use self::{
         terminate,
         wait_answering,
         wait_exit,
+    },
+    server::{
+        HttpServer,
+        TOKEN,
+        built_host,
+        host_binary,
     },
     status::{
         graph,

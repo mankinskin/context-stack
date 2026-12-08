@@ -78,7 +78,7 @@ impl RemoteBackend {
                 ErrorKind::Io,
                 format!("cannot reach server {}: {err}", self.url),
                 Some(
-                    "is `context-cli serve` running? check --server / CONTEXT_SERVER"
+                    "is `context-http serve` running? check --server / CONTEXT_SERVER"
                         .into(),
                 ),
             ),

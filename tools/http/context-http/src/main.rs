@@ -1,5 +1,6 @@
-//! `context-http` — runs the HTTP and WebSocket server of the context API,
-//! or with `daemon run` the store daemon on its Unix socket.
+//! `context-http` — runs the HTTP and WebSocket server of the context API
+//! (`serve`, also without a subcommand), or with `daemon run` the store
+//! daemon on its Unix socket.
 //!
 //! The server prints `{"listening":"http://ADDR","pid":PID}` on stdout once
 //! bound; logs go to stderr (`RUST_LOG`). The daemon logs to
@@ -29,6 +30,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Run the HTTP and WebSocket server (the default without a
+    /// subcommand).
+    Serve(ServeArgs),
     /// The store daemon.
     #[cfg(unix)]
     #[command(subcommand)]
@@ -53,17 +57,19 @@ async fn main() {
     match cli.command {
         #[cfg(unix)]
         Some(Command::Daemon(DaemonCommand::Run(args))) => run_daemon(args).await,
-        None => {
-            tracing_subscriber::fmt()
-                .with_env_filter(filter())
-                .with_writer(std::io::stderr)
-                .init();
-            let config = cli.serve.into_config();
-            if let Err(err) = context_http::serve(config, shutdown()).await {
-                eprintln!("context-http: {err}");
-                std::process::exit(1);
-            }
-        },
+        Some(Command::Serve(args)) => serve(args).await,
+        None => serve(cli.serve).await,
+    }
+}
+
+async fn serve(args: ServeArgs) {
+    tracing_subscriber::fmt()
+        .with_env_filter(filter())
+        .with_writer(std::io::stderr)
+        .init();
+    if let Err(err) = context_http::serve(args.into_config(), shutdown()).await {
+        eprintln!("context-http: {err}");
+        std::process::exit(1);
     }
 }
 

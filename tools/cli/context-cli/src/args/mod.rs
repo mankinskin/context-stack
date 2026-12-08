@@ -110,17 +110,14 @@ pub struct Cli {
 }
 
 /// The commands of the binary: the graph commands (also the shell's line
-/// grammar) and the long-running modes.
+/// grammar), the shell and the daemon controls.
 #[derive(Debug, Subcommand)]
 pub enum TopCommand {
     #[command(flatten)]
     Graph(CliCommand),
     /// Interactive shell (on the store's daemon, or on a server with --server); reads commands line by line when stdin is not a terminal.
     Shell(ShellArgs),
-    /// Run the HTTP and WebSocket server.
-    #[cfg(feature = "server")]
-    Serve(context_http::ServeArgs),
-    /// The store's daemon: start, stop, status, run, listeners, tokens.
+    /// The store's daemon: start, stop, status, listeners, tokens.
     #[cfg(unix)]
     Daemon(DaemonArgs),
     /// Take a lease on a graph in the daemon (loads it).
@@ -132,9 +129,6 @@ pub enum TopCommand {
     /// Save and unload a graph in the daemon, releasing its file lock.
     #[cfg(unix)]
     Close(CloseArgs),
-    /// Run the MCP server on stdio (a client of the store's daemon, or a proxy with --server).
-    #[cfg(feature = "mcp")]
-    Mcp(McpArgs),
 }
 
 #[cfg(unix)]
@@ -159,15 +153,6 @@ pub enum DaemonCommand {
     /// The daemon's clients, leases, loaded graphs and queues (`running:
     /// false` when none runs; never starts one).
     Status(OutArgs),
-    /// Run the daemon in this process (what `start` spawns): `daemon run
-    /// [--foreground] [--idle-exit 15m] …`.
-    #[cfg(feature = "server")]
-    #[command(disable_help_flag = true)]
-    Run {
-        /// The flags of `context-http daemon run` (`--help` lists them).
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true, value_name = "FLAGS")]
-        args: Vec<OsString>,
-    },
     /// Open a public TCP listener in the daemon (per-client tokens).
     Listen {
         /// Address to listen on, e.g. 127.0.0.1:8787.
@@ -304,24 +289,6 @@ pub enum TokenPermissionArg {
 pub struct ShellArgs {
     /// Default graph of commands without a graph argument (`use` changes it).
     pub graph: Option<String>,
-}
-
-#[cfg(feature = "mcp")]
-#[derive(Debug, Args)]
-pub struct McpArgs {
-    /// Allow `files` inputs below DIR (this process reads them, in every
-    /// mode).
-    #[arg(long, value_name = "DIR")]
-    pub allow_fs: Option<PathBuf>,
-    /// Maximum size of one tool result, e.g. 32768, 64KiB, 1MiB.
-    #[arg(long, value_name = "BYTES", value_parser = context_mcp::parse_size, default_value_t = context_mcp::DEFAULT_MAX_OUTPUT)]
-    pub max_output: usize,
-    /// Register `context_delete_graph` and allow overwriting graphs.
-    #[arg(long)]
-    pub allow_delete: bool,
-    /// Hard vertex cap of `context_render`.
-    #[arg(long, value_name = "N", default_value_t = context_mcp::DEFAULT_RENDER_CAP)]
-    pub render_cap: usize,
 }
 
 /// One line of the shell: a graph command without the program name.

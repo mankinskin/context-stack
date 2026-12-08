@@ -253,18 +253,11 @@ fn client_sources(tools: &Path) -> Vec<(String, String)> {
         .collect()
 }
 
-/// `(file, crate)`: the CLI's `serve`, `daemon run` and `mcp` link the
-/// server until the pure CLI (redesign 2.3) removes them.
-const SERVER_LINKS: [(&str, &str); 3] = [
-    ("cli/context-cli/src/args/mod.rs", "context_http::"),
-    ("cli/context-cli/src/daemon/run.rs", "context_http::"),
-    ("cli/context-cli/src/serve.rs", "context_http::"),
-];
-
 /// Only the daemon opens graphs (redesign D1): the clients' code uses no
 /// path of `context_daemon` or `context_http` (their test modules may, as
-/// dev-dependencies), they do not depend on `context-daemon`, and
-/// `context-api` does not depend on the graph crates.
+/// dev-dependencies), they do not depend on `context-daemon`, the CLI is a
+/// pure client (D2: no `context-http`, no `context-mcp`), and `context-api`
+/// does not depend on the graph crates.
 #[test]
 fn clients_and_the_api_do_not_reach_the_graphs() {
     let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
@@ -275,23 +268,15 @@ fn clients_and_the_api_do_not_reach_the_graphs() {
         files.iter().map(|(file, _)| file).collect::<Vec<_>>()
     );
     let mut found = Vec::new();
-    let mut used = Vec::new();
     for (file, code) in &files {
         // A path, not the name: the MCP tool `context_daemon` is no link.
         for name in ["context_daemon::", "context_http::"] {
-            if !code.contains(name) {
-                continue;
-            }
-            match SERVER_LINKS.iter().find(|(path, allowed)| file == path && name == *allowed) {
-                Some(allowed) => used.push(*allowed),
-                None => found.push(format!("{file}: {name}")),
+            if code.contains(name) {
+                found.push(format!("{file}: {name}"));
             }
         }
     }
     assert!(found.is_empty(), "clients must not link the daemon: {found:#?}");
-    for allowed in SERVER_LINKS {
-        assert!(used.contains(&allowed), "stale exception, remove it: {allowed:?}");
-    }
     // The resolved manifests (every table form and target), not the text.
     let metadata = std::process::Command::new(env!("CARGO"))
         .args(["metadata", "--format-version", "1", "--no-deps", "--offline"])
@@ -318,6 +303,10 @@ fn clients_and_the_api_do_not_reach_the_graphs() {
     for client in ["context-cli", "context-mcp"] {
         let deps = normal_dependencies(client);
         assert!(!deps.iter().any(|dep| dep == "context-daemon"), "{client} depends on context-daemon: {deps:?}");
+    }
+    let cli = normal_dependencies("context-cli");
+    for server in ["context-http", "context-mcp"] {
+        assert!(!cli.iter().any(|dep| dep == server), "context-cli depends on {server}: {cli:?}");
     }
     let api = normal_dependencies("context-api");
     for graph in ["context-trace", "context-search", "context-read"] {

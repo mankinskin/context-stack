@@ -1,6 +1,5 @@
-//! Command-line flags of the server, shared by the `context-http` binary
-//! and `context-cli serve`, and their parsers (also used by
-//! [`crate::DaemonArgs`]).
+//! Command-line flags of the server (`context-http` / `context-http
+//! serve`) and their parsers (also used by [`crate::DaemonArgs`]).
 
 use std::{
     net::{
@@ -29,7 +28,7 @@ pub enum SaveArg {
     Manual,
 }
 
-/// Flags of `context-http` / `context-cli serve`.
+/// Flags of `context-http` / `context-http serve`.
 #[derive(Debug, Clone, clap::Args)]
 pub struct ServeArgs {
     /// Graphs to open at start (default: opened on first use).

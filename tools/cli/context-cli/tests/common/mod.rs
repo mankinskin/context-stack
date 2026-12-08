@@ -1,22 +1,16 @@
 //! Helpers of the CLI integration tests: a temporary store and the binary.
-//! Commands start the store's daemon (`--daemon start` is the default); a
-//! [`Store`] stops it when dropped, so no test leaves a daemon running.
+//! Commands start the store's daemon (`--daemon start` is the default) with
+//! `context-http` next to the CLI (built if missing); a [`Store`] stops it
+//! when dropped, so no test leaves a daemon running.
 
 #![allow(dead_code)]
 
 use std::{
-    io::{
-        BufRead,
-        BufReader,
-    },
     path::{
         Path,
         PathBuf,
     },
-    process::{
-        Child,
-        Stdio,
-    },
+    sync::OnceLock,
     time::{
         Duration,
         Instant,
@@ -31,6 +25,10 @@ use context_api::{
     Outcome,
     Request,
     Response,
+    testing::{
+        HttpServer,
+        host_binary,
+    },
 };
 use context_daemon::{
     Session,
@@ -53,8 +51,18 @@ impl Drop for Store {
     }
 }
 
+/// The CLI binary.
+pub const BIN: &str = env!("CARGO_BIN_EXE_context-cli");
+
+/// The daemon host the CLI starts: `context-http` next to it.
+pub fn host() -> &'static Path {
+    static HOST: OnceLock<PathBuf> = OnceLock::new();
+    HOST.get_or_init(|| host_binary(Path::new(BIN)))
+}
+
 /// `context-cli --store <store>` with a clean environment.
 pub fn cli(store: &Path) -> assert_cmd::Command {
+    host();
     let mut cmd = assert_cmd::Command::new(env!("CARGO_BIN_EXE_context-cli"));
     for var in [
         "CONTEXT_SERVER",
@@ -62,7 +70,6 @@ pub fn cli(store: &Path) -> assert_cmd::Command {
         "CONTEXT_TOKEN",
         "CONTEXT_DAEMON",
         "CONTEXT_DAEMON_TIMEOUT",
-        "CONTEXT_TEST_NOT_A_DAEMON_HOST",
         "CONTEXT_TEST_SOCKET_UID",
     ] {
         cmd.env_remove(var);
@@ -114,6 +121,7 @@ impl Store {
     /// A private directory (mode 0700): the daemon refuses a store that
     /// others can write to.
     pub fn new() -> Self {
+        host();
         Self {
             dir: context_api::testing::private_tempdir(),
         }
@@ -224,35 +232,25 @@ pub fn parse_response(stdout: &[u8]) -> Response {
         .unwrap_or_else(|e| panic!("not a Response ({e}): {text}"))
 }
 
-/// The token `default` of [`ServerProcess`] unless it is given.
-pub const TOKEN: &str = "test-token";
+/// A `context-http serve` child process on an ephemeral port.
+pub struct ServerProcess(HttpServer);
 
-/// A `context-cli serve` child process on an ephemeral port.
-pub struct ServerProcess {
-    pub url: String,
-    pub pid: u32,
-    token: String,
-    child: Option<Child>,
+impl std::ops::Deref for ServerProcess {
+    type Target = HttpServer;
+
+    fn deref(&self) -> &HttpServer {
+        &self.0
+    }
 }
 
 impl ServerProcess {
-    /// `context-cli --store STORE serve --http 127.0.0.1:0 ARGS...`; waits
-    /// for the listening line. The token `default` is [`TOKEN`] unless
-    /// `ARGS` has `--token`.
+    /// `context-http serve --store STORE --http 127.0.0.1:0 ARGS...`;
+    /// waits for the listening line. The token `default` is
+    /// [`context_api::testing::TOKEN`] unless `ARGS` has `--token`.
     pub fn start(
         store: &Path,
         args: &[&str],
     ) -> Self {
-        let token = args
-            .iter()
-            .position(|arg| *arg == "--token")
-            .map_or(TOKEN, |at| args[at + 1])
-            .to_string();
-        let own_token: &[&str] = if args.contains(&"--token") {
-            &[]
-        } else {
-            &["--token", TOKEN]
-        };
         // The daemon refuses a store directory that others can write to;
         // `serve` runs the store's daemon, so the one that commands
         // started (`--daemon start`) stops first.
@@ -260,68 +258,12 @@ impl ServerProcess {
             context_api::testing::make_private(store);
             stop_daemon(store);
         }
-        let mut child =
-            std::process::Command::new(env!("CARGO_BIN_EXE_context-cli"))
-                .env_remove("CONTEXT_SERVER")
-                .env_remove("CONTEXT_STORE")
-                .env_remove("CONTEXT_TOKEN")
-                .env("RUST_LOG", "warn")
-                .arg("--store")
-                .arg(store)
-                .args(["serve", "--http", "127.0.0.1:0"])
-                .args(own_token)
-                .args(args)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::inherit())
-                .spawn()
-                .expect("spawn context-cli serve");
-        let mut line = String::new();
-        BufReader::new(child.stdout.take().unwrap())
-            .read_line(&mut line)
-            .unwrap();
-        let listening: serde_json::Value = serde_json::from_str(&line)
-            .unwrap_or_else(|e| panic!("no listening line ({e}): {line:?}"));
-        Self {
-            url: listening["listening"].as_str().unwrap().to_string(),
-            pid: listening["pid"].as_u64().unwrap() as u32,
-            token,
-            child: Some(child),
-        }
-    }
-
-    /// The value of the token `default`.
-    pub fn token(&self) -> &str {
-        &self.token
+        Self(HttpServer::start(host(), store, args))
     }
 
     /// Graceful shutdown (SIGINT): saves graphs and releases their locks.
-    pub fn stop(mut self) {
-        self.shutdown();
-    }
-
-    fn shutdown(&mut self) {
-        let Some(mut child) = self.child.take() else {
-            return;
-        };
-        let _ = std::process::Command::new("kill")
-            .args(["-INT", &self.pid.to_string()])
-            .status();
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while Instant::now() < deadline {
-            if let Ok(Some(_)) = child.try_wait() {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-}
-
-impl Drop for ServerProcess {
-    fn drop(&mut self) {
-        self.shutdown();
+    pub fn stop(self) {
+        self.0.stop();
     }
 }
 

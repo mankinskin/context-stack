@@ -4,7 +4,7 @@
 //! remote backend (streamed large texts, progress and wait events).
 
 mod remote;
-#[cfg(all(test, feature = "server"))]
+#[cfg(all(test, unix))]
 mod tests;
 
 use context_api::{
@@ -49,14 +49,9 @@ pub fn connect_options(
     options.lifetime = lifetime;
     options.wait = cli.wait;
     options.start_timeout = cli.daemon_timeout;
-    options.self_hosts = cfg!(feature = "server");
     #[cfg(debug_assertions)]
     {
-        // The binary does not count as a daemon host (tests of the host
-        // lookup), and the expected socket owner.
-        if hook("CONTEXT_TEST_NOT_A_DAEMON_HOST").is_some() {
-            options.self_hosts = false;
-        }
+        // The expected socket owner.
         options.expect_uid = hook("CONTEXT_TEST_SOCKET_UID").and_then(|uid| uid.parse().ok());
     }
     options

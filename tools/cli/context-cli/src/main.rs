@@ -11,15 +11,9 @@ mod backend;
 mod daemon;
 mod error;
 mod input;
-#[cfg(feature = "mcp")]
-mod mcp;
 mod output;
 mod progress;
 mod run;
-#[cfg(any(feature = "server", feature = "mcp"))]
-mod runtime;
-#[cfg(feature = "server")]
-mod serve;
 mod shell;
 #[cfg(unix)]
 mod tokens;
@@ -54,8 +48,6 @@ fn main() -> ExitCode {
     let code = match &cli.command {
         TopCommand::Graph(command) => run::run(&cli, command, sub),
         TopCommand::Shell(args) => shell::run(&cli, args),
-        #[cfg(feature = "server")]
-        TopCommand::Serve(args) => serve::run(args.clone()),
         #[cfg(unix)]
         TopCommand::Daemon(args) => daemon::run(&cli, &args.command),
         #[cfg(unix)]
@@ -64,8 +56,6 @@ fn main() -> ExitCode {
         TopCommand::Release(args) => daemon::release(&cli, args),
         #[cfg(unix)]
         TopCommand::Close(args) => daemon::close(&cli, args),
-        #[cfg(feature = "mcp")]
-        TopCommand::Mcp(args) => mcp::run(&cli, args),
     };
     ExitCode::from(code)
 }

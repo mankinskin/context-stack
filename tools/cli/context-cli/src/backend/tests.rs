@@ -5,6 +5,11 @@ use context_api::{
     Request,
     client::RemoteBackend,
     plan_read,
+    testing::{
+        HttpServer,
+        built_host,
+        private_tempdir,
+    },
     types::{
         ExportFormat,
         Gate,
@@ -41,6 +46,13 @@ fn read(inputs: Vec<Input>) -> Request {
     )
 }
 
+/// `context-http serve` on `store` and its client.
+fn serve(store: &std::path::Path) -> (HttpServer, RemoteBackend) {
+    let server = HttpServer::start(&built_host(), store, &[]);
+    let remote = RemoteBackend::new(server.url.clone(), Some(server.token().into()));
+    (server, remote)
+}
+
 fn export(backend: &dyn Backend) -> String {
     let response = backend.execute(Request::new(Command::Export {
         graph: "g".into(),
@@ -60,20 +72,8 @@ fn export(backend: &dyn Backend) -> String {
 /// together; the merged report equals a local read of all inputs.
 #[test]
 fn large_inputs_are_streamed_in_order() {
-    let dir = tempfile::tempdir().unwrap();
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    let mut config =
-        context_http::ServerConfig::new(dir.path().join("remote"));
-    config.addr = "127.0.0.1:0".parse().unwrap();
-    let server = runtime
-        .block_on(context_http::Serving::bind(config))
-        .unwrap();
-    let remote =
-        RemoteBackend::new(server.url(), Some(server.token().into()));
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let task = runtime.spawn(server.run(async {
-        let _ = stopped.await;
-    }));
+    let dir = private_tempdir();
+    let (server, remote) = serve(&dir.path().join("remote"));
     let local = context_daemon::Host::new(
         context_daemon::SessionConfig::new(dir.path().join("local")),
         context_daemon::HostConfig::this_process(),
@@ -177,8 +177,7 @@ fn large_inputs_are_streamed_in_order() {
         );
     }
 
-    stop.send(()).unwrap();
-    runtime.block_on(task).unwrap().unwrap();
+    server.stop();
 }
 
 /// Concurrent observed requests with the same caller id each see only
@@ -192,20 +191,8 @@ fn observed_remote_requests_get_fresh_ids() {
 
     use context_api::Event;
 
-    let dir = tempfile::tempdir().unwrap();
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    let mut config =
-        context_http::ServerConfig::new(dir.path().join("store"));
-    config.addr = "127.0.0.1:0".parse().unwrap();
-    let server = runtime
-        .block_on(context_http::Serving::bind(config))
-        .unwrap();
-    let remote =
-        RemoteBackend::new(server.url(), Some(server.token().into()));
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let task = runtime.spawn(server.run(async {
-        let _ = stopped.await;
-    }));
+    let dir = private_tempdir();
+    let (server, remote) = serve(&dir.path().join("store"));
 
     let observe = |id: Option<u64>, graph: &str, label: &str, create: bool| {
         let events = Arc::new(Mutex::new(Vec::<Event>::new()));
@@ -266,6 +253,5 @@ fn observed_remote_requests_get_fresh_ids() {
         assert!(events.is_empty());
     }
 
-    stop.send(()).unwrap();
-    runtime.block_on(task).unwrap().unwrap();
+    server.stop();
 }

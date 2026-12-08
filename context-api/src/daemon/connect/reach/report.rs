@@ -18,6 +18,7 @@ use crate::{
     PROTOCOL_VERSION,
     connect::{
         ConnectOptions,
+        HOST_BINARY,
         response,
     },
     control::DaemonInfo,
@@ -90,7 +91,7 @@ pub(super) fn unavailable(
         None => hints.push(format!("the daemon log: {}", log_text(options))),
     }
     hints.push(format!(
-        "to troubleshoot: {program} daemon run --store {store} --foreground; {program} daemon status"
+        "to troubleshoot: {HOST_BINARY} daemon run --store {store} --foreground; {program} daemon status"
     ));
     response(ApiError::DaemonUnavailable {
         store,

@@ -3,8 +3,6 @@
 //! start`: `start`; `daemon status` never starts one), whatever `--daemon`
 //! and `--server` say.
 
-#[cfg(feature = "server")]
-mod run;
 mod status;
 
 use std::time::{
@@ -28,8 +26,6 @@ use context_api::{
     util::time::approx,
 };
 
-#[cfg(feature = "server")]
-use self::run::run_daemon;
 use self::status::status;
 pub(crate) use self::status::status_text;
 use crate::{
@@ -64,8 +60,6 @@ pub fn run(
         DaemonCommand::Start(args) => start(cli, args),
         DaemonCommand::Stop { force } => stop(cli, *force),
         DaemonCommand::Status(out) => status(cli, out),
-        #[cfg(feature = "server")]
-        DaemonCommand::Run { args } => run_daemon(cli, args),
         DaemonCommand::Listen { addr, cors } => control(
             cli,
             cli.format,

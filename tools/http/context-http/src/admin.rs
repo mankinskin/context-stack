@@ -40,7 +40,7 @@ fn unavailable(
         format!("cannot reach the daemon at {}: {reason}", socket.display()),
     );
     response.hints = vec![
-        "is a daemon running for this store? start one with `context-cli serve` or `context-http daemon run`".into(),
+        "is a daemon running for this store? start one with `context-cli daemon start` or `context-http daemon run`".into(),
     ];
     response
 }
