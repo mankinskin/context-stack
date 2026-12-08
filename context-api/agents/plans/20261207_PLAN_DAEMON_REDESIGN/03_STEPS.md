@@ -103,3 +103,6 @@ tests, folders per concern, one implementation of shared logic).
 
 | Step | Commits | Reviews |
 |------|---------|---------|
+| 1.1 | 780599d | code review: no findings; test names equal modulo `client::`→`backend::` |
+| 1.2 | be0dcc0 | code review: no findings; 3 tests moved with their names |
+| 1.3 | be54f39 | code review: no findings; 412 test names equal modulo `daemon::host::`→`host::`; 3552 moved lines equal; gate 411 passed, 1 ignored |
