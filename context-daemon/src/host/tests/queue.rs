@@ -67,17 +67,20 @@ fn queued_reads_wait_with_estimates_of_the_running_read() {
         // Input 0 read: 200 of 800 chars in 5 s, 15 s left. The waits
         // follow the running read's estimate once it is recorded.
         stepper.step_to_input(1);
-        let eta_b = latest_eta(&b_events.wait_for(|e| latest_eta(e).is_some_and(|eta| eta.abs_diff(15_000) <= 1000)));
+        // The estimate depends on when the stepper's events arrive; within the
+        // tolerance of `assert_eta`.
+        let near = |expected: f64| move |eta: u64| (eta as f64 - expected).abs() <= ETA_ANCHOR_TOLERANCE * expected;
+        let eta_b = latest_eta(&b_events.wait_for(|e| latest_eta(e).is_some_and(near(15_000.0))));
         assert_eta(eta_b, Duration::from_secs(15));
         // Behind it: 102 chars at the running read's 40 chars per second.
-        let behind_b = |e: &[Event]| latest_eta(e).is_some_and(|eta| eta.abs_diff(17_550) <= 1000);
+        let behind_b = |e: &[Event]| latest_eta(e).is_some_and(near(17_550.0));
         let (_, position, eta_c, _) = waits(&c_events.wait_for(behind_b)).last().unwrap().clone();
         assert_eq!(position, 2);
         assert!(eta_c.unwrap() >= eta_b.unwrap(), "{eta_c:?} < {eta_b:?}");
 
         // Input 1 read: 400 of 800 chars in 10 s, 10 s left.
         stepper.step_to_input(2);
-        let later = latest_eta(&b_events.wait_for(|e| latest_eta(e).is_some_and(|eta| eta < 15_000)));
+        let later = latest_eta(&b_events.wait_for(|e| latest_eta(e).is_some_and(near(10_000.0))));
         assert_eta(later, Duration::from_secs(10));
 
         stepper.finish();

@@ -253,3 +253,20 @@ pub(crate) fn files(dir: &Path) -> Vec<String> {
     names.sort();
     names
 }
+
+/// Wait until `graph` can be opened exclusively: a child that another
+/// test forks while the lock is held keeps a copy of the locked file until
+/// its exec, so a release is not seen at once.
+pub(crate) async fn wait_released(
+    store: &GraphStore,
+    graph: &str,
+) {
+    let start = Instant::now();
+    loop {
+        match store.open(graph, OpenMode::Exclusive) {
+            Ok(held) => return drop(held),
+            Err(err) => assert!(start.elapsed() < WAIT, "{graph} is not released: {err}"),
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}

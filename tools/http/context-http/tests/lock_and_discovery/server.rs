@@ -18,7 +18,8 @@ async fn the_server_holds_graph_locks_and_writes_no_discovery_files() {
     let (status, _) = server.execute(json!({ "command": "close", "graph": "g" })).await;
     assert_eq!(status, StatusCode::OK);
     let store = GraphStore::new(server.store());
-    drop(store.open("g", OpenMode::Exclusive).expect("released by close"));
+    // Released by close.
+    wait_released(&store, "g").await;
     let (status, _) = server.post_text("/v1/graphs/g/read", "abcab").await;
     assert_eq!(status, StatusCode::OK);
     assert!(store.open("g", OpenMode::Exclusive).is_err());
@@ -38,7 +39,7 @@ async fn the_server_holds_graph_locks_and_writes_no_discovery_files() {
     let store_dir = dir.path().join("store");
     assert!(store_dir.join("g.ctx").is_file());
     assert!(files(&store_dir).iter().all(|name| !name.ends_with(".server.json")));
-    store.open("g", OpenMode::Exclusive).unwrap();
+    wait_released(&store, "g").await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
