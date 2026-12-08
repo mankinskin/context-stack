@@ -113,3 +113,20 @@ tests, folders per concern, one implementation of shared logic).
 | 3.2 | 43548a6; test fix 5fe9c9c | code review: no findings. New test `a_search_behind_a_running_write_reports_the_wait` fails without the fix (the writer is an overwriting create: searches run beside a plain read). Open gap: `context_open_graph`/`context_close_graph` use control calls without an event channel, so they still send no progress — to be covered by 5.1 (a load is a `loading` phase of the request). Flaky `a_second_daemon_refuses_when_the_other_places_lock_is_held` (4/15 in parallel): a concurrently forked child keeps the locked file until exec → the test waits for the release. Gate twice 417 passed, 1 ignored |
 | 3.3 | 5ca2df1 | Agent blocked by a content policy before finishing; finished directly (two tests still expected rounded values: MCP `messages`, daemon `queued_reads_wait…` now ±1 s). Code review: rounding also throttled the daemon's wait re-sends (≈2× more wait events with exact ETAs) → CLI line mode prints a wait again only when more than its estimate's value changed (test fails without it); the event rate itself is replaced in 5.1 (1 s interval). Gate twice 419 passed, 1 ignored |
 | 3.4 | 6fc31a8; tests df97a11 | Security review: one finding (MEDIUM, 8/10) — no total cap and the permission check after buffering all inputs → fixed: `--max-read-total` (default 1 GiB, checked sum) and `write` checked before the body (tests fail without the fix). Code review: (1) an older protocol-1 daemon would store the framed body as one text — accepted under D20 (all binaries the same build); (2) reads with > 10 000 inputs or a header > 1 MiB now fail where `/v1/execute` took them — no fallback by decision (open: raise the limits if needed). Flaky tests under load fixed (exact estimates, delayed lock release). Gate four times 425 passed, 1 ignored |
+
+### Phase 3 live check (2026-12-08)
+
+Installed `context-cli`, `context-http` and `context-mcp` all report 0.1.0.
+Checks used an isolated store, two stdio MCP processes simulating chats,
+and a streamable HTTP MCP client; no VS Code UI was exercised.
+
+| Check | Result |
+|-------|--------|
+| 11 — queued read (M1) | Both reads succeeded. While the second was queued, its progress alternated between `waiting for ... write` and `input · ETA estimating...`, with a growing total. M1 remains reproducible as expected. |
+| Search progress forwarding (3.2) | A search blocked by another MCP client's overwriting create received a wait notification and succeeded. |
+| 13 — close and reload (M2) | `close` unloaded the graph; an MCP search reloaded it and succeeded in 1.03 s, with no progress notification. M2 remains reproducible as expected. |
+| 19 — HTTP MCP (M3) | HTTP and stdio searches returned the same result. Status showed `mcp-http:<token>:Visual Studio Code` once, with no `pid 0`; DELETE returned 202 and removed the tenant. |
+| Multi-file read (3.4) | Two 2 MiB files and three small files produced five inputs and one daemon `read` log entry (4,194,337 bytes). The large files were mostly empty-line padding, with about 5 KiB of content each; this validates transport and request grouping, not sustained processing of 4 MiB of nonempty text. |
+| Removed mode | `context-cli --daemon off list` exited 2, listing `connect` and `start`. |
+
+The isolated daemon was stopped and its status confirmed `running: false`.
