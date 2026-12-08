@@ -236,3 +236,74 @@ fn the_connection_path_has_no_session() {
         .collect();
     assert!(named.is_empty(), "the connection path names a Session: {named:#?}");
 }
+
+/// Files of `crate` (`cli` or `mcp`) under `tools/<crate>/context-<crate>/src`
+/// outside test modules, relative to `tools/`.
+fn client_sources(tools: &Path) -> Vec<(String, String)> {
+    let mut files = Vec::new();
+    for client in ["cli/context-cli", "mcp/context-mcp"] {
+        sources(&tools.join(client).join("src"), &mut files);
+    }
+    files
+        .iter()
+        .map(|file| {
+            let relative = file.strip_prefix(tools).unwrap().to_string_lossy().into_owned();
+            (relative, front_end_code(&std::fs::read_to_string(file).unwrap()))
+        })
+        .collect()
+}
+
+/// `(file, crate)`: the CLI's `serve`, `daemon run` and `mcp` link the
+/// server until the pure CLI (redesign 2.3) removes them.
+const SERVER_LINKS: [(&str, &str); 3] = [
+    ("cli/context-cli/src/args/mod.rs", "context_http::"),
+    ("cli/context-cli/src/daemon/run.rs", "context_http::"),
+    ("cli/context-cli/src/serve.rs", "context_http::"),
+];
+
+/// Only the daemon opens graphs (redesign D1): the clients' code uses no
+/// path of `context_daemon` or `context_http` (their test modules may, as
+/// dev-dependencies), they do not depend on `context-daemon`, and
+/// `context-api` does not depend on the graph crates.
+#[test]
+fn clients_and_the_api_do_not_reach_the_graphs() {
+    let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+    let files = client_sources(&tools);
+    assert!(
+        files.iter().any(|(file, _)| file == "mcp/context-mcp/src/lib.rs"),
+        "the scan finds both clients: {:?}",
+        files.iter().map(|(file, _)| file).collect::<Vec<_>>()
+    );
+    let mut found = Vec::new();
+    let mut used = Vec::new();
+    for (file, code) in &files {
+        // A path, not the name: the MCP tool `context_daemon` is no link.
+        for name in ["context_daemon::", "context_http::"] {
+            if !code.contains(name) {
+                continue;
+            }
+            match SERVER_LINKS.iter().find(|(path, allowed)| file == path && name == *allowed) {
+                Some(allowed) => used.push(*allowed),
+                None => found.push(format!("{file}: {name}")),
+            }
+        }
+    }
+    assert!(found.is_empty(), "clients must not link the daemon: {found:#?}");
+    for allowed in SERVER_LINKS {
+        assert!(used.contains(&allowed), "stale exception, remove it: {allowed:?}");
+    }
+    let dependencies = |manifest: &Path| -> String {
+        let text = std::fs::read_to_string(manifest).unwrap();
+        let start = text.find("[dependencies]").expect("a [dependencies] table");
+        let rest = &text[start + 1..];
+        rest[..rest.find("\n[").unwrap_or(rest.len())].to_string()
+    };
+    for client in ["cli/context-cli", "mcp/context-mcp"] {
+        let deps = dependencies(&tools.join(client).join("Cargo.toml"));
+        assert!(!deps.contains("context-daemon"), "{client} depends on context-daemon:\n{deps}");
+    }
+    let api = dependencies(&tools.join("../context-api/Cargo.toml"));
+    for graph in ["context-trace", "context-search", "context-read"] {
+        assert!(!api.contains(graph), "context-api depends on {graph}:\n{api}");
+    }
+}

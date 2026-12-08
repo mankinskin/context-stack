@@ -1,22 +1,30 @@
 # context-api
 
-The command API of the context stack. Every tool — the
-[CLI and shell](../tools/cli/context-cli/README.md), the
-[HTTP/WebSocket server](../tools/http/context-http/README.md) and the
-[MCP server](../tools/mcp/context-mcp/README.md) — sends a `Request` to the
-`Session` of the store's daemon or of a server and gets a `Response`, so
-every transport returns the same JSON.
+The protocol, client and display layer of the context stack, shared by
+every crate. Every client — the [CLI and shell](../tools/cli/context-cli/README.md)
+and the [MCP server](../tools/mcp/context-mcp/README.md) — sends a
+`Request` to the store daemon and gets a `Response`; the daemon
+([context-daemon](../context-daemon/README.md), run by
+[context-http](../tools/http/context-http/README.md)) executes it with its
+`context_daemon::Session`, so every transport returns the same JSON.
 
 ```text
 context-cli / shell ─┐
-context-http ────────┼──► Session::execute(Request) -> Response
-context-mcp ─────────┘          │
-                    context-read · context-search · context-trace
+context-mcp ─────────┴──► Request ──► context-http ──► context_daemon::Session ──► Response
+                                                              │
+                                          context-read · context-search · context-trace
 ```
 
+`context-api` holds the protocol (`Request`, `Response`, `Command`,
+`Control`, `Event`, `types`), the `Backend` trait, the client
+(`RemoteBackend`, `connect`), the daemon paths, the display and progress
+helpers and the shared test fixtures (`testing`). It does not depend on the
+graph crates: only `context-daemon` opens graphs.
+
 `read` (with `create` and `import`) is the only command that adds vertices:
-text is read with `context_read::read`. There is no insert command. Search
-uses positioned `context-search`; nothing uses the legacy row model.
+the daemon reads text with `context_read::read`. There is no insert
+command. Search uses positioned `context-search`; nothing uses the legacy
+row model.
 
 Plan and design notes:
 [agents/plans/20261126_PLAN_CONTEXT_TOOLS](agents/plans/20261126_PLAN_CONTEXT_TOOLS/README.md).
@@ -24,17 +32,19 @@ Plan and design notes:
 ## Usage
 
 ```rust
-use context_api::{Command, CommandResult, Request, Session, SessionConfig};
+use context_api::{Command, CommandResult, ConnectOptions, Request, TenantKind, connect};
 use context_api::types::{Input, SearchView, Split};
 
-let session = Session::new(SessionConfig::new(".context-engine"));
+// Feature `client`; starts the store's daemon unless it runs.
+let connection = connect(ConnectOptions::new(".context-engine", "my-tool", TenantKind::Cli))?;
+let backend = connection.backend();
 let create = Command::Create {
     graph: "notes".into(),
     inputs: vec![Input::Text { text: "the quick brown fox".into(), label: None }],
     split: Split::None,
     overwrite: false,
 };
-session.execute(Request::new(create)).into_result()?;
+backend.execute(Request::new(create)).into_result()?;
 
 let search = Command::Search {
     graph: "notes".into(),
@@ -42,7 +52,7 @@ let search = Command::Search {
     view: SearchView::Parents,
     limits: Default::default(),
 };
-if let CommandResult::Search(result) = session.execute(Request::new(search)).into_result()? {
+if let CommandResult::Search(result) = backend.execute(Request::new(search)).into_result()? {
     println!("{:?} in {:?} parents", result.outcome, result.parents_total);
 }
 ```
@@ -113,12 +123,14 @@ The render gate defaults to 64 vertices and 4 096 label characters;
   errors ignore them and map unknown event and error variants to `Unknown`.
   The version changes only for breaking changes.
 
-## Storage
+## Daemon files
+
+The graph files (`<store>/<name>.ctx`, their locks and logs) belong to the
+daemon ([context-daemon](../context-daemon/README.md#storage)). The files of
+the daemon itself, which clients derive from the store
+(`context_api::daemon::paths`):
 
 ```text
-<store>/notes.ctx              graph file: magic, version, JSON metadata
-                               (input log, counts), bincode graph, crc32
-<store>/notes.ctx.lock         advisory lock (exclusive while a writer has it open)
 <store>/.daemon.lock           held for the whole life of the store daemon ("running")
 <store>/.daemon.sock           the daemon's socket, mode 0600 (under $XDG_RUNTIME_DIR/context-engine/
                                for store paths too long for a socket address)
@@ -137,41 +149,14 @@ find the same daemon. Clients and new daemons look at both places, so a
 
 - There is no discovery file: a client finds the daemon through its socket
   (derived from the store) or through an explicit server URL.
-
-- Graphs are addressed by name (`<store>/<name>.ctx`) or, where allowed
-  (`SessionConfig::allow_graph_paths`, or below `allow_fs`), by a path
-  ending in `.ctx`.
-- Saves replace the file atomically (temporary file, fsync, rename); a
-  crash leaves the previous file. `create` writes the file once, at the end.
-- Loading validates the checksum, the graph (context-trace `serde`
-  feature: structure, store checks) and the input log.
-- Old row-model workspaces (`<store>/<name>/metadata.json`) are rejected
-  with a hint to re-create the graph from its source text.
-
-## Sessions
-
-`SessionConfig` selects the behaviour of a front end:
-
-| Field | One-shot (tests, tools) | Lease mode (`lease: true`) | Store daemon (`Host`) |
-|---|---|---|---|
-| `keep_open` | false: open, run, close per command | true: graphs stay loaded | true: loaded graphs hold an exclusive file lock |
-| `save` | `OnWrite` | every write saves | the daemon's `--save` policy (default `on-read`) |
-| `allow_fs` | as configured | as configured | `None`: the daemon reads no files (clients send texts) |
-| `render_cap` | as configured | as configured | `--render-cap` (default 2000) |
-
-Front ends never run a `Session` themselves: there is no in-process mode.
-
-`Session::execute` takes `&self`: mutations of a graph are serialized by a
-per-graph writer slot, queries run concurrently. Every command runs on a
-thread with a large stack (the algorithms recurse over the nesting depth);
-an algorithm panic drops the graph's unsaved state and returns an
-`internal` error. Events (`read_progress`, `graph_changed`, `saved`) go to
-an `EventSink`.
+- `util::file::write_atomic` replaces a file atomically (temporary file,
+  fsync, rename); the daemon saves graphs and the CLI writes its outputs
+  with it.
 
 ## Store daemon and `connect`
 
 The store daemon ([context-http](../tools/http/context-http/README.md#store-daemon))
-keeps one `Session` in a `context_daemon::Host`
+keeps one `context_daemon::Session` in a `context_daemon::Host`
 ([context-daemon](../context-daemon/README.md)): tenants (each registered
 by `hello` and identified by a secret the daemon issues), leases (shared or
 exclusive, implicit or pinned), writer queues with an optional `wait_ms`, and
@@ -195,12 +180,17 @@ idle unloads. Every front end reaches it through `context_api::connect`
 
 | Feature | Default | Purpose |
 |---|---|---|
-| `logs` | on | trace capture and log queries (`<graph>.ctx.logs/`) |
+| `logs` | on | the log commands of the protocol (`list_logs` … `delete_logs`); `context-daemon`'s `logs` feature executes them |
 | `client` | off | `client::RemoteBackend` (HTTP over TCP or the daemon's Unix socket), `connect` (the daemon modes), WebSocket event streams |
-| `ts-gen` | off | TypeScript bindings in `packages/context-types/src/generated/` (`cargo test -p context-api --features ts-gen --lib export_bindings`) |
+| `test-api` | off | `testing`: fixtures of the tools' test suites (private dirs, spawning and addressing a daemon, status JSON, texts) and `util::file::testing` |
+| `ts-gen` | off | TypeScript bindings in `packages/context-types/src/generated/` (`cargo test -p context-api -p context-daemon --features context-api/ts-gen,context-daemon/ts-gen --lib export_bindings`) |
 
 ## Tests
 
 ```bash
-cargo test -p context-api   # unit tests and tests/acceptance (oracle, brute-force search, round trips, gate)
+cargo test -p context-api   # unit tests of the protocol, client, connect, paths and progress
 ```
+
+The acceptance suite (oracle, brute-force search, round trips, gate) runs
+against the daemon's `Session` and lives in
+[context-daemon](../context-daemon/README.md#testing).
