@@ -106,3 +106,4 @@ tests, folders per concern, one implementation of shared logic).
 | 1.1 | 780599d | code review: no findings; test names equal modulo `client::`→`backend::` |
 | 1.2 | be0dcc0 | code review: no findings; 3 tests moved with their names |
 | 1.3 | be54f39 | code review: no findings; 412 test names equal modulo `daemon::host::`→`host::`; 3552 moved lines equal; gate 411 passed, 1 ignored |
+| 2.1 | 90265db, 12ff56d, bc63b7e; fix 6dc8a92 | code review: no bugs in 2.1; found a pre-existing race in `serve` attach (listener before token) → fixed with `an_attached_listener_never_exists_without_its_token` (fails 3/3 without the fix) and `a_failed_attach_revokes_its_token`; `client_equivalence` failures traced to concurrent rebuilds of `target/debug/context-cli` (the daemon's "binary replaced" note), not to 2.1. Security review: no findings. Gate twice: 411 passed, 1 ignored; no leaked daemons |
