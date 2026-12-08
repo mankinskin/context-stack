@@ -21,8 +21,8 @@
 //!
 //! Plan: `context-api/agents/plans/20261126_PLAN_CONTEXT_TOOLS/05_MCP.md`.
 
+mod backend;
 mod budget;
-mod client;
 mod params;
 mod server;
 
@@ -38,7 +38,7 @@ use rmcp::{
 };
 
 pub use self::{
-    client::DaemonClient,
+    backend::DaemonClient,
     params::*,
     server::{
         Controls,

@@ -1,4 +1,5 @@
-//! The MCP server as a client of the store daemon (plan §5.5, §5.9).
+//! The MCP server's backend: a client of the store daemon (plan §5.5,
+//! §5.9).
 //!
 //! [`DaemonClient`] is the backend of `context-mcp`'s stdio server. It
 //! connects through [`context_api::connect`] lazily, before the first graph
