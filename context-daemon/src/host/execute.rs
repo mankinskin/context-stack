@@ -1,7 +1,7 @@
 //! Running graph commands: loading, observing reads, closing.
 
 use std::{
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -20,6 +20,7 @@ use super::{
         Active,
         RunGuard,
     },
+    read_progress::ReadProgress,
     state::{
         GraphKey,
         Lease,
@@ -54,7 +55,9 @@ use context_api::{
         ReadPhase,
     },
     types::SaveReport,
+    util::sync::lock,
 };
+use crate::ops::read::{ReadSignal, SignalSink};
 
 impl Host {
     /// Run a graph command for `caller` under the lease rules: queries run
@@ -154,10 +157,14 @@ impl Inner {
         run: u64,
         tenant: Option<TenantId>,
         on_event: Option<EventSink>,
-    ) -> EventSink {
+        request: Option<u64>,
+    ) -> SignalSink {
         let inner = self.clone();
         let path = key.location.path.clone();
-        Arc::new(move |event: &Event| {
+        let progress = Mutex::new(ReadProgress::new(key.location.name.clone(), request));
+        Arc::new(move |signal: &ReadSignal| {
+            let Some(event) = lock(&progress).update(signal) else { return };
+            let event = &event;
             inner.deliver(tenant, on_event.as_ref(), event);
             if let Event::ReadProgress { phase, .. } = event {
                 let now = inner.clock.now();
@@ -265,8 +272,8 @@ impl Inner {
             self.ensure_loaded(tenant, &key, run, id, opts)?;
         }
         let delete = matches!(request.command, Command::Delete { .. });
-        let observer = self.observer(&key, run, tenant, opts.on_event.clone());
-        let response = self.session.execute_observed(request, observer);
+        let observer = self.observer(&key, run, tenant, opts.on_event.clone(), id);
+        let response = self.session.execute_signals(request, observer);
         guard.loaded = Some(self.session.is_open(&key.location));
         if let Outcome::Ok(CommandResult::Read(report)) = &response.outcome {
             let chars = report.inputs.iter().map(|input| input.chars).sum();

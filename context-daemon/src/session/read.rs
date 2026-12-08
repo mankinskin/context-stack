@@ -23,8 +23,9 @@ use context_api::{
 use crate::{
     ops::{
         self,
-        read::Item,
+        read::{Item, ReadSignal, SignalSink},
     },
+    host::read_progress::ReadProgress,
     store::OpenMode,
 };
 
@@ -39,8 +40,9 @@ impl Session {
         save: SavePolicy,
         steps: bool,
         observed: Option<&EventSink>,
+        signals: Option<&SignalSink>,
     ) -> Result<ReadReport, ApiError> {
-        self.read_into(id, graph, None, items, create, save, steps, observed)
+        self.read_into(id, graph, None, items, create, save, steps, observed, signals)
     }
 
     /// [`Self::read`] into `slot` if given (a slot this command created),
@@ -57,15 +59,8 @@ impl Session {
         save: SavePolicy,
         steps: bool,
         observed: Option<&EventSink>,
+        signals: Option<&SignalSink>,
     ) -> Result<ReadReport, ApiError> {
-        let progress = |event: Event| {
-            if let Some(sink) = observed {
-                sink(&event);
-            }
-            self.emit(event);
-        };
-        let emit: Option<&dyn Fn(Event)> = (self.events.is_some() || observed.is_some())
-            .then_some(&progress as &dyn Fn(Event));
         let found = match slot {
             Some(slot) => Ok(slot),
             None => self.slot(graph, OpenMode::Exclusive),
@@ -78,9 +73,20 @@ impl Session {
 
         let mut open = self.writer(&slot)?;
         let before = slot.graph.read().vertex_count();
-        let saving = emit.map(|_| ops::read::saving_event(&name, id, &items));
+        let mut legacy = ReadProgress::new(name.clone(), id);
+        let mut progress = |signal: ReadSignal| {
+            if let Some(sink) = signals {
+                sink(&signal);
+            }
+            if (self.events.is_some() || observed.is_some()) && let Some(event) = legacy.update(&signal) {
+                if let Some(sink) = observed {
+                    sink(&event);
+                }
+                self.emit(event);
+            }
+        };
         let mut meta = open.meta.clone();
-        let outcome = ops::read::read_items(&slot.graph, &mut meta, items, steps, &name, id, emit);
+        let outcome = ops::read::read_items(&slot.graph, &mut meta, items, steps, &mut progress);
         open.meta = meta;
         let (after, generation) = {
             let graph = slot.graph.read();
@@ -97,9 +103,7 @@ impl Session {
             });
         }
         let saved = if open.is_dirty() && self.should_save(save) {
-            if let Some(saving) = saving {
-                progress(saving);
-            }
+            progress(ReadSignal::Saving);
             let report = open.save()?;
             slot.publish(&open);
             self.emit(Event::Saved {

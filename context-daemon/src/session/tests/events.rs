@@ -84,5 +84,29 @@ fn saving_is_announced_before_saved() {
             assert_eq!((saving, saved), (None, None), "{global:?}");
             assert!(!observed.iter().any(is_saving));
         }
+
+    }
+}
+
+#[test]
+fn signals_report_saving_only_when_saving() {
+    use crate::ops::read::ReadSignal;
+
+    let (_dir, session) = session(true);
+    run(&session, Command::New { graph: "g".into(), overwrite: false }).unwrap();
+    for (save, expected) in [(SavePolicy::Defer, false), (SavePolicy::Now, true)] {
+        let signals = Arc::new(StdMutex::new(Vec::new()));
+        let captured = signals.clone();
+        let mut command = read("g", vec![text("x"), text("")]);
+        if let Command::Read { save: policy, .. } = &mut command {
+            *policy = save;
+        }
+        session.execute_signals(
+            Request::new(command),
+            Arc::new(move |signal| captured.lock().unwrap().push(signal.clone())),
+        ).into_result().unwrap();
+        let signals = signals.lock().unwrap();
+        assert_eq!(signals[0], ReadSignal::Items { items: vec![("<text>".into(), 1), ("<text>".into(), 0)] });
+        assert_eq!(signals.last() == Some(&ReadSignal::Saving), expected);
     }
 }

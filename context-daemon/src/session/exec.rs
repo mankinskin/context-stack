@@ -3,6 +3,7 @@
 use std::thread;
 
 use super::Session;
+use crate::ops::read::SignalSink;
 use context_api::{
     command::{
         Request,
@@ -23,7 +24,7 @@ impl Session {
         &self,
         request: Request,
     ) -> Response {
-        self.execute_with(request, None)
+        self.execute_with(request, None, None)
     }
 
     /// [`Self::execute`], additionally sending the `ReadProgress` events of
@@ -34,13 +35,18 @@ impl Session {
         request: Request,
         on_event: EventSink,
     ) -> Response {
-        self.execute_with(request, Some(on_event))
+        self.execute_with(request, Some(on_event), None)
+    }
+
+    pub(crate) fn execute_signals(&self, request: Request, on_signal: SignalSink) -> Response {
+        self.execute_with(request, None, Some(on_signal))
     }
 
     fn execute_with(
         &self,
         request: Request,
         observed: Option<EventSink>,
+        signals: Option<SignalSink>,
     ) -> Response {
         let Request { id, command } = request;
         self.evict_idle();
@@ -59,7 +65,7 @@ impl Session {
             thread::Builder::new()
                 .name("context-command".into())
                 .stack_size(COMMAND_STACK_SIZE)
-                .spawn_scoped(scope, || self.run(id, command, observed.as_ref()))
+                .spawn_scoped(scope, || self.run(id, command, observed.as_ref(), signals.as_ref()))
                 .map(|handle| handle.join())
         });
         let result = match joined {

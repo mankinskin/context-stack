@@ -54,6 +54,7 @@ mod execute;
 mod guards;
 mod leases;
 mod lifecycle;
+pub(crate) mod read_progress;
 mod state;
 mod status;
 mod tenants;

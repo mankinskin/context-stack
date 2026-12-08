@@ -21,10 +21,6 @@ use context_trace::positioned::PositionedGraphRef;
 use super::text;
 use context_api::{
     error::ApiError,
-    event::{
-        Event,
-        ReadPhase,
-    },
     types::{
         Input,
         InputRecord,
@@ -47,6 +43,17 @@ pub(crate) struct Item {
     pub label: String,
     pub text: String,
 }
+
+/// Reader progress, independent of the transport's event format.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ReadSignal {
+    Items { items: Vec<(String, usize)> },
+    Item { index: usize },
+    Chars { done: usize },
+    Saving,
+}
+
+pub(crate) type SignalSink = std::sync::Arc<dyn Fn(&ReadSignal) + Send + Sync>;
 
 /// Resolve every input to text (files checked against `allow_fs`) and split
 /// it, before anything is read: an invalid input changes nothing.
@@ -115,20 +122,13 @@ fn split_into(
 /// start and end).
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
-/// Emits throttled progress events of a request: one at the start of every
+/// Emits throttled progress signals of a request: one at the start of every
 /// non-empty input, then when chars advanced and [`PROGRESS_INTERVAL`]
 /// passed, and always at the input's end.
 struct Emitter<'a> {
-    emit: Option<&'a dyn Fn(Event)>,
-    graph: &'a str,
-    request: Option<u64>,
-    /// Items of the request.
-    inputs: usize,
-    request_total: usize,
+    emit: &'a mut dyn FnMut(ReadSignal),
     /// Chars of the finished items.
     done: usize,
-    input: usize,
-    label: String,
     total: usize,
     /// Chars and time of the last event of the current input.
     last: Option<(usize, Instant)>,
@@ -136,21 +136,11 @@ struct Emitter<'a> {
 
 impl<'a> Emitter<'a> {
     fn new(
-        emit: Option<&'a dyn Fn(Event)>,
-        graph: &'a str,
-        request: Option<u64>,
-        inputs: usize,
-        request_total: usize,
+        emit: &'a mut dyn FnMut(ReadSignal),
     ) -> Self {
         Self {
             emit,
-            graph,
-            request,
-            inputs,
-            request_total,
             done: 0,
-            input: 0,
-            label: String::new(),
             total: 0,
             last: None,
         }
@@ -160,15 +150,12 @@ impl<'a> Emitter<'a> {
     fn begin(
         &mut self,
         input: usize,
-        label: &str,
         total: usize,
         now: Instant,
     ) {
-        self.input = input;
-        self.label = label.to_string();
         self.total = total;
-        self.last = None;
-        self.step(0, now);
+        self.last = Some((0, now));
+        (self.emit)(ReadSignal::Item { index: input });
     }
 
     fn step(
@@ -176,7 +163,6 @@ impl<'a> Emitter<'a> {
         chars: usize,
         now: Instant,
     ) {
-        let Some(emit) = self.emit else { return };
         let due = match self.last {
             None => true,
             Some((last_chars, last_time)) =>
@@ -188,46 +174,12 @@ impl<'a> Emitter<'a> {
             return;
         }
         self.last = Some((chars, now));
-        emit(Event::ReadProgress {
-            graph: self.graph.to_string(),
-            request: self.request,
-            input: self.input,
-            chars,
-            total: self.total,
-            phase: Some(ReadPhase::Reading),
-            label: Some(self.label.clone()),
-            inputs: Some(self.inputs),
-            request_chars: Some(self.done + chars),
-            request_total: Some(self.request_total),
-        });
+        (self.emit)(ReadSignal::Chars { done: self.done + chars });
     }
 
     /// The current input is read completely.
     fn finish(&mut self) {
         self.done += self.total;
-    }
-}
-
-/// The event announcing that `items` were read and the graph is saved now.
-pub(crate) fn saving_event(
-    graph: &str,
-    request: Option<u64>,
-    items: &[Item],
-) -> Event {
-    let request_total = items.iter().map(|item| item.text.chars().count()).sum();
-    let last = items.last();
-    let total = last.map_or(0, |item| item.text.chars().count());
-    Event::ReadProgress {
-        graph: graph.to_string(),
-        request,
-        input: items.len().saturating_sub(1),
-        chars: total,
-        total,
-        phase: Some(ReadPhase::Saving),
-        label: last.map(|item| item.label.clone()),
-        inputs: Some(items.len()),
-        request_chars: Some(request_total),
-        request_total: Some(request_total),
     }
 }
 
@@ -252,32 +204,26 @@ pub(crate) struct ReadOutcome {
 }
 
 /// Read `items` into `graph`, appending to the input log in `meta`.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn read_items(
     graph: &PositionedGraphRef,
     meta: &mut GraphMeta,
     items: Vec<Item>,
     steps: bool,
-    graph_name: &str,
-    request: Option<u64>,
-    emit: Option<&dyn Fn(Event)>,
+    emit: &mut dyn FnMut(ReadSignal),
 ) -> ReadOutcome {
     let mut inputs = Vec::new();
     let mut skipped = Vec::new();
     let totals: Vec<usize> = items.iter().map(|item| item.text.chars().count()).collect();
-    let mut progress = Emitter::new(
-        emit,
-        graph_name,
-        request,
-        items.len(),
-        totals.iter().sum(),
-    );
+    emit(ReadSignal::Items {
+        items: items.iter().zip(&totals).map(|(item, &total)| (item.label.clone(), total)).collect(),
+    });
+    let mut progress = Emitter::new(emit);
     for ((input, Item { label, text }), total) in items.into_iter().enumerate().zip(totals) {
         if total == 0 {
             skipped.push(label);
             continue;
         }
-        progress.begin(input, &label, total, Instant::now());
+        progress.begin(input, total, Instant::now());
         let mut recorded = Vec::new();
         let token = context_read::read_observed(graph, text.chars(), |step| {
             progress.step(step.root, Instant::now());
@@ -338,46 +284,15 @@ mod tests {
         assert_eq!(labels_and_texts(&items), [("f", "")]);
     }
 
-    /// `(input, chars, request_chars, label)` of the emitted events.
-    fn emitted(
-        run: impl FnOnce(&mut Emitter<'_>, Instant),
-    ) -> Vec<(usize, usize, usize, String)> {
-        let events = std::cell::RefCell::new(Vec::new());
-        let record = |event: Event| events.borrow_mut().push(event);
-        let mut emitter = Emitter::new(Some(&record), "g", Some(3), 3, 25);
-        run(&mut emitter, Instant::now());
-        events
-            .into_inner()
-            .into_iter()
-            .map(|event| match event {
-                Event::ReadProgress {
-                    graph,
-                    request,
-                    input,
-                    chars,
-                    phase,
-                    label,
-                    inputs,
-                    request_chars,
-                    request_total,
-                    ..
-                } => {
-                    assert_eq!(
-                        (graph.as_str(), request, phase, inputs, request_total),
-                        ("g", Some(3), Some(ReadPhase::Reading), Some(3), Some(25))
-                    );
-                    (input, chars, request_chars.unwrap(), label.unwrap())
-                },
-                other => panic!("{other:?}"),
-            })
-            .collect()
-    }
-
     #[test]
     fn progress_is_throttled() {
         let ms = Duration::from_millis;
-        let events = emitted(|emitter, t| {
-            emitter.begin(0, "a", 10, t);
+        let mut signals = Vec::new();
+        {
+            let mut record = |signal| signals.push(signal);
+            let mut emitter = Emitter::new(&mut record);
+            let t = Instant::now();
+            emitter.begin(0, 10, t);
             emitter.step(2, t + ms(50));
             emitter.step(3, t + ms(100));
             emitter.step(5, t + ms(199));
@@ -387,19 +302,19 @@ mod tests {
             emitter.step(10, t + ms(600));
             emitter.finish();
             // input 1 is empty and skipped by the reader
-            emitter.begin(2, "c", 15, t + ms(600));
+            emitter.begin(2, 15, t + ms(600));
             emitter.step(15, t + ms(601));
             emitter.finish();
-        });
+        }
         assert_eq!(
-            events,
+            signals,
             [
-                (0, 0, 0, "a".into()),
-                (0, 3, 3, "a".into()),
-                (0, 6, 6, "a".into()),
-                (0, 10, 10, "a".into()),
-                (2, 0, 10, "c".into()),
-                (2, 15, 25, "c".into()),
+                ReadSignal::Item { index: 0 },
+                ReadSignal::Chars { done: 3 },
+                ReadSignal::Chars { done: 6 },
+                ReadSignal::Chars { done: 10 },
+                ReadSignal::Item { index: 2 },
+                ReadSignal::Chars { done: 25 },
             ]
         );
     }
@@ -408,32 +323,44 @@ mod tests {
     fn progress_counts_chars() {
         let graph = PositionedGraphRef::default();
         let mut meta = GraphMeta::new("g");
-        let events = std::cell::RefCell::new(Vec::new());
-        let record = |event: Event| events.borrow_mut().push(event);
-        let items = vec![
-            Item { label: "u".into(), text: "äöü€ä".into() },
-            Item { label: "e".into(), text: String::new() },
-            Item { label: "v".into(), text: "ğx".into() },
-        ];
-        let outcome = read_items(&graph, &mut meta, items, false, "g", None, Some(&record));
+        let mut signals = Vec::new();
+        let items = resolve_inputs(vec![
+            Input::Text { label: Some("u".into()), text: "äöü€ä".into() },
+            Input::Text { label: Some("e".into()), text: String::new() },
+            Input::Text { label: Some("v".into()), text: "ğx".into() },
+        ], Split::None, None).unwrap();
+        let outcome = read_items(&graph, &mut meta, items, false, &mut |signal| signals.push(signal));
         assert_eq!(outcome.skipped, ["e"]);
-        let events = events.into_inner();
-        let last = |input: usize| {
-            events
-                .iter()
-                .rev()
-                .find_map(|event| match event {
-                    Event::ReadProgress { input: i, chars, total, request_chars, request_total, .. }
-                        if *i == input =>
-                        Some((*chars, *total, *request_chars, *request_total)),
-                    _ => None,
-                })
-                .unwrap()
-        };
-        assert_eq!(last(0), (5, 5, Some(5), Some(7)));
-        assert_eq!(last(2), (2, 2, Some(7), Some(7)));
-        assert!(!events.iter().any(|event| matches!(event, Event::ReadProgress { input: 1, .. })));
-        assert!(matches!(events[0], Event::ReadProgress { input: 0, chars: 0, .. }));
+        assert_eq!(signals[0], ReadSignal::Items { items: vec![("u".into(), 5), ("e".into(), 0), ("v".into(), 2)] });
+        assert_eq!(signals[1], ReadSignal::Item { index: 0 });
+        let next = signals.iter().position(|s| *s == ReadSignal::Item { index: 2 }).unwrap();
+        assert_eq!(signals[next - 1], ReadSignal::Chars { done: 5 });
+        assert_eq!(signals.last(), Some(&ReadSignal::Chars { done: 7 }));
+        assert!(!signals.contains(&ReadSignal::Item { index: 1 }));
+    }
+
+    #[test]
+    fn signals_report_actual_split_items() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("input");
+        fs::write(&path, "ä\n\nxy\n").unwrap();
+        for (split, expected) in [
+            (Split::Lines, vec![(format!("{}:1", path.display()), 1), (format!("{}:3", path.display()), 2)]),
+            (Split::Paragraphs, vec![(format!("{}:1", path.display()), 1), (format!("{}:3", path.display()), 2)]),
+        ] {
+            let items = resolve_inputs(
+                vec![Input::File { path: path.display().to_string() }],
+                split,
+                Some(dir.path()),
+            ).unwrap();
+            let mut signals = Vec::new();
+            read_items(&PositionedGraphRef::default(), &mut GraphMeta::new("g"), items, false, &mut |s| signals.push(s));
+            assert_eq!(signals[0], ReadSignal::Items { items: expected });
+        }
+        let items = resolve_inputs(vec![Input::Text { label: None, text: "\n\n".into() }], Split::Lines, None).unwrap();
+        let mut signals = Vec::new();
+        read_items(&PositionedGraphRef::default(), &mut GraphMeta::new("g"), items, false, &mut |s| signals.push(s));
+        assert_eq!(signals, [ReadSignal::Items { items: vec![] }]);
     }
 
     #[test]

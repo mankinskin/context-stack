@@ -77,6 +77,7 @@ use crate::{
 mod leases;
 mod lifecycle;
 mod queue;
+mod read_progress;
 mod tenants;
 
 /// Upper bound of every synchronization in these tests.

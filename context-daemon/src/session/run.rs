@@ -19,6 +19,7 @@ use context_api::{
 
 use crate::{
     ops::self,
+    ops::read::SignalSink,
     store::OpenMode,
 };
 
@@ -28,6 +29,7 @@ impl Session {
         id: Option<u64>,
         command: Command,
         observed: Option<&EventSink>,
+        signals: Option<&SignalSink>,
     ) -> Result<CommandResult, ApiError> {
         match command {
             Command::New { graph, overwrite } => {
@@ -89,7 +91,7 @@ impl Session {
             } => {
                 let items =
                     ops::read::resolve_inputs(inputs, split, self.config.allow_fs.as_deref())?;
-                self.read(id, &graph, items, create, save, steps, observed)
+                self.read(id, &graph, items, create, save, steps, observed, signals)
                     .map(CommandResult::Read)
             },
             Command::Create {
@@ -112,6 +114,7 @@ impl Session {
                     SavePolicy::Now,
                     false,
                     observed,
+                    signals,
                 )
                     .map(CommandResult::Read)
             },
