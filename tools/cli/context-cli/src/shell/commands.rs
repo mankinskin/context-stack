@@ -45,9 +45,7 @@ graph argument may be omitted:  search \"fox\" --view parents
   use <GRAPH>               set the default graph
   :format text|json         output format
   :server <URL>             run commands on a server (token: --token / CONTEXT_TOKEN)
-  :daemon off|auto|connect|start
-                            how the store's daemon is used (as --daemon)
-  :local                    run commands in process (:daemon off)
+  :daemon connect|start     how the store's daemon is used (as --daemon)
   :events on|off            print graph_changed / saved events of other clients
   :status                   show the settings (and the daemon's status)
   :lease <GRAPH> [shared|exclusive]
@@ -158,14 +156,10 @@ impl Shell {
                 Ok(mode) => self.daemon(mode),
                 Err(err) => self.fail(CliError::usage(err)),
             },
-            (":local", []) => self.daemon(DaemonMode::Off),
             (":events", [on @ ("on" | "off")]) => {
                 self.shared.events.store(*on == "on", Ordering::SeqCst);
                 if *on == "on" {
                     match (&self.mode, &self.graph) {
-                        (Mode::Open { connection, .. }, _) if connection.is_in_process() => eprintln!(
-                            "note: events of other clients exist only on the daemon or a server (:daemon start, :server URL)"
-                        ),
                         (Mode::Open { connection, .. }, None)
                             if matches!(connection.route(), Route::Server { .. }) =>
                             eprintln!("note: events are shown for the default graph; set one with `use <GRAPH>`"),
@@ -193,7 +187,7 @@ impl Shell {
                     .with_hint(if SHELL_COMMANDS.contains(&name) {
                         "see :help for the arguments"
                     } else {
-                        "shell commands: :format, :server, :daemon, :local, :events, :status, :lease, :release, :close, :help, :quit"
+                        "shell commands: :format, :server, :daemon, :events, :status, :lease, :release, :close, :help, :quit"
                     }),
             ),
         }
@@ -261,14 +255,8 @@ impl Shell {
     }
 
     fn status(&self) {
-        let Shell { options, .. } = self;
         let mode = match &self.mode {
             Mode::Open { connection, .. } => match connection.route() {
-                Route::InProcess => format!(
-                    "in process (store {}, --daemon {})",
-                    options.store.display(),
-                    options.daemon
-                ),
                 Route::Daemon { socket, daemon } =>
                     format!("daemon pid {} (socket {})", daemon.pid, socket.display()),
                 Route::Server { url } => format!("server {url}"),
@@ -297,10 +285,10 @@ impl Shell {
         }
     }
 
-    /// Print the connection's notes and the load-time hint (once).
+    /// Print the connection's notes.
     fn notes(&mut self) {
         if let Mode::Open { connection, .. } = &self.mode {
-            crate::run::print_notes(connection, self.quiet, &mut self.hinted);
+            crate::run::print_notes(connection, self.quiet);
         }
     }
 
@@ -313,10 +301,8 @@ impl Shell {
         let display = progress::display(self.quiet, None, false);
         self.relay.set(display.as_ref().map(ProgressDisplay::sink));
         let connected = context_api::connect(options.clone()).and_then(|connection| {
-            if matches!(connection.route(), Route::Server { .. })
-                && let Some(remote) = connection.remote()
-            {
-                remote.health()?;
+            if matches!(connection.route(), Route::Server { .. }) {
+                connection.remote().health()?;
             }
             Ok(connection)
         });
@@ -356,7 +342,7 @@ impl Shell {
         };
         *watcher = None;
         let on_daemon = matches!(connection.route(), Route::Daemon { .. });
-        if connection.is_in_process() || (self.graph.is_none() && !on_daemon) {
+        if self.graph.is_none() && !on_daemon {
             return;
         }
         let shared = self.shared.clone();

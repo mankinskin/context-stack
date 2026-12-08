@@ -23,6 +23,7 @@ use crate::{
     control::DaemonInfo,
     daemon::{
         LOCK_FILE,
+        LOG_FILE,
         newest_log,
     },
 };
@@ -42,6 +43,18 @@ fn store_text(options: &ConnectOptions) -> String {
         .unwrap_or_else(|_| options.store.clone())
         .display()
         .to_string()
+}
+
+/// The daemon log (in either place, the one that was written last; else
+/// where a new daemon writes it), for messages.
+pub(super) fn log_text(options: &ConnectOptions) -> String {
+    let paths = candidates(options).ok();
+    let path = paths
+        .clone()
+        .and_then(newest_log)
+        .or_else(|| paths.and_then(|paths| paths.into_iter().next()).map(|paths| paths.log))
+        .unwrap_or_else(|| options.store.join(LOG_FILE));
+    path.display().to_string()
 }
 
 /// The last lines of the daemon log (in either place, the one that was
@@ -72,10 +85,10 @@ pub(super) fn unavailable(
     let store = store_text(options);
     let program = &options.program;
     let mut hints = details;
-    if log && let Some(tail) = log_tail(options) {
-        hints.push(tail);
+    match log.then(|| log_tail(options)).flatten() {
+        Some(tail) => hints.push(tail),
+        None => hints.push(format!("the daemon log: {}", log_text(options))),
     }
-    hints.push(format!("to run without a daemon: {program} --daemon off …"));
     hints.push(format!(
         "to troubleshoot: {program} daemon run --store {store} --foreground; {program} daemon status"
     ));
@@ -117,7 +130,7 @@ pub(super) fn incompatible(
             "to wait: rerun when `{program} daemon status` shows it idle (with --daemon start it is then replaced automatically)"
         ),
         format!("to replace it now: {program} daemon stop --force   (drops the other tenants' leases)"),
-        "to run without a daemon: --daemon off (queries only while the daemon holds the graph)".into(),
+        format!("the daemon log: {}", log_text(options)),
     ]);
     response(ApiError::DaemonIncompatible {
         daemon: format!("{} (protocol {}, pid {})", daemon.version, daemon.protocol, daemon.pid),

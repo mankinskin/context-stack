@@ -107,8 +107,6 @@ struct Shell {
     shared: Arc<Shared>,
     /// Exit code of the last failed command (scripts).
     last_error: u8,
-    /// The load-time hint was printed.
-    hinted: bool,
 }
 
 pub fn run(
@@ -118,7 +116,6 @@ pub fn run(
     let interactive = std::io::stdin().is_terminal();
     let relay = Relay::default();
     let mut options = backend::connect_options(cli, Lifetime::LongLived, TenantKind::Shell);
-    options.local.idle_evict = args.graph_idle;
     options.events = Some(relay.sink());
     let shared = Arc::new(Shared {
         printer: Mutex::new(Box::new(|message| println!("{message}"))),
@@ -134,7 +131,6 @@ pub fn run(
         mode: Mode::Closed,
         shared,
         last_error: EXIT_OK,
-        hinted: false,
     };
     if let Err(err) = shell.switch(options) {
         return err.exit;

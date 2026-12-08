@@ -22,10 +22,7 @@ use serde_json::{
 
 use super::{
     DaemonClient,
-    errors::{
-        not_a_daemon,
-        unexpected,
-    },
+    errors::unexpected,
 };
 
 /// How long `context_daemon stop` waits for the daemon to exit.
@@ -68,18 +65,13 @@ impl DaemonClient {
         } else {
             report["hint"] = json!(match self.options.daemon {
                 DaemonMode::Start => "the first graph tool call starts one; or call context_daemon with action start",
-                DaemonMode::Auto => "graph tool calls run in this process without one; call context_daemon with action start to start one",
                 DaemonMode::Connect => "graph tool calls fail until one runs: `context-cli daemon start`",
-                DaemonMode::Off => "this server runs with --daemon off and uses no daemon",
             });
         }
         Ok(json!({ "ok": { "daemon": report } }))
     }
 
     pub(super) fn start(&self) -> Result<(), ErrorResponse> {
-        if self.options.daemon == DaemonMode::Off {
-            return Err(not_a_daemon(DaemonMode::Off));
-        }
         let mut state = lock(&self.state);
         let on_daemon = matches!(
             state.connection.as_ref().map(Connection::route),
@@ -89,8 +81,8 @@ impl DaemonClient {
         if on_daemon && healthy {
             return Ok(());
         }
-        // Always in mode `start`: reconnecting in `auto` or `connect` after
-        // a stop or crash would run in process or fail instead.
+        // Always in mode `start`: reconnecting in `connect` after a stop or
+        // crash would fail instead.
         self.establish(&mut state, true, None)
     }
 

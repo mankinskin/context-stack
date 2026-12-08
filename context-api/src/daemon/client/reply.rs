@@ -78,7 +78,7 @@ impl RemoteBackend {
                 ErrorKind::Io,
                 format!("cannot reach server {}: {err}", self.url),
                 Some(
-                    "is `context-cli serve` running? check --server / CONTEXT_SERVER, or pass --daemon off"
+                    "is `context-cli serve` running? check --server / CONTEXT_SERVER"
                         .into(),
                 ),
             ),
@@ -86,7 +86,10 @@ impl RemoteBackend {
             Endpoint::Unix { socket, .. } => error(
                 ErrorKind::Io,
                 format!("cannot reach the store daemon at {}: {err}", socket.display()),
-                Some("check it with `context-cli daemon status`, or run without it: --daemon off".into()),
+                Some(
+                    "check it with `context-cli daemon status` and the daemon log (`.daemon.log` in the store, or `<name>.log` next to the socket)"
+                        .into(),
+                ),
             ),
         }
     }
@@ -112,7 +115,7 @@ impl RemoteBackend {
                 "the daemon ({peer}) does not know a field or command that this client (version {}, protocol {PROTOCOL_VERSION}) sent: it is probably older",
                 env!("CARGO_PKG_VERSION")
             ),
-            "restart it with this version: `context-cli daemon stop`, then run the command again (or run without it: --daemon off)".into(),
+            "restart it with this version: `context-cli daemon stop`, then run the command again (see `context-cli daemon status`)".into(),
         ];
         error.hint = Some(hints[0].clone());
         error.hints.splice(0..0, hints);

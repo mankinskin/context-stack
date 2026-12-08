@@ -26,13 +26,12 @@ use super::{
     DaemonClient,
     START_SPACING,
     errors::{
-        not_a_daemon,
+        unexpected,
         unreachable,
     },
     state::State,
 };
 
-const MCP_HINT: &str = "to run without a daemon in an MCP server: set \"--daemon\", \"off\" in its arguments (.mcp.json)";
 
 /// Opens the tenant's event channel (its pinned leases last while it is
 /// open); without one the connection still works.
@@ -106,7 +105,10 @@ impl DaemonClient {
                     error.kind,
                     ErrorKind::DaemonUnavailable | ErrorKind::DaemonIncompatible
                 ) {
-                    error.hints.push(MCP_HINT.into());
+                    error.hints.push(format!(
+                        "to troubleshoot from a terminal: context-cli --store {} daemon status",
+                        self.options.store.display()
+                    ));
                 }
                 if start {
                     state.failed = Some((Instant::now(), error.clone()));
@@ -166,7 +168,7 @@ impl DaemonClient {
         lock(&self.state)
             .connection
             .as_ref()
-            .and_then(|connection| connection.remote().cloned())
+            .map(|connection| connection.remote().clone())
     }
 
     /// A control of the connection's tenant (connecting first).
@@ -178,7 +180,7 @@ impl DaemonClient {
         loop {
             let (_, generation) = self.backend(None)?;
             let Some(remote) = self.remote() else {
-                return Err(not_a_daemon(self.options.daemon));
+                return Err(unexpected("connecting"));
             };
             match remote.control(control.clone()) {
                 Err(error) if unreachable(&error) && !retried => {
@@ -202,9 +204,6 @@ impl DaemonClient {
         options.accept_other_protocol = true;
         options.events = None;
         let connection = connect(options)?;
-        match connection.remote() {
-            Some(remote) => f(remote),
-            None => Err(not_a_daemon(self.options.daemon)),
-        }
+        f(connection.remote())
     }
 }

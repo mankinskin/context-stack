@@ -7,7 +7,6 @@ mod start;
 use std::{
     io,
     path::PathBuf,
-    sync::Arc,
     time::{
         Duration,
         Instant,
@@ -33,7 +32,6 @@ use super::{
     DaemonMode,
     Lifetime,
     Route,
-    in_process::in_process,
     lock::any_locked,
 };
 use crate::{
@@ -69,7 +67,8 @@ enum Probe {
     Absent,
     Running(PathBuf, Health),
     /// The lock was held, then became free before the socket answered:
-    /// a daemon existed and stopped. Never a reason to run in process.
+    /// a daemon existed and stopped: an error unless mode `start` starts
+    /// a new one.
     Stopped(Option<String>),
 }
 
@@ -158,7 +157,6 @@ pub(super) fn route(options: ConnectOptions) -> Result<Connection, ErrorResponse
         },
         Probe::Stopped(last) if options.daemon != DaemonMode::Start => Err(stopped(&options, last)),
         Probe::Absent | Probe::Stopped(_) => match options.daemon {
-            DaemonMode::Auto | DaemonMode::Off => Ok(in_process(options)),
             DaemonMode::Connect => Err(unavailable(
                 &options,
                 "no daemon runs for this store",
@@ -238,9 +236,7 @@ fn attach(
     }
     Ok(Connection::new(
         Route::Daemon { socket, daemon },
-        Arc::new(remote.clone()),
-        None,
-        Some(remote),
+        remote,
         options,
         notes,
     ))

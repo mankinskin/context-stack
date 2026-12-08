@@ -14,13 +14,22 @@ pub(crate) async fn connect_with<C: ClientHandler>(
 ) -> RunningService<RoleClient, C> {
     let (server_io, client_io) = tokio::io::duplex(1 << 20);
     tokio::spawn(async move {
-        let service = ContextServer::new(config)
+        let service = server(config)
             .serve(server_io)
             .await
             .expect("server starts");
         let _ = service.waiting().await;
     });
     client.serve(client_io).await.expect("client connects")
+}
+
+/// The tools over a host of the test's store in this process: the tool
+/// tests need no daemon process; the daemon modes have their own tests.
+fn server(config: McpConfig) -> ContextServer {
+    let mut session = SessionConfig::new(&config.store_dir);
+    session.render_cap = config.render_cap;
+    let host = Host::new(session, HostConfig::this_process());
+    ContextServer::with_backend(Arc::new(host.backend(Caller::Anonymous)), config)
 }
 
 /// A client collecting the progress notifications it receives.
@@ -157,11 +166,7 @@ pub(crate) async fn call_text(
 
 pub(crate) fn store() -> (tempfile::TempDir, McpConfig) {
     let dir = tempfile::tempdir().unwrap();
-    // The tool tests run in process; the daemon modes have their own tests.
-    let config = McpConfig {
-        daemon: DaemonMode::Off,
-        ..McpConfig::new(dir.path().join("store"))
-    };
+    let config = McpConfig::new(dir.path().join("store"));
     (dir, config)
 }
 
@@ -196,7 +201,7 @@ impl RawClient {
     pub(crate) fn connect(config: McpConfig) -> Self {
         let (server_io, client_io) = tokio::io::duplex(1 << 20);
         tokio::spawn(async move {
-            let service = ContextServer::new(config)
+            let service = server(config)
                 .serve(server_io)
                 .await
                 .expect("server starts");

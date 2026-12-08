@@ -2206,6 +2206,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "context-api",
+ "context-daemon",
  "context-http",
  "context-mcp",
  "context-trace",
@@ -2337,6 +2338,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "context-api",
+ "context-daemon",
  "rmcp",
  "schemars 1.2.1",
  "serde",

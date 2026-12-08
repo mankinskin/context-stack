@@ -199,7 +199,7 @@ pub fn daemon_candidates_with(
             hints: vec![
                 "set XDG_RUNTIME_DIR to a private directory (mode 0700), such as /run/user/$(id -u)".into(),
                 "or use a store directory with a shorter path".into(),
-                "or run without a daemon: --daemon off".into(),
+                "check the daemon with `context-cli daemon status`".into(),
             ],
         });
     }

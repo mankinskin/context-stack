@@ -16,7 +16,6 @@ use std::{
 
 use common::ServerProcess;
 use context_api::{
-    DaemonMode,
     Event,
     Topic,
     client::RemoteBackend,
@@ -85,12 +84,16 @@ async fn mcp_proxy() {
     let remote_dir = tempfile::tempdir().unwrap();
     let server = ServerProcess::start(remote_dir.path(), &[]);
 
-    let local =
-        connect(ContextServer::new(McpConfig {
-            daemon: DaemonMode::Off,
-            ..McpConfig::new(local_dir.path())
-        }))
-        .await;
+    // The reference: the tools on a host of a local store in this process.
+    let host = context_daemon::Host::new(
+        context_api::SessionConfig::new(local_dir.path()),
+        context_daemon::HostConfig::this_process(),
+    );
+    let local = connect(ContextServer::with_backend(
+        Arc::new(host.backend(context_daemon::Caller::Anonymous)),
+        McpConfig::new(local_dir.path()),
+    ))
+    .await;
     // The proxy's own store is unused: every call goes to the server.
     let proxy_config = McpConfig::new(local_dir.path().join("unused"));
     let remote = RemoteBackend::new(server.url.clone(), Some(server.token().into()));

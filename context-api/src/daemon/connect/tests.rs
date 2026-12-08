@@ -31,7 +31,7 @@ fn a_long_lived_server_connection_registers_with_its_first_request() {
     assert_eq!(seen.len(), 2, "{seen:?}");
     assert!(seen[0].is_hello() && seen[0].auth.is_none(), "{seen:?}");
     assert_eq!(seen[1].auth.as_deref(), Some("Bearer s"), "{seen:?}");
-    assert!(connection.remote().unwrap().is_registered());
+    assert!(connection.remote().is_registered());
 }
 
 fn ends(seen: &Mutex<Vec<crate::client::tests::Seen>>) -> usize {
@@ -104,7 +104,7 @@ fn a_reconnect_note_names_pinned_leases_only_when_there_were_some() {
     connection.reconnect().unwrap();
     assert_eq!(connection.take_notes(), ["reconnected; registered again"]);
 
-    let remote = connection.remote().unwrap().clone();
+    let remote = connection.remote().clone();
     remote
         .control(Control::Lease { graph: "g".into(), mode: crate::control::LeaseMode::Shared, wait_ms: None, ttl_ms: None })
         .unwrap();

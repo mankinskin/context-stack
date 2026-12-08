@@ -2,7 +2,6 @@
 
 use context_api::{
     ApiError,
-    DaemonMode,
     ErrorKind,
     ErrorResponse,
 };
@@ -14,15 +13,6 @@ pub(super) fn unreachable(error: &ErrorResponse) -> bool {
     error.kind == ErrorKind::Io
         && error.message.starts_with("cannot reach ")
         && !error.message.contains("outcome is uncertain")
-}
-
-pub(super) fn not_a_daemon(mode: DaemonMode) -> ErrorResponse {
-    let mut error = ErrorResponse::from(&ApiError::Unsupported(match mode {
-        DaemonMode::Off => "this MCP server runs with --daemon off and uses no daemon".into(),
-        _ => "this MCP server runs its graphs in process (no daemon runs, and mode auto starts none)".into(),
-    }));
-    error.hint = Some("call context_daemon with action start, or run the server with --daemon start".into());
-    error
 }
 
 pub(super) fn unexpected(what: &str) -> ErrorResponse {

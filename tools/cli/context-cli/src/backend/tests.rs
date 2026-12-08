@@ -14,10 +14,7 @@ use context_api::{
     },
 };
 
-use super::{
-    remote::execute_remote_with,
-    *,
-};
+use super::remote::execute_remote_with;
 use crate::progress::ProgressDisplay;
 
 fn text(
@@ -77,9 +74,11 @@ fn large_inputs_are_streamed_in_order() {
     let task = runtime.spawn(server.run(async {
         let _ = stopped.await;
     }));
-    let mut options = ConnectOptions::new(dir.path().join("local"), PROGRAM, TenantKind::Cli);
-    options.daemon = context_api::DaemonMode::Off;
-    let local = context_api::connect(options).unwrap().backend();
+    let local = context_daemon::Host::new(
+        context_api::SessionConfig::new(dir.path().join("local")),
+        context_daemon::HostConfig::this_process(),
+    )
+    .backend(context_daemon::Caller::Anonymous);
 
     let inputs = vec![
         text("ab", "a"),
@@ -107,7 +106,7 @@ fn large_inputs_are_streamed_in_order() {
         local_report.vertex_count_after
     );
     assert!(remote_report.saved.is_some());
-    assert_eq!(export(&remote), export(&*local));
+    assert_eq!(export(&remote), export(&local));
 
     // An error stops the sequence and is returned as is.
     let response = execute_remote_with(

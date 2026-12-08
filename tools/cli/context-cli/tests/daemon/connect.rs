@@ -75,7 +75,7 @@ fn a_long_lived_client_registers_again_after_a_daemon_restart() {
     options.daemon = DaemonMode::Connect;
     options.lifetime = Lifetime::LongLived;
     let connection = context_api::connect(options).unwrap();
-    assert!(connection.remote().unwrap().is_registered());
+    assert!(connection.remote().is_registered());
     let info = || {
         connection.backend().execute(Request::new(Command::Info {
             graph: "g".into(),

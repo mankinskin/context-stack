@@ -43,7 +43,6 @@ impl Store {
         let connection = context_api::connect(options).unwrap();
         let reply = connection
             .remote()
-            .unwrap()
             .control(Control::Status {})
             .unwrap();
         serde_json::to_value(reply).unwrap()["status"].clone()
@@ -86,10 +85,8 @@ impl Drop for Store {
         let mut options =
             ConnectOptions::new(self.path(), "context-mcp", TenantKind::Cli);
         options.daemon = DaemonMode::Connect;
-        if let Ok(connection) = context_api::connect(options)
-            && let Some(remote) = connection.remote()
-        {
-            let _ = remote.control(Control::Shutdown { force: true });
+        if let Ok(connection) = context_api::connect(options) {
+            let _ = connection.control(Control::Shutdown { force: true });
         }
         let deadline = Instant::now() + Duration::from_secs(10);
         while Path::new(&format!("/proc/{pid}")).exists()

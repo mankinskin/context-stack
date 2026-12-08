@@ -25,5 +25,6 @@ clap = { version = "4", features = ["derive", "env"] }
 
 [dev-dependencies]
 context-api = { path = "../../../context-api", features = ["test-api", "client"] }
+context-daemon = { path = "../../../context-daemon" }
 rmcp = { version = "3.12", features = ["client"] }
 tempfile = "3"

@@ -12,7 +12,7 @@ use rustyline::{
 use crate::args::ShellLine;
 
 pub(super) const SHELL_COMMANDS: &[&str] = &[
-    ":format", ":server", ":daemon", ":local", ":events", ":status", ":lease",
+    ":format", ":server", ":daemon", ":events", ":status", ":lease",
     ":release", ":close", ":help", ":quit", "use", "exit", "quit",
 ];
 

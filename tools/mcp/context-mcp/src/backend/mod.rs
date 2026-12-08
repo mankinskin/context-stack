@@ -33,7 +33,6 @@ use context_api::{
     ConnectOptions,
     Control,
     ControlReply,
-    DaemonMode,
     ErrorResponse,
     Event,
     EventSink,
@@ -45,10 +44,7 @@ use context_api::{
 };
 use serde_json::Value;
 
-use self::{
-    errors::not_a_daemon,
-    state::State,
-};
+use self::state::State;
 use crate::{
     McpConfig,
     params::DaemonAction,
@@ -84,7 +80,6 @@ impl DaemonClient {
             .clone()
             .unwrap_or_else(|| format!("pid-{}", std::process::id()));
         options.start_timeout = config.start_timeout;
-        options.local.render_cap = config.render_cap;
         options.events = Some({
             let observer = observer.clone();
             Arc::new(move |event: &Event| {
@@ -144,9 +139,6 @@ impl Controls for DaemonClient {
         &self,
         control: Control,
     ) -> Result<ControlReply, ErrorResponse> {
-        if self.options.daemon == DaemonMode::Off {
-            return Err(not_a_daemon(DaemonMode::Off));
-        }
         if let Some(graph) = match &control {
             Control::Lease { graph, .. } | Control::Load { graph } => Some(graph),
             _ => None,
@@ -172,11 +164,9 @@ impl Controls for DaemonClient {
             return;
         };
         drop(state);
-        if let Some(remote) = connection.remote() {
-            for graph in leased {
-                if let Err(err) = remote.control(Control::Release { graph }) {
-                    tracing::debug!("release at exit: {}", err.message);
-                }
+        for graph in leased {
+            if let Err(err) = connection.control(Control::Release { graph }) {
+                tracing::debug!("release at exit: {}", err.message);
             }
         }
         if let Err(err) = connection.close() {

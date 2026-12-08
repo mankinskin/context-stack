@@ -124,10 +124,10 @@ fn daemon_errors_carry_hints_and_estimates() {
     let unavailable = ErrorResponse::from(&ApiError::DaemonUnavailable {
         store: "/s".into(),
         reason: "connection refused".into(),
-        hints: vec!["use --daemon off".into(), "see .daemon.log".into()],
+        hints: vec!["run `context-cli daemon status`".into(), "see .daemon.log".into()],
     });
     assert_eq!(unavailable.kind, ErrorKind::DaemonUnavailable);
-    assert_eq!(unavailable.hint.as_deref(), Some("use --daemon off"));
+    assert_eq!(unavailable.hint.as_deref(), Some("run `context-cli daemon status`"));
     assert_eq!(unavailable.hints.len(), 2);
     assert!(unavailable.to_string().ends_with("hint: see .daemon.log"));
     round_trip(unavailable);

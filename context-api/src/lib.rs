@@ -54,7 +54,6 @@ pub use self::connect::{
     Connection,
     DaemonMode,
     Lifetime,
-    LocalOptions,
     Route,
     connect,
 };

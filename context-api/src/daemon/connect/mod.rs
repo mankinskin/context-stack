@@ -3,12 +3,13 @@
 //! [`Connection`] whose backend depends only on the [`ConnectOptions`] and
 //! on whether the store's daemon runs (feature `client`).
 //!
-//! | mode      | daemon running            | no daemon                       |
-//! |-----------|---------------------------|---------------------------------|
-//! | `off`     | in process (`Locked` with hints on graphs the daemon holds) | in process |
-//! | `auto`    | the daemon; its failures are errors, never a run in process | in process |
-//! | `connect` | the daemon                | `DaemonUnavailable`             |
-//! | `start`   | the daemon                | start it, then use it           |
+//! | mode            | daemon running | no daemon               |
+//! |-----------------|----------------|-------------------------|
+//! | `connect`       | the daemon     | `DaemonUnavailable`     |
+//! | `start` (default) | the daemon   | start it, then use it   |
+//!
+//! There is no in-process mode: daemon failures are errors with hints,
+//! never a fallback.
 //!
 //! "Running" means that the daemon lock is held (checked before the socket
 //! path is derived): `<store>/.daemon.lock` or, when the store is not
@@ -40,13 +41,12 @@
 //!
 //! **Events and waits:** a request's progress and waits reach the caller
 //! through [`Backend::execute_observed`]; waits that belong to no observed
-//! request (the daemon starting, a file lock in process) go to
+//! request (the daemon starting) go to
 //! [`ConnectOptions::events`]. [`Connection::watch`] subscribes to graph
 //! events of the daemon.
 
 
 mod connection;
-mod in_process;
 mod lock;
 #[cfg(unix)]
 mod reach;
@@ -67,14 +67,12 @@ use std::{
     time::Duration,
 };
 
-use self::in_process::in_process;
 use crate::{
     ApiError,
     Backend,
     ErrorResponse,
     Event,
     EventSink,
-    Session,
     TenantKind,
     client::{
         EventWatcher,
@@ -86,8 +84,6 @@ use crate::{
 
 /// How long a client waits for a daemon to start or to answer.
 pub const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(10);
-/// In-process loads longer than this print the load-time hint (§6).
-pub const LOAD_HINT_AFTER: Duration = Duration::from_secs(1);
 pub use crate::daemon::START_LOCK_FILE;
 /// The daemon host looked up next to the caller and on `PATH`.
 pub const HOST_BINARY: &str = "context-http";
@@ -97,24 +93,18 @@ pub const SPAWN_ENV: [&str; 4] = ["PATH", "HOME", "XDG_RUNTIME_DIR", "RUST_LOG"]
 /// How a front end uses the store daemon (`--daemon`, `CONTEXT_DAEMON`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DaemonMode {
-    /// In process; graphs the daemon holds are `Locked`.
-    Off,
-    /// The daemon if it runs, else in process (starts nothing).
-    #[default]
-    Auto,
-    /// The daemon; `DaemonUnavailable` if none runs.
+    /// The daemon; `DaemonUnavailable` if none runs (starts nothing).
     Connect,
     /// The daemon, started if none runs.
+    #[default]
     Start,
 }
 
 impl DaemonMode {
-    pub const NAMES: [&'static str; 4] = ["off", "auto", "connect", "start"];
+    pub const NAMES: [&'static str; 2] = ["connect", "start"];
 
     pub fn as_str(self) -> &'static str {
         match self {
-            DaemonMode::Off => "off",
-            DaemonMode::Auto => "auto",
             DaemonMode::Connect => "connect",
             DaemonMode::Start => "start",
         }
@@ -135,39 +125,24 @@ impl FromStr for DaemonMode {
 
     fn from_str(text: &str) -> Result<Self, String> {
         match text {
-            "off" => Ok(DaemonMode::Off),
-            "auto" => Ok(DaemonMode::Auto),
             "connect" => Ok(DaemonMode::Connect),
             "start" => Ok(DaemonMode::Start),
-            other => Err(format!("invalid daemon mode '{other}': use off, auto, connect or start")),
+            other => Err(format!("invalid daemon mode '{other}': use connect or start")),
         }
     }
 }
 
-/// How long the front end lives; decides the in-process lock discipline.
+/// How long the front end lives; decides whether it registers as a
+/// tenant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Lifetime {
-    /// One command: graphs are locked for the command (shared for queries,
-    /// exclusive for mutations) and closed after it.
+    /// One command: anonymous requests.
     #[default]
     OneShot,
-    /// A shell or an MCP server: graphs stay in memory without a file lock
-    /// (lease mode), locked only while a write runs; on the daemon the
-    /// client registers as a tenant.
+    /// A shell or an MCP server: the client registers as a tenant (on the
+    /// daemon in [`connect`], on a server with its first request) and ends
+    /// itself at [`Connection::close`].
     LongLived,
-}
-
-/// Settings of an in-process session.
-#[derive(Debug, Clone, Default)]
-pub struct LocalOptions {
-    /// `Input::File` paths are allowed below this directory.
-    pub allow_fs: Option<PathBuf>,
-    /// Graph references may be paths anywhere.
-    pub allow_graph_paths: bool,
-    /// Hard vertex cap of render/export.
-    pub render_cap: Option<usize>,
-    /// Long-lived: unload graphs unused for this long.
-    pub idle_evict: Option<Duration>,
 }
 
 /// What [`connect`] connects to.
@@ -184,10 +159,8 @@ pub struct ConnectOptions {
     pub tenant_name: String,
     pub tenant_kind: TenantKind,
     pub lifetime: Lifetime,
-    pub local: LocalOptions,
-    /// Wait up to this long for a busy graph: a file lock in process
-    /// (`SessionConfig::lock_wait`), the writer queue or an exclusive lease
-    /// on the daemon (`?wait_ms=`).
+    /// Wait up to this long for a busy graph: the writer queue or an
+    /// exclusive lease on the daemon (`?wait_ms=`).
     pub wait: Option<Duration>,
     /// How long to wait for a daemon to start or answer.
     pub start_timeout: Duration,
@@ -198,11 +171,9 @@ pub struct ConnectOptions {
     /// The front end's command name, used in hints.
     pub program: String,
     /// Receives waits that belong to no observed request: the daemon
-    /// starting (`wait` with reason `daemon_start`, graph `""`), and file
-    /// locks in process (`file_lock`), each ended by `wait_end`.
+    /// starting (`wait` with reason `daemon_start`, graph `""`), ended by
+    /// `wait_end`.
     pub events: Option<EventSink>,
-    /// In-process loads longer than this give [`Connection::load_hint`].
-    pub load_hint_after: Duration,
     /// Use a daemon of another protocol anyway (with a note), for the
     /// controls that manage it: `status`, `shutdown`.
     pub accept_other_protocol: bool,
@@ -222,7 +193,7 @@ pub struct ConnectOptions {
 }
 
 impl ConnectOptions {
-    /// Mode `auto`, one-shot, the defaults of `program`.
+    /// Mode `start`, one-shot, the defaults of `program`.
     pub fn new(
         store: impl Into<PathBuf>,
         program: impl Into<String>,
@@ -231,20 +202,18 @@ impl ConnectOptions {
         let program = program.into();
         Self {
             store: store.into(),
-            daemon: DaemonMode::Auto,
+            daemon: DaemonMode::default(),
             server: None,
             token: None,
             tenant_name: program.clone(),
             tenant_kind: kind,
             lifetime: Lifetime::OneShot,
-            local: LocalOptions::default(),
             wait: None,
             start_timeout: DEFAULT_START_TIMEOUT,
             self_hosts: false,
             daemon_args: Vec::new(),
             program,
             events: None,
-            load_hint_after: LOAD_HINT_AFTER,
             accept_other_protocol: false,
             expect_uid: None,
             host: None,
@@ -256,7 +225,6 @@ impl ConnectOptions {
 /// Where a [`Connection`]'s requests run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Route {
-    InProcess,
     /// The store daemon over its socket.
     Daemon { socket: PathBuf, daemon: DaemonInfo },
     /// An explicit server.
@@ -268,8 +236,7 @@ pub enum Route {
 pub struct Connection {
     route: Route,
     backend: Arc<dyn Backend>,
-    session: Option<Arc<Session>>,
-    remote: Option<RemoteBackend>,
+    remote: RemoteBackend,
     options: ConnectOptions,
     notes: Mutex<Vec<String>>,
     /// The handler of the tenant's event channel ([`Connection::open_channel`]),
@@ -320,22 +287,18 @@ pub fn connect(options: ConnectOptions) -> Result<Connection, ErrorResponse> {
             // round trip.
             remote.register_lazily(&options.tenant_name, options.tenant_kind);
         }
-        return Ok(Connection::new(Route::Server { url }, Arc::new(remote.clone()), None, Some(remote), options, Vec::new()));
+        return Ok(Connection::new(Route::Server { url }, remote, options, Vec::new()));
     }
-    match options.daemon {
-        DaemonMode::Off => Ok(in_process(options)),
-        #[cfg(unix)]
-        _ => reach::route(options),
-        #[cfg(not(unix))]
-        DaemonMode::Auto => Ok(in_process(options)),
-        #[cfg(not(unix))]
-        _ => Err(response(ApiError::DaemonUnavailable {
+    #[cfg(unix)]
+    {
+        reach::route(options)
+    }
+    #[cfg(not(unix))]
+    {
+        Err(response(ApiError::DaemonUnavailable {
             store: options.store.display().to_string(),
             reason: "the store daemon needs Unix sockets, which this platform lacks".into(),
-            hints: vec![
-                "run without a daemon: --daemon off".into(),
-                format!("or use a server: {} serve, then --server URL", options.program),
-            ],
-        })),
+            hints: vec![format!("use a server: {} serve, then --server URL", options.program)],
+        }))
     }
 }

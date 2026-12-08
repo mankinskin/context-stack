@@ -61,25 +61,24 @@ pub struct Cli {
     )]
     pub token: Option<String>,
 
-    /// Use the store's daemon: off (in process), auto (the daemon if it
-    /// runs, else in process), connect (the daemon, which must run), start
-    /// (the daemon, started if needed). The default is `auto`, except for
-    /// `mcp`, which uses `start`. `--daemon` on the command line wins
-    /// over CONTEXT_SERVER; `--server` and `--daemon` exclude each other.
+    /// Use the store's daemon: connect (the daemon, which must run) or
+    /// start (the daemon, started if none runs; the default). `--daemon` on
+    /// the command line wins over CONTEXT_SERVER; `--server` and `--daemon`
+    /// exclude each other.
     #[arg(
         long,
         global = true,
         env = "CONTEXT_DAEMON",
         value_name = "MODE",
-        default_value = "auto",
+        default_value = "start",
         value_parser = PossibleValuesParser::new(DaemonMode::NAMES)
             .map(|mode| mode.parse::<DaemonMode>().expect("a listed mode"))
     )]
     pub daemon: DaemonMode,
 
-    /// Wait up to DURATION for a busy graph (a file lock in process, the
-    /// writer queue or an exclusive lease on the daemon) instead of
-    /// failing at once, e.g. 30s, 2m.
+    /// Wait up to DURATION for a busy graph (the writer queue or an
+    /// exclusive lease on the daemon) instead of failing at once, e.g. 30s,
+    /// 2m.
     #[arg(long, global = true, value_name = "DURATION", value_parser = parse_duration)]
     pub wait: Option<Duration>,
 
@@ -305,10 +304,6 @@ pub enum TokenPermissionArg {
 pub struct ShellArgs {
     /// Default graph of commands without a graph argument (`use` changes it).
     pub graph: Option<String>,
-    /// In process: unload graphs that no command used for DURATION (they
-    /// stay loaded by default).
-    #[arg(long, value_name = "DURATION", value_parser = parse_duration)]
-    pub graph_idle: Option<Duration>,
 }
 
 #[cfg(feature = "mcp")]

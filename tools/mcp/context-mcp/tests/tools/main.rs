@@ -1,4 +1,5 @@
-//! In-process tests: an rmcp client talks to the server over a duplex pipe.
+//! In-process tests: an rmcp client talks to the server over a duplex
+//! pipe; the server runs on a host of the test's store.
 
 mod budget;
 mod files;
@@ -17,11 +18,15 @@ use std::{
 };
 
 use context_api::{
-    DaemonMode,
     Request,
-    command::DRY_RUN_REMOVED,
     Session,
     SessionConfig,
+    command::DRY_RUN_REMOVED,
+};
+use context_daemon::{
+    Caller,
+    Host,
+    HostConfig,
 };
 use context_mcp::{
     ContextServer,

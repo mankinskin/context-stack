@@ -61,7 +61,6 @@ async fn the_tool_list_is_the_stdio_servers_without_files() {
 
     let dir = tempfile::tempdir().unwrap();
     let mut config = McpConfig::new(dir.path().join("stdio-store"));
-    config.daemon = DaemonMode::Off;
     config.allow_fs = Some(dir.path().to_path_buf());
     config.allow_delete = true;
     let (server_io, client_io) = tokio::io::duplex(1 << 20);

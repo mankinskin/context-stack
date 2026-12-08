@@ -37,8 +37,7 @@ struct Args {
     store: PathBuf,
     /// Use the store's daemon: `start` (the default) connects on the first
     /// graph tool call and starts it if none runs, `connect` needs a running
-    /// one, `auto` uses one if it runs and else keeps graphs in this process,
-    /// `off` keeps them in this process.
+    /// one.
     #[arg(
         long,
         env = "CONTEXT_DAEMON",

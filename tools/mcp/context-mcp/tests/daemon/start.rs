@@ -121,7 +121,11 @@ fn a_daemon_that_cannot_start_is_an_error_result_and_the_server_keeps_serving() 
         assert_eq!(kind(&call), "daemon_unavailable", "{:?}", call.texts);
         let hints = call.value["error"]["hints"].to_string();
         assert!(hints.contains("context-http"), "{hints}");
-        assert!(hints.contains("--daemon"), "{hints}");
+        // Daemon failures are errors with hints to inspect the daemon,
+        // never a suggestion to run without one.
+        assert!(!hints.contains("--daemon"), "{hints}");
+        assert!(hints.contains("daemon status"), "{hints}");
+        assert!(hints.contains(".log"), "{hints}");
         // `hint` copies `hints[0]` on the wire; the model gets it once.
         assert!(call.value["error"].get("hint").is_none(), "{:?}", call.texts);
     }
@@ -144,8 +148,8 @@ fn connect_without_a_daemon_is_an_error_and_starts_nothing() {
 }
 
 #[test]
-fn start_after_a_stop_starts_a_daemon_in_auto_and_connect_mode() {
-    for mode in ["auto", "connect"] {
+fn start_after_a_stop_starts_a_daemon_in_start_and_connect_mode() {
+    for mode in ["start", "connect"] {
         let store = Store::new();
         // Another server starts the daemon; this one attaches to it in `mode`.
         let mut starter = Mcp::spawn(store.path(), &[]);

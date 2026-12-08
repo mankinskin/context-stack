@@ -81,16 +81,7 @@ pub(crate) fn execute(
     quiet: bool,
 ) -> Response {
     let mut warnings = Vec::new();
-    let response = match connection.remote() {
-        Some(remote) => backend::execute_remote(remote, request, display, &mut warnings),
-        None => {
-            let backend = connection.backend();
-            match display {
-                Some(display) => backend.execute_observed(request, display.sink()),
-                None => backend.execute(request),
-            }
-        },
-    };
+    let response = backend::execute_remote(connection.remote(), request, display, &mut warnings);
     if !quiet {
         for warning in warnings {
             eprintln!("warning: no read progress: {warning}");
@@ -99,26 +90,17 @@ pub(crate) fn execute(
     response
 }
 
-/// Print the connection's notes (another daemon version) and the load-time
-/// hint, the hint once per `hinted`, unless `quiet`.
+/// Print the connection's notes (another daemon version) unless `quiet`.
 pub(crate) fn print_notes(
     connection: &Connection,
     quiet: bool,
-    hinted: &mut bool,
 ) {
     let notes = connection.take_notes();
-    let hint = connection.load_hint();
     if quiet {
         return;
     }
     for note in notes {
         eprintln!("note: {note}");
-    }
-    if let Some(hint) = hint
-        && !*hinted
-    {
-        *hinted = true;
-        eprintln!("hint: {hint}");
     }
 }
 
@@ -153,7 +135,7 @@ pub(crate) fn run(
     if let Some(display) = display {
         display.finish();
     }
-    print_notes(&connection, cli.quiet, &mut false);
+    print_notes(&connection, cli.quiet);
     finish(command.name(), response, &prepared.post, format)
 }
 

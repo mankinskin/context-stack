@@ -15,8 +15,8 @@
 //! ```
 //!
 //! The server is only a client of the store daemon (`--daemon`, default
-//! `start`; plan §5.5): it holds no graph unless it runs with
-//! `--daemon off`, and it hosts no daemon. stdout is reserved for MCP
+//! `start`, or `connect`; plan §5.5): it holds no graph and hosts no
+//! daemon. stdout is reserved for MCP
 //! JSON-RPC; log to stderr only.
 //!
 //! Plan: `context-api/agents/plans/20261126_PLAN_CONTEXT_TOOLS/05_MCP.md`.

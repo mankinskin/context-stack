@@ -85,6 +85,7 @@ use self::{
     wait::emit,
 };
 use context_api::{
+    PROTOCOL_VERSION,
     control::{
         DaemonInfo,
         Secret,
@@ -123,6 +124,19 @@ impl HostConfig {
             max_queued_per_tenant: 4,
             events: None,
         }
+    }
+
+    /// The settings of a host started now in this process with this
+    /// protocol (tests that run the tools on a host without a daemon
+    /// process).
+    pub fn this_process() -> Self {
+        Self::new(DaemonInfo {
+            version: env!("CARGO_PKG_VERSION").into(),
+            protocol: PROTOCOL_VERSION,
+            pid: std::process::id(),
+            started_at: context_api::util::time::unix_ms(),
+            binary_replaced: false,
+        })
     }
 }
 

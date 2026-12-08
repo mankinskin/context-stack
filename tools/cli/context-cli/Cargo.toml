@@ -29,6 +29,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"], option
 
 [dev-dependencies]
 context-api = { path = "../../../context-api", features = ["test-api", "client"] }
+context-daemon = { path = "../../../context-daemon" }
 assert_cmd = "2"
 predicates = "3"
 tempfile = "3"

@@ -3,7 +3,6 @@
 //! (`--server`).
 
 use context_api::{
-    DaemonMode,
     Lifetime,
     TenantKind,
 };
@@ -23,17 +22,15 @@ use crate::{
 
 /// `--server` (unless `--daemon` is on the command line) makes a proxy;
 /// otherwise the server connects to the store daemon lazily, by `--daemon`
-/// (default `start`, not the `auto` of the other commands: agent chats share
-/// one loaded graph), exactly as the `context-mcp` binary does.
+/// (default `start`), exactly as the `context-mcp` binary does.
 pub fn run(
     cli: &Cli,
     args: &McpArgs,
 ) -> u8 {
     runtime::init_logging("context_mcp=info");
-    let explicit = cli.daemon_explicit || std::env::var_os("CONTEXT_DAEMON").is_some();
     let config = McpConfig {
         store_dir: cli.store.clone(),
-        daemon: if explicit { cli.daemon } else { DaemonMode::Start },
+        daemon: cli.daemon,
         start_timeout: cli.daemon_timeout,
         tenant_name: None,
         allow_fs: args.allow_fs.clone(),
@@ -50,7 +47,7 @@ pub fn run(
                 return crate::error::EXIT_COMMAND;
             },
         };
-        let remote = connection.remote().expect("a server connection");
+        let remote = connection.remote();
         if let Err(err) = remote.health() {
             eprintln!("warning: {}", err.message);
         }
