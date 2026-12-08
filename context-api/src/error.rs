@@ -21,8 +21,8 @@ use crate::{
         WaitHolder,
         WaitReason,
     },
+    display::duration_text,
     ts_export,
-    util::time::approx,
 };
 
 /// The message of [`ApiError::Busy`].
@@ -39,7 +39,7 @@ fn busy_message(
                 .and_then(|holder| holder.tenant.as_deref())
                 .unwrap_or("another client");
             let end = match eta_ms {
-                Some(ms) => format!("releases it or after {}", approx(Duration::from_millis(*ms))),
+                Some(ms) => format!("releases it or after {}", duration_text(Duration::from_millis(*ms))),
                 None => "releases it".to_string(),
             };
             format!("graph '{graph}' is held by an exclusive lease of {tenant}; it ends when the holder {end}")

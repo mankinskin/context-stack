@@ -67,7 +67,7 @@ fn queued_reads_wait_with_estimates_of_the_running_read() {
         // Input 0 read: 200 of 800 chars in 5 s, 15 s left. The waits
         // follow the running read's estimate once it is recorded.
         stepper.step_to_input(1);
-        let eta_b = latest_eta(&b_events.wait_for(|e| latest_eta(e) == Some(15_000)));
+        let eta_b = latest_eta(&b_events.wait_for(|e| latest_eta(e).is_some_and(|eta| eta.abs_diff(15_000) <= 1000)));
         assert_eta(eta_b, Duration::from_secs(15));
         // Behind it: 102 chars at the running read's 40 chars per second.
         let behind_b = |e: &[Event]| latest_eta(e).is_some_and(|eta| eta.abs_diff(17_550) <= 1000);

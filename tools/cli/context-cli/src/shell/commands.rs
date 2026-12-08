@@ -12,10 +12,8 @@ use context_api::{
     Response,
     Route,
     Topic,
-    util::{
-        sync::lock,
-        time::approx,
-    },
+    display::duration_text,
+    util::sync::lock,
 };
 
 use super::{
@@ -228,7 +226,7 @@ impl Shell {
                             LeaseMode::Exclusive => "exclusive",
                         },
                         ttl_ms
-                            .map(|ttl| format!(", ends in {}", approx(std::time::Duration::from_millis(ttl))))
+                            .map(|ttl| format!(", ends in {}", duration_text(std::time::Duration::from_millis(ttl))))
                             .unwrap_or_default()
                     ),
                     ControlReply::Released { graph } => format!("released {graph}"),

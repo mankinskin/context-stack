@@ -14,7 +14,7 @@ fn a_silent_or_incompatible_daemon_fails_and_runs_nothing() {
         .args(["--daemon-timeout", "1s", "read", "g", "--create", "-t", "xyz"])
         .assert()
         .code(1)
-        .stderr(predicate::str::contains("does not answer within 1 s"))
+        .stderr(predicate::str::contains("does not answer within 1s"))
         .stderr(predicate::str::contains("hint: to troubleshoot"));
     assert!(started.elapsed() >= Duration::from_secs(1));
     assert!(!store.graph_path("g").exists(), "nothing ran");

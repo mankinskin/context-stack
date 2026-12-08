@@ -61,7 +61,7 @@ writes. Each `context-mcp` process is one client (a tenant) of it.
 - **Stop.** `context_daemon {action: stop}` is refused while other clients hold
   leases or run requests (`context-cli daemon stop --force` overrides that).
 - **Waits.** A call queued behind another client's write reports the wait as a
-  progress message, e.g. `waiting for repo: write by mcp:pid-1234 (~1m 10s
+  progress message, e.g. `waiting for repo: write by mcp:pid-1234 (1m 10s
   left), 1 ahead`; without an estimate the time is left out.
 - **Errors.** A daemon that cannot start or does not answer makes the call return
   `isError: true` with the API's hints (`context-cli daemon status`, the
@@ -188,7 +188,7 @@ progress token (`"_meta": {"progressToken": ...}`) gets
 
 ```json
 {"method": "notifications/progress", "params": {"progressToken": 1,
- "progress": 1200, "total": 3601, "message": "input 2/5 chapter-02.txt · ETA ~4m 10s"}}
+ "progress": 1200, "total": 3601, "message": "input 2/5 chapter-02.txt · ETA 4m 10s"}}
 ```
 
 - Units are characters plus **one final unit** for saving the graph:

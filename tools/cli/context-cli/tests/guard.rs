@@ -313,3 +313,73 @@ fn clients_and_the_api_do_not_reach_the_graphs() {
         assert!(!api.iter().any(|dep| dep == graph), "context-api depends on {graph}: {api:?}");
     }
 }
+
+/// Every `.rs` file under `dir`, test modules included.
+fn all_sources(
+    dir: &Path,
+    out: &mut Vec<PathBuf>,
+) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            all_sources(&path, out);
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// One duration text for every client (redesign D17): in the `src/` of
+/// `context-api`, `context-daemon`, `context-cli`, `context-mcp` and
+/// `context-http`, only `display::duration_text` turns a `Duration` or a
+/// millisecond count into a `String`, and the replaced formatters do not
+/// come back.
+#[test]
+fn durations_have_one_text() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap();
+    let mut files = Vec::new();
+    for krate in [
+        "context-api",
+        "context-daemon",
+        "tools/cli/context-cli",
+        "tools/mcp/context-mcp",
+        "tools/http/context-http",
+    ] {
+        all_sources(&root.join(krate).join("src"), &mut files);
+    }
+    let removed = [
+        ("", "fn round_eta"),
+        ("", "fn approx("),
+        ("", "fn eta_text"),
+        ("tools/cli/context-cli/src/progress/line.rs", "fn elapsed("),
+        ("tools/cli/context-cli/src/daemon/status.rs", "fn duration("),
+    ];
+    let mut found = Vec::new();
+    for file in &files {
+        let relative = file.strip_prefix(&root).unwrap().to_string_lossy().into_owned();
+        let text = std::fs::read_to_string(file).unwrap();
+        for (path, name) in removed {
+            if relative.starts_with(path) && text.contains(name) {
+                found.push(format!("{relative}: {name}"));
+            }
+        }
+        // Signatures from `fn` to their body: a `Duration` or `…ms: u64`
+        // parameter and a `String` result.
+        for (start, _) in text.match_indices("fn ") {
+            let signature = &text[start..];
+            let signature = &signature[..signature.find(['{', ';']).unwrap_or(signature.len())];
+            let (params, result) = signature.split_once("->").unwrap_or((signature, ""));
+            if result.trim() == "String"
+                && (params.contains("Duration") || params.contains("ms: u64"))
+                && !signature.starts_with("fn duration_text(")
+            {
+                found.push(format!("{relative}: {}", signature.split('(').next().unwrap()));
+            }
+        }
+    }
+    assert!(
+        files.iter().any(|file| file.ends_with("display/time.rs")),
+        "the scan finds the formatter: {files:?}"
+    );
+    assert!(found.is_empty(), "format durations with context_api::display::duration_text: {found:#?}");
+}

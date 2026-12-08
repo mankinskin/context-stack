@@ -6,13 +6,13 @@ use crate::{
     control::WaitReason,
     display::{
         holder::holder_text,
-        time::approx,
+        time::duration_text,
     },
     event::Event,
 };
 
 /// The wait line of a `wait` event (§5.8 of the daemon plan): `waiting for
-/// test: write by mcp:chat-2 (~1m 10s left), 1 ahead`; without an estimate
+/// test: write by mcp:chat-2 (1m 10s left), 1 ahead`; without an estimate
 /// the time is omitted (`waiting for test: write by mcp:chat-2, 1 ahead`).
 pub fn wait_text(event: &Event) -> Option<String> {
     let Event::Wait {
@@ -27,7 +27,7 @@ pub fn wait_text(event: &Event) -> Option<String> {
         return None;
     };
     let eta = eta_ms
-        .map(|ms| format!(" ({} left)", approx(Duration::from_millis(ms))))
+        .map(|ms| format!(" ({} left)", duration_text(Duration::from_millis(ms))))
         .unwrap_or_default();
     let by = |prefix: &str| {
         holder
@@ -88,7 +88,7 @@ mod tests {
         let text = |event: Event| wait_text(&event).unwrap();
         assert_eq!(
             text(wait(WaitReason::WriterQueue, Some(chat.clone()), 1, Some(70_000))),
-            "waiting for test: write by mcp:chat-2 (~1m 10s left), 1 ahead"
+            "waiting for test: write by mcp:chat-2 (1m 10s left), 1 ahead"
         );
         assert_eq!(
             text(wait(WaitReason::WriterQueue, Some(chat), 1, None)),
@@ -104,7 +104,7 @@ mod tests {
         );
         assert_eq!(
             text(wait(WaitReason::DaemonStart, None, 0, Some(9_000))),
-            "waiting for the daemon to start (~9s left)"
+            "waiting for the daemon to start (9s left)"
         );
         assert_eq!(wait_text(&Event::WaitEnd { request_id: None, graph: "test".into() }), None);
     }

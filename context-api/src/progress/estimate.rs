@@ -25,7 +25,7 @@ use super::{
 impl ProgressTracker {
     /// The state at `now`. The ETA is only meaningful while reading: in the
     /// `Finishing` and `Saving` phases it is `Remaining(0)`. While reading,
-    /// the shown ETA is rounded and only re-anchored on a large change or
+    /// the shown ETA is exact and only re-anchored on a large change or
     /// every [`ETA_ANCHOR_AGE`], so it counts down steadily.
     pub fn snapshot(
         &mut self,
@@ -62,7 +62,7 @@ impl ProgressTracker {
         }
     }
 
-    /// The unrounded estimate at `now`. With a plan, the current input is
+    /// The estimate at `now`. With a plan, the current input is
     /// estimated by its own rate and later inputs by the cost per char
     /// observed at the start of inputs (the cost restarts with every input);
     /// without one, by the rate of the whole read.
@@ -134,7 +134,7 @@ impl ProgressTracker {
 
     /// The estimate to show: the anchor counted down to `now`, replaced by
     /// `estimate` when it is [`ETA_ANCHOR_AGE`] old or differs by more than
-    /// [`ETA_ANCHOR_TOLERANCE`]; rounded.
+    /// [`ETA_ANCHOR_TOLERANCE`]; not rounded.
     pub(super) fn display(
         &mut self,
         estimate: Eta,
@@ -155,7 +155,7 @@ impl ProgressTracker {
             self.shown = Some((now, estimate));
             estimate
         });
-        Eta::Remaining(round_eta(shown))
+        Eta::Remaining(shown)
     }
 }
 
@@ -175,17 +175,4 @@ pub(super) fn window_rate(
     let seconds = last_time.saturating_duration_since(first_time).as_secs_f64();
     (last_done > first_done && seconds > 0.0)
         .then(|| (last_done - first_done) as f64 / seconds)
-}
-
-/// `remaining` rounded to 5 s below a minute, 15 s below ten minutes, a
-/// minute below an hour and five minutes above; at least one step.
-pub(super) fn round_eta(remaining: Duration) -> Duration {
-    let seconds = remaining.as_secs_f64();
-    let step = match seconds {
-        s if s < 60.0 => 5.0,
-        s if s < 600.0 => 15.0,
-        s if s < 3600.0 => 60.0,
-        _ => 300.0,
-    };
-    Duration::from_secs_f64(((seconds / step).round() * step).max(step))
 }

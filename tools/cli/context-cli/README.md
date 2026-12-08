@@ -122,19 +122,19 @@ percentage of all characters of the command, characters read, elapsed time
 and an estimate of the remaining time:
 
 ```text
-⠹ notes.txt  [##########----------]  52%  260 000/500 000 chars  2m 10s  ETA ~2m 05s
-⠋ notes.txt  [--------------------]   0%  0/500 000 chars  0m 12s  ETA estimating…
-⠸ 2/5 chapter-02.txt  [######--------------]  30%  121 000/400 000 chars  1m 40s  ETA ~4m
-⠼ 3/5 chapter-03.txt  [##########----------]  49%  196 400/400 000 chars  3m 02s  ETA ?
+⠹ notes.txt  [##########----------]  52%  260 000/500 000 chars  2m 10s  ETA 2m 05s
+⠋ notes.txt  [--------------------]   0%  0/500 000 chars  12s  ETA estimating…
+⠸ 2/5 chapter-02.txt  [######-------------]  30%  121 000/400 000 chars  1m 40s  ETA 4m 01s
+⠼ 3/5 chapter-03.txt  [#########----------]  49%  196 400/400 000 chars  3m 02s  ETA ?
 ⠴ saving graph…  400 000 chars  6m 18s
 ⠦ finishing…  400 000 chars  6m 18s
 ```
 
 `ETA estimating…` is shown during the first 2 s and until there is progress,
 `ETA ?` after 10 s without progress (one long step). The estimate comes
-from the rate of the last 10 s; it is rounded to 5 s below an hour, written
-without seconds when they round to 0 (`~4m`) and in hours and minutes above
-an hour (`~1h 05m`). `saving graph…` is shown while the graph is saved,
+from the rate of the last 10 s. Times are exact, never rounded, and
+written as every client writes them: `0.4s` below a second (tenths), `47s`,
+`2m 03s`, `1h 02m 03s` (fractions of a second are cut off). `saving graph…` is shown while the graph is saved,
 `finishing…` when all characters are read and no save follows (manual
 save). The width comes from `COLUMNS` (default 80): on narrow
 terminals the bar shrinks and is dropped first, then the label is
@@ -301,7 +301,7 @@ paths); files of `-f` are read by the CLI and sent as text.
   `--graph-idle` (see `daemon start`); `--wait D` waits for the writer
   queue or an exclusive lease.
 - A request queued in the daemon shows `waiting for g: write by mcp:chat-2
-  (~1m 10s left), 1 ahead` (without the time while no estimate exists), on
+  (1m 10s left), 1 ahead` (without the time while no estimate exists), on
   a terminal in place, otherwise as lines.
 
 `lease`, `release`, `close` and `daemon …` always talk to the daemon (mode

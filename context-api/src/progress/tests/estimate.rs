@@ -1,5 +1,5 @@
 use super::*;
-use crate::progress::estimate::round_eta;
+use crate::display::duration_text;
 
 /// Relative error of an estimate against the actual remaining time.
 fn error(
@@ -14,7 +14,7 @@ fn error(
 /// `cost(item, chars)` seconds per char, with an event every 10 chars,
 /// in batch groups starting at the items `groups`. Returns the largest
 /// relative ETA error from 20% progress while at least 20 s remain
-/// (rounding steps make shorter estimates coarse).
+/// (shorter remaining times make relative errors large).
 fn simulate(
     sizes: &[usize],
     cost: impl Fn(usize, usize) -> f64,
@@ -178,30 +178,32 @@ fn reconcile_starts_the_next_item() {
     assert_eq!((snapshot.phase, snapshot.eta), (ProgressPhase::Finishing, Eta::Remaining(Duration::ZERO)));
 }
 
+/// The shown estimate is the estimate itself: none of the former rounding
+/// steps (5 s, 15 s, 1 min, 5 min) is applied.
 #[test]
-fn rounding_steps() {
-    for (seconds, rounded) in [
-        (1.0, 5),
-        (7.4, 5),
-        (7.6, 10),
-        (59.0, 60),
-        (67.0, 60),
-        (68.0, 75),
-        (599.0, 600),
-        (629.0, 600),
-        (631.0, 660),
-        (3599.0, 3600),
-        (3749.0, 3600),
-        (3751.0, 3900),
-    ] {
-        assert_eq!(round_eta(secs(seconds)), secs(rounded as f64), "{seconds}");
+fn shown_estimates_are_exact() {
+    let start = Instant::now();
+    for seconds in [1.0, 7.4, 7.6, 59.0, 67.0, 68.0, 599.0, 629.0, 631.0, 3599.0, 3749.0, 3751.0] {
+        let mut tracker = ProgressTracker::new(start);
+        assert_eq!(tracker.display(Eta::Remaining(secs(seconds)), start), Eta::Remaining(secs(seconds)), "{seconds}");
     }
+}
+
+/// A 47 s estimate shows `47s` (rounded to 5 s steps it was `45s`).
+#[test]
+fn a_47_s_estimate_shows_47s() {
+    let start = Instant::now();
+    let mut tracker = ProgressTracker::new(start);
+    let Eta::Remaining(shown) = tracker.display(Eta::Remaining(secs(47.0)), start) else {
+        panic!("no estimate shown")
+    };
+    assert_eq!(duration_text(shown), "47s");
 }
 
 /// 1k-char windows alternating between 0.1 s and 0.9 s: the shown
 /// estimate is re-anchored at most once per 5 s and counts down between
-/// (checked while 20 s remain: 15% of the last seconds is below the
-/// rounding step).
+/// (checked while 20 s remain: 15% of the last seconds is a fraction of
+/// a second).
 #[test]
 fn content_spikes_do_not_move_the_anchor() {
     let start = Instant::now();
@@ -238,12 +240,12 @@ fn content_spikes_do_not_move_the_anchor() {
 fn a_large_change_re_anchors() {
     let start = Instant::now();
     let mut tracker = ProgressTracker::new(start);
-    assert_eq!(tracker.display(Eta::Remaining(secs(100.0)), start), Eta::Remaining(secs(105.0)));
+    assert_eq!(tracker.display(Eta::Remaining(secs(100.0)), start), Eta::Remaining(secs(100.0)));
     // Counted down to 99 s; 90 s is within 15%: the anchor stays.
-    assert_eq!(tracker.display(Eta::Remaining(secs(90.0)), start + secs(1.0)), Eta::Remaining(secs(105.0)));
+    assert_eq!(tracker.display(Eta::Remaining(secs(90.0)), start + secs(1.0)), Eta::Remaining(secs(99.0)));
     assert_eq!(tracker.shown, Some((start, secs(100.0))));
     // Counted down to 98 s; 80 s is not.
-    assert_eq!(tracker.display(Eta::Remaining(secs(80.0)), start + secs(2.0)), Eta::Remaining(secs(75.0)));
+    assert_eq!(tracker.display(Eta::Remaining(secs(80.0)), start + secs(2.0)), Eta::Remaining(secs(80.0)));
     assert_eq!(tracker.shown, Some((start + secs(2.0), secs(80.0))));
     // Small changes are taken once the anchor is 5 s old.
     tracker.display(Eta::Remaining(secs(76.0)), start + secs(6.9));

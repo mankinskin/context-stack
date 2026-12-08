@@ -7,6 +7,6 @@ pub mod wait;
 
 pub use self::{
     holder::holder_text,
-    time::approx,
+    time::duration_text,
     wait::wait_text,
 };

@@ -8,7 +8,6 @@ use context_api::{
 
 use super::{
     line::{
-        elapsed,
         number,
         shorten_middle,
     },
@@ -57,22 +56,22 @@ fn examples() -> Vec<(ProgressSnapshot, char, &'static str)> {
         (
             reading((0, 1), "notes.txt", 260_000, 500_000, 130, eta(125)),
             '⠹',
-            "⠹ notes.txt  [##########----------]  52%  260 000/500 000 chars  2m 10s  ETA ~2m 05s",
+            "⠹ notes.txt  [##########----------]  52%  260 000/500 000 chars  2m 10s  ETA 2m 05s",
         ),
         (
             reading((0, 1), "notes.txt", 0, 500_000, 12, Eta::Estimating),
             '⠋',
-            "⠋ notes.txt  [--------------------]   0%  0/500 000 chars  0m 12s  ETA estimating…",
+            "⠋ notes.txt  [--------------------]   0%  0/500 000 chars  12s  ETA estimating…",
         ),
         (
             reading((1, 5), "chapter-02.txt", 121_000, 400_000, 100, eta(241)),
             '⠸',
-            "⠸ 2/5 chapter-02.txt  [######--------------]  30%  121 000/400 000 chars  1m 40s  ETA ~4m 01s",
+            "⠸ 2/5 chapter-02.txt  [######-------------]  30%  121 000/400 000 chars  1m 40s  ETA 4m 01s",
         ),
         (
             reading((2, 5), "chapter-03.txt", 196_400, 400_000, 182, Eta::Stalled),
             '⠼',
-            "⠼ 3/5 chapter-03.txt  [##########----------]  49%  196 400/400 000 chars  3m 02s  ETA ?",
+            "⠼ 3/5 chapter-03.txt  [#########----------]  49%  196 400/400 000 chars  3m 02s  ETA ?",
         ),
         (
             snapshot(ProgressPhase::Saving, (4, 5), "chapter-05.txt", 400_000, 400_000, 378, eta(0)),
@@ -106,7 +105,7 @@ fn renders_the_examples() {
 #[test]
 fn bar_width_is_stable() {
     let bar = |snapshot: &ProgressSnapshot| {
-        let line = render_line(snapshot, '⠋', 80);
+        let line = render_line(snapshot, '⠋', 90);
         let start = line.find('[').expect("a bar");
         line[start..].find(']').unwrap()
     };
@@ -135,21 +134,21 @@ fn narrow_terminals() {
         .collect();
     assert_eq!(
         lines[0],
-        "⠹ notes.txt  [######-----]  52%  260 000/500 000 chars  2m 10s  ETA ~2m 05s"
+        "⠹ notes.txt  [####----]  52%  260 000/500 000 chars  2m 10s  ETA 2m 05s"
     );
     assert_eq!(lines[4], "⠴ saving graph…  400 000 chars  6m 18s");
     let lines: Vec<_> = examples()
         .iter()
         .map(|(snapshot, spinner, _)| render_line(snapshot, *spinner, 40))
         .collect();
-    assert_eq!(lines[0], "⠹ notes.txt  52%  2m 10s  ETA ~2m 05s");
-    assert_eq!(lines[1], "⠋ notes.txt  0%  0m 12s  ETA estimating…");
-    assert_eq!(lines[2], "⠸ 2/5 chapter-02.txt 30% ETA ~4m 01s");
+    assert_eq!(lines[0], "⠹ notes.txt  52%  2m 10s  ETA 2m 05s");
+    assert_eq!(lines[1], "⠋ notes.txt  0%  12s  ETA estimating…");
+    assert_eq!(lines[2], "⠸ 2/5 chapter-02.txt 30% ETA 4m 01s");
     assert_eq!(lines[3], "⠼ 3/5 chapter-03.txt  49%  3m 02s  ETA ?");
     assert_eq!(lines[5], "⠦ finishing…  400 000 chars  6m 18s");
     let long = reading((1, 5), "a-very-long-chapter-name-02.txt", 121_000, 400_000, 100, eta(241));
-    assert_eq!(render_line(&long, '⠹', 40), "⠹ 2/5 a-…2.txt  30%  1m 40s  ETA ~4m 01s");
-    assert_eq!(render_line(&long, '⠹', 30), "⠹ 2/5 a-…2.txt 30% ETA ~4m 01s");
+    assert_eq!(render_line(&long, '⠹', 40), "⠹ 2/5 a-…02.txt  30%  1m 40s  ETA 4m 01s");
+    assert_eq!(render_line(&long, '⠹', 30), "⠹ 2/5 a-…02.txt 30% ETA 4m 01s");
     for width in [1, 5, 10, 20, 30, 40, 60, 80, 120] {
         for (snapshot, spinner, _) in examples().iter().chain([(long.clone(), '⠹', "")].iter()) {
             let line = render_line(snapshot, *spinner, width);
@@ -164,7 +163,7 @@ fn formats() {
     assert_eq!(number(999), "999");
     assert_eq!(number(1_000), "1 000");
     assert_eq!(number(1_234_567), "1 234 567");
-    assert_eq!(elapsed(Duration::from_secs(3_900)), "1h 05m");
+    assert_eq!(context_api::display::duration_text(Duration::from_secs(3_900)), "1h 05m 00s");
     assert_eq!(shorten_middle("äöüäöüäöü", 5), "ä…äöü");
 }
 
@@ -196,10 +195,18 @@ fn line_mode_prints_each_new_wait_once() {
     sink(&first);
     sink(&first);
     sink(&wait(WaitReason::WriterQueue, None, 1, Some(5_000)));
+    // A counting-down estimate is the same wait.
+    sink(&wait(WaitReason::WriterQueue, None, 1, Some(4_000)));
+    sink(&wait(WaitReason::WriterQueue, None, 1, Some(3_000)));
+    // A new position is a new wait.
+    sink(&wait(WaitReason::WriterQueue, None, 0, Some(2_000)));
     sink(&Event::WaitEnd { request_id: Some(1), graph: "test".into() });
     display.finish();
     let output = String::from_utf8(lock(&buffer.0).clone()).unwrap();
-    assert_eq!(output, "waiting for test: write, 1 ahead\nwaiting for test: write (~5s left), 1 ahead\n");
+    assert_eq!(
+        output,
+        "waiting for test: write, 1 ahead\nwaiting for test: write (5s left), 1 ahead\nwaiting for test: write (2s left)\n"
+    );
 }
 
 #[derive(Clone, Default)]

@@ -1,10 +1,8 @@
-use std::time::Duration;
-
 use context_api::{
     Eta,
     ProgressPhase,
     ProgressSnapshot,
-    util::time::approx,
+    display::duration_text,
 };
 
 /// A line layout taking the (possibly shortened) label.
@@ -18,6 +16,8 @@ const MIN_BAR: usize = 5;
 const MIN_LABEL: usize = 8;
 /// Chars of the widest ETA text (`estimating…`).
 const ETA_WIDTH: usize = 11;
+/// Chars of the widest elapsed time below 10 hours (`9h 59m 59s`).
+const ELAPSED_WIDTH: usize = 10;
 
 /// One progress line of at most `width` chars (§5 of the read progress
 /// plan). Parts go in this order when the line is too wide: the bar
@@ -29,7 +29,7 @@ pub fn render_line(
     width: usize,
 ) -> String {
     let done = number(snapshot.done);
-    let elapsed = elapsed(snapshot.elapsed);
+    let elapsed = duration_text(snapshot.elapsed);
     let line = match snapshot.phase {
         ProgressPhase::Saving | ProgressPhase::Finishing => {
             let what = if snapshot.phase == ProgressPhase::Saving {
@@ -71,13 +71,13 @@ fn reading_line(
     let eta = match snapshot.eta {
         Eta::Estimating => "estimating…".to_string(),
         Eta::Stalled => "?".to_string(),
-        Eta::Remaining(remaining) => approx(remaining),
+        Eta::Remaining(remaining) => duration_text(remaining),
     };
     // The bar's width is chosen with the fields of varying length at their
     // widest, so it stays the same while the counts, time and ETA change.
     let total = number(snapshot.total);
     let widest = format!(
-        "{}/{total} chars  {:>7}  ETA {:ETA_WIDTH$}",
+        "{}/{total} chars  {:>ELAPSED_WIDTH$}  ETA {:ETA_WIDTH$}",
         " ".repeat(total.chars().count()),
         "",
         ""
@@ -166,14 +166,4 @@ pub(super) fn number(value: usize) -> String {
         out.push(digit);
     }
     out
-}
-
-/// Elapsed time: `0m 12s`, `6m 18s`, `1h 05m`.
-pub(super) fn elapsed(duration: Duration) -> String {
-    let secs = duration.as_secs();
-    if secs < 3600 {
-        format!("{}m {:02}s", secs / 60, secs % 60)
-    } else {
-        format!("{}h {:02}m", secs / 3600, secs % 3600 / 60)
-    }
 }

@@ -23,10 +23,8 @@ use context_api::{
     ProgressTracker,
     Request,
     Response,
-    util::{
-        sync::lock,
-        time::approx,
-    },
+    display::duration_text,
+    util::sync::lock,
     wait_text,
 };
 use rmcp::{
@@ -241,7 +239,7 @@ pub(super) fn notification(
     )
 }
 
-/// `input 2/5 chapter-02.txt · ETA ~4m 10s`, `saving graph` or `finishing`.
+/// `input 2/5 chapter-02.txt · ETA 4m 10s`, `saving graph` or `finishing`.
 pub(super) fn progress_message(snapshot: &ProgressSnapshot) -> String {
     match snapshot.phase {
         ProgressPhase::Saving => "saving graph".into(),
@@ -258,16 +256,12 @@ pub(super) fn progress_message(snapshot: &ProgressSnapshot) -> String {
                 message += label;
             }
             message += " · ETA ";
-            message += &eta_text(snapshot.eta);
+            match snapshot.eta {
+                Eta::Estimating => message += "estimating…",
+                Eta::Stalled => message += "?",
+                Eta::Remaining(remaining) => message += &duration_text(remaining),
+            }
             message
         },
-    }
-}
-
-fn eta_text(eta: Eta) -> String {
-    match eta {
-        Eta::Estimating => "estimating…".into(),
-        Eta::Stalled => "?".into(),
-        Eta::Remaining(remaining) => approx(remaining),
     }
 }

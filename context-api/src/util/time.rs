@@ -1,11 +1,9 @@
-//! Time: the unix clock and the text of durations.
+//! Time: the unix clock.
 
 use std::time::{
     SystemTime,
     UNIX_EPOCH,
 };
-
-pub use crate::display::time::approx;
 
 /// Milliseconds since the unix epoch (`0` if the clock is before it).
 pub fn unix_ms() -> u64 {

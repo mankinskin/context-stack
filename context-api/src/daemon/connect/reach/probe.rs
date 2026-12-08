@@ -31,6 +31,7 @@ use crate::{
         response,
     },
     daemon::sockets,
+    display::duration_text,
 };
 
 /// Whether the daemon answers on `socket`: `Ok(None)` if it does not
@@ -98,9 +99,9 @@ pub(super) fn probe(
             return Err(unavailable(
                 options,
                 format!(
-                    "the daemon holds {} but does not answer within {} s",
+                    "the daemon holds {} but does not answer within {}",
                     lock_text(options),
-                    options.start_timeout.as_secs_f64()
+                    duration_text(options.start_timeout)
                 ),
                 last.into_iter().collect(),
                 true,

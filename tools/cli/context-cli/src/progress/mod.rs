@@ -121,7 +121,8 @@ pub(crate) type Trace = Arc<Mutex<Vec<(Option<u64>, usize, usize)>>>;
 struct WaitState {
     /// The current wait, drawn instead of the progress line.
     current: Option<String>,
-    /// The last wait printed as a line (line mode).
+    /// The last wait printed as a line (line mode), without its estimate's
+    /// value: an estimate counting down is not a new wait.
     printed: Option<String>,
 }
 
@@ -252,12 +253,13 @@ impl ProgressDisplay {
         Arc::new(move |event: &Event| match event {
             Event::Wait { .. } => {
                 let text = wait_text(event);
+                let key = wait_text(&without_eta_value(event));
                 let mut wait = lock(&wait);
-                if !live && text.is_some() && wait.printed != text {
+                if !live && text.is_some() && wait.printed != key {
                     let mut out = lock(&out);
                     let _ = writeln!(out, "{}", text.as_deref().unwrap_or_default());
                     let _ = out.flush();
-                    wait.printed = text.clone();
+                    wait.printed = key;
                 }
                 wait.current = text;
             },
@@ -335,4 +337,14 @@ fn record(
             char_offset + request_chars.unwrap_or(*chars),
         ));
     }
+}
+
+/// `event` with any estimate set to zero: equal for waits that differ only
+/// in the estimate's value.
+fn without_eta_value(event: &Event) -> Event {
+    let mut event = event.clone();
+    if let Event::Wait { eta_ms, .. } = &mut event {
+        *eta_ms = eta_ms.map(|_| 0);
+    }
+    event
 }

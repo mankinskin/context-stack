@@ -11,8 +11,8 @@ use context_api::{
     ErrorResponse,
     Response,
     holder_text,
+    display::duration_text,
     types::TokenInfo,
-    util::time::approx,
 };
 
 /// Print the response JSON on stdout (pretty on a terminal).
@@ -34,7 +34,7 @@ pub fn print_error(error: &ErrorResponse) {
     {
         let eta = error
             .eta_ms
-            .map(|ms| format!(" ({} left)", approx(std::time::Duration::from_millis(ms))))
+            .map(|ms| format!(" ({} left)", duration_text(std::time::Duration::from_millis(ms))))
             .unwrap_or_default();
         eprintln!("held by: {}{eta}", holder_text(holder));
     }

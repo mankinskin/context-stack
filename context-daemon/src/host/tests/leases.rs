@@ -178,7 +178,7 @@ fn lease_estimates_use_the_ttl() {
     assert_eq!(holder.as_ref().unwrap().public_id, Some(a_reg.public_id));
     assert_eq!(
         err.to_string(),
-        "graph 'g' is held by an exclusive lease of a; it ends when the holder releases it or after ~1m 40s"
+        "graph 'g' is held by an exclusive lease of a; it ends when the holder releases it or after 1m 40s"
     );
 }
 

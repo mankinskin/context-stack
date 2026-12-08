@@ -141,7 +141,7 @@ fn messages() {
     };
     assert_eq!(
         progress_message(&snapshot),
-        "input 2/5 chapter-02.txt · ETA ~4m 10s"
+        "input 2/5 chapter-02.txt · ETA 4m 10s"
     );
     snapshot.inputs = 1;
     snapshot.eta = Eta::Estimating;

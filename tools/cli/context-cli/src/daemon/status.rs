@@ -8,8 +8,8 @@ use context_api::{
     DaemonStatus,
     connect::daemon_running,
     daemon::socket_path,
+    display::duration_text,
     holder_text,
-    util::time::approx,
 };
 
 use super::{
@@ -77,11 +77,6 @@ pub(super) fn status(
     }
 }
 
-/// `5m 02s` for status lines.
-fn duration(ms: u64) -> String {
-    approx(Duration::from_millis(ms)).trim_start_matches('~').to_string()
-}
-
 /// The text of `daemon status` (and the shell's `:status` on the daemon).
 pub fn status_text(status: &DaemonStatus) -> String {
     let daemon = &status.daemon;
@@ -92,7 +87,7 @@ pub fn status_text(status: &DaemonStatus) -> String {
             daemon.pid,
             daemon.version,
             daemon.protocol,
-            duration(status.uptime_ms)
+            duration_text(Duration::from_millis(status.uptime_ms))
         ),
         format!("socket: {}", status.socket),
         format!(
@@ -102,8 +97,8 @@ pub fn status_text(status: &DaemonStatus) -> String {
                 DaemonSave::Interval => "interval",
                 DaemonSave::Manual => "manual",
             },
-            duration(status.settings.graph_idle_ms),
-            duration(status.settings.idle_exit_ms)
+            duration_text(Duration::from_millis(status.settings.graph_idle_ms)),
+            duration_text(Duration::from_millis(status.settings.idle_exit_ms))
         ),
     ];
     if daemon.binary_replaced {
@@ -133,7 +128,7 @@ pub fn status_text(status: &DaemonStatus) -> String {
             } else {
                 "no channel"
             },
-            duration(tenant.idle_ms)
+            duration_text(Duration::from_millis(tenant.idle_ms))
         ));
     }
     lines.push(format!("graphs: {}", status.graphs.len()));
@@ -147,7 +142,7 @@ pub fn status_text(status: &DaemonStatus) -> String {
             graph.graph,
             if graph.loaded { "loaded" } else { "not loaded" },
             graph.file_size,
-            duration(graph.idle_ms)
+            duration_text(Duration::from_millis(graph.idle_ms))
         ));
         for lease in &graph.leases {
             lines.push(format!(
@@ -164,7 +159,7 @@ pub fn status_text(status: &DaemonStatus) -> String {
         for entry in &graph.queue {
             let eta = entry
                 .eta_ms
-                .map(|ms| format!(" ({} left)", approx(Duration::from_millis(ms))))
+                .map(|ms| format!(" ({} left)", duration_text(Duration::from_millis(ms))))
                 .unwrap_or_default();
             lines.push(format!(
                 "    queued {}: {}{eta}",
@@ -212,7 +207,7 @@ mod tests {
     #[test]
     fn tenant_lines_omit_pid_0() {
         let line = tenant_line(0);
-        assert_eq!(line, "  mcp-http:laptop:Visual Studio Code (t1), channel open, idle 0s", "{line}");
+        assert_eq!(line, "  mcp-http:laptop:Visual Studio Code (t1), channel open, idle 0.0s", "{line}");
         assert!(!line.contains("pid"), "{line}");
         assert!(tenant_line(42).contains(", pid 42, "));
     }

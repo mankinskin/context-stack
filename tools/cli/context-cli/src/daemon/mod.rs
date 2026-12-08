@@ -23,7 +23,7 @@ use context_api::{
     Route,
     TenantKind,
     connect::daemon_running,
-    util::time::approx,
+    display::duration_text,
 };
 
 use self::status::status;
@@ -178,7 +178,7 @@ fn describe(reply: &ControlReply) -> String {
         } => {
             let mode = lease_mode(*mode);
             let until = match ttl_ms {
-                Some(ttl) => format!("for {}", approx(Duration::from_millis(*ttl)).trim_start_matches('~')),
+                Some(ttl) => format!("for {}", duration_text(Duration::from_millis(*ttl))),
                 None => "until released".into(),
             };
             let capped = if *capped {
@@ -337,8 +337,8 @@ fn stop(
     while daemon_running(&cli.store).unwrap_or(false) {
         if Instant::now() >= deadline {
             let error = context_api::ErrorResponse::from(&context_api::ApiError::Internal(format!(
-                "the daemon did not exit within {} s; see {}",
-                STOP_WAIT.as_secs(),
+                "the daemon did not exit within {}; see {}",
+                duration_text(STOP_WAIT),
                 context_api::daemon::daemon_candidates(&cli.store)
                     .ok()
                     .and_then(context_api::daemon::newest_log)

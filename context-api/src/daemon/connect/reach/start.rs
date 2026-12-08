@@ -56,6 +56,7 @@ use crate::{
         response,
     },
     control::DaemonInfo,
+    display::duration_text,
     daemon::{
         DaemonPaths,
         EXIT_ALREADY_RUNNING,
@@ -166,7 +167,7 @@ fn start_lock(
         if Instant::now() >= deadline {
             return Err(unavailable(
                 options,
-                format!("another client is starting the daemon and did not finish within {} s", options.start_timeout.as_secs_f64()),
+                format!("another client is starting the daemon and did not finish within {}", duration_text(options.start_timeout)),
                 Vec::new(),
                 true,
             ));
@@ -226,7 +227,7 @@ pub(super) fn start(
                 });
                 return Err(unavailable(
                     options,
-                    format!("no answer from the daemon within {} s", options.start_timeout.as_secs_f64()),
+                    format!("no answer from the daemon within {}", duration_text(options.start_timeout)),
                     last.into_iter()
                         .chain([format!("started {started} (pid {pid})")])
                         .collect(),
@@ -291,7 +292,7 @@ pub(super) fn replace(
         if Instant::now() >= deadline {
             return Err(unavailable(
                 options,
-                format!("the daemon of protocol {} did not exit within {} s", daemon.protocol, options.start_timeout.as_secs_f64()),
+                format!("the daemon of protocol {} did not exit within {}", daemon.protocol, duration_text(options.start_timeout)),
                 Vec::new(),
                 true,
             ));
