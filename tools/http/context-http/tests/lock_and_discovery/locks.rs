@@ -137,6 +137,13 @@ async fn a_second_daemon_refuses_when_the_other_places_lock_is_held() {
         }
         drop(lock);
         assert!(!candidates[0].socket.exists(), "no socket was bound");
+        // A child that another test forks while the lock was held keeps a
+        // copy of the locked file until its exec: wait for the release.
+        let start = Instant::now();
+        while std::fs::File::open(other).unwrap().try_lock_exclusive().is_err() {
+            assert!(start.elapsed() < WAIT, "the lock of the other place is released");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         let daemon = TestDaemon::start_in(tempfile::tempdir().unwrap(), config.clone()).await;
         daemon.stop().await;
     }
