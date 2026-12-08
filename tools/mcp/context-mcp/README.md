@@ -203,8 +203,7 @@ progress token (`"_meta": {"progressToken": ...}`) gets
   and no terminal notification is synthesized (the result signals
   completion).
 - Works for `texts` and `files` (totals then come from the reader's
-  events), on the daemon and through a `context-cli mcp --server`
-  proxy. Waits behind another client are messages without a total (see
+  events), in process and on the daemon. Waits behind another client are messages without a total (see
   [Store daemon](#store-daemon)). Requests without a token get none.
 
 Note: the rmcp client attaches a progress token to every request by

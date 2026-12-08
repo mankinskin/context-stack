@@ -8,7 +8,7 @@ context-stack is the standalone repository for the extracted graph, search, inse
 | --- | --- | --- |
 | [context-api](context-api/README.md) | Protocol of the stack (`Request`, `Response`, commands, control, events), the `Backend` trait, the daemon client (`connect`), daemon paths, display and test fixtures; no graph crates. | [context-api/README.md](context-api/README.md) |
 | [context-daemon](context-daemon/README.md) | The store daemon, the only crate that opens graphs: graph access (`Session`, graph store of `.ctx` files, read, search, render, export/import, trace logs, acceptance suite) and its host (`Host`: tenants, leases, writer queues and waits); only `context-http` runs it. | [context-daemon/README.md](context-daemon/README.md) |
-| [tools/cli/context-cli](tools/cli/context-cli/README.md) | `context-cli`: graph commands, interactive shell, client mode, `serve` and `mcp` subcommands. | [tools/cli/context-cli/README.md](tools/cli/context-cli/README.md) |
+| [tools/cli/context-cli](tools/cli/context-cli/README.md) | `context-cli`: graph commands, interactive shell, client mode, daemon controls (a pure client of the daemon). | [tools/cli/context-cli/README.md](tools/cli/context-cli/README.md) |
 | [tools/http/context-http](tools/http/context-http/README.md) | HTTP and WebSocket server over `context-api` and `context-daemon` (library and `context-http` binary). | [tools/http/context-http/README.md](tools/http/context-http/README.md) |
 | [tools/mcp/context-mcp](tools/mcp/context-mcp/README.md) | MCP server with typed tools, local or proxying a running server. | [tools/mcp/context-mcp/README.md](tools/mcp/context-mcp/README.md) |
 | [context-trace](context-trace/README.md) | Foundation: ids, atoms, logging, the positioned graph store with read traits, navigation core and v3 interchange/fixtures. | [context-trace/README.md](context-trace/README.md) |
@@ -25,13 +25,13 @@ Additional folders without repository-level READMEs yet include `context-trace-m
 
 ## Installable Content
 
-The user-facing executable is `context-cli` (`cargo install --path tools/cli/context-cli`): create graphs from text, search them, render small graphs, serve them over HTTP/WebSocket and MCP. `context-http` and `context-mcp` are also available as standalone binaries. The algorithm crates are libraries; each crate README is the entry point for its API.
+The user-facing executables are `context-cli` (create graphs from text, search them, render small graphs), `context-http` (the daemon and the HTTP/WebSocket server) and `context-mcp` (the MCP server on stdio); install all three (`cargo install --path tools/cli/context-cli`, `--path tools/http/context-http`, `--path tools/mcp/context-mcp`). `context-cli` and `context-mcp` are pure clients: they start the store's daemon as a `context-http daemon run` process (`context-http` next to them or on `PATH`). The algorithm crates are libraries; each crate README is the entry point for its API.
 
 ```bash
 context-cli create notes -f notes/ --recursive --glob '*.md'
 context-cli search notes "brown fox" --view parents
-context-cli serve notes &          # the store's daemon in the background; later commands reach it through its socket
-context-cli shell notes
+context-cli shell notes            # commands start the store's daemon (context-http) and reach it through its socket
+context-http serve --store .context-engine notes &   # the same daemon with an HTTP/WebSocket listener
 context-cli daemon stop            # ends the daemon (Ctrl-C ends a foreground serve)
 ```
 

@@ -6,9 +6,10 @@ public TCP listener. It keeps graphs open in one
 queues), so shells, scripts, agents and viewers do not reload a large graph
 per command, and executes the same `Request`s as the CLI: every transport
 returns identical `Response` JSON. `context-http daemon run` runs the same
-routes on the store's Unix socket only ([below](#store-daemon)); `context-http`
-and `context-cli serve` run that daemon in the foreground with a public
-listener, or attach to the daemon already running on the store.
+routes on the store's Unix socket only ([below](#store-daemon)); `context-http
+serve` (also `context-http` without a subcommand) runs that daemon in the
+foreground with a public listener, or attaches to the daemon already running
+on the store.
 
 Plans: [`03_SERVER.md`](../../../context-api/agents/plans/20261126_PLAN_CONTEXT_TOOLS/03_SERVER.md),
 [`20261201_PLAN_CONTEXT_DAEMON.md`](../../../context-api/agents/plans/20261201_PLAN_CONTEXT_DAEMON.md).
@@ -16,7 +17,7 @@ Plans: [`03_SERVER.md`](../../../context-api/agents/plans/20261126_PLAN_CONTEXT_
 ## Running
 
 ```bash
-cargo run -p context-http -- --store ./.context-engine corpus
+cargo run -p context-http -- serve --store ./.context-engine corpus
 # {"listening":"http://127.0.0.1:7878","pid":12345}
 ```
 
@@ -61,8 +62,8 @@ config.addr = "127.0.0.1:0".parse()?;
 context_http::serve(config, async { let _ = tokio::signal::ctrl_c().await; }).await?;
 ```
 
-`ServeArgs` (clap `Args`, `into_config()`) lets other binaries embed the same
-flags (`context-cli serve`). `Serving::bind` + `Serving::run` separate
+`ServeArgs` (clap `Args`, `into_config()`) are the flags of `context-http
+serve`; other binaries can embed them. `Serving::bind` + `Serving::run` separate
 binding from serving (tests use them to learn the port and the token);
 `context_http::admin::call(socket, control)` sends one control to a store
 daemon with the admin scope.
@@ -214,9 +215,10 @@ context-http daemon run --store ./.context-engine    # the same daemon, in the f
 curl -s --unix-socket .context-engine/.daemon.sock http://localhost/v1/status | jq
 ```
 
-`context-cli daemon start` spawns `daemon run` of the host binary (`context-cli`
-or `context-http`, see the CLI README); `context-http daemon run` runs it in the
-foreground. Its logs go to `<store>/.daemon.log` (see below when the store is
+`context-cli daemon start` (and every client in mode `start`) spawns
+`context-http daemon run --store <store>`, with the `context-http` next to the
+client or on `PATH` (see the CLI README); `context-http daemon run` runs it in
+the foreground. Its logs go to `<store>/.daemon.log` (see below when the store is
 not private).
 
 - One daemon per store: it holds an exclusive flock on

@@ -7,8 +7,12 @@ runs) or on a server (`--server`), see [Where commands run](#where-commands-run)
 `--format json` prints the `Response` envelope unchanged, so scripts see the
 same JSON as the server and MCP transports.
 
-The same binary runs the server (`serve`), the store daemon (`daemon`), an
-interactive shell (`shell`) and the MCP server (`mcp`).
+It also runs an interactive shell (`shell`) and controls the store's daemon
+(`daemon start|stop|status|…`). The CLI is a pure client: the daemon and the
+HTTP/WebSocket server are [`context-http`](../../http/context-http/README.md)
+(`context-http daemon run`, `context-http serve`), the MCP server on stdio is
+[`context-mcp`](../../mcp/context-mcp/README.md); install them next to
+`context-cli` or on `PATH`.
 
 Plans: `context-api/agents/plans/20261126_PLAN_CONTEXT_TOOLS/02_CLI.md`,
 `04_CLIENT_SHELL.md`.
@@ -47,21 +51,15 @@ GRAPH COMMANDS                                    <GRAPH> = a graph name in the 
 
 MODES
   shell   [GRAPH]                                 interactive shell (see below)
-  serve   [GRAPH...] [--http ADDR] [--save on-read|interval=30s|manual]
-          [--token T] [--max-body SIZE] [--render-cap N] [--max-tenants-per-token N]
-          [--cors-origin O] [--static DIR]        HTTP/WebSocket server (feature `server`)
   daemon  start [--lease-idle D] [--exclusive-idle D] [--graph-idle D] [--idle-exit D]
           [--save P] [--max-queued N] [--max-tenants-per-token N]  start the store's daemon unless it runs
           stop [--force] | status                 (through its socket; `status` never starts one)
-          run [--foreground] [FLAGS…]             the daemon in this process
           listen ADDR [--cors O,…] | unlisten ADDR
           token issue NAME [--permissions query,write,delete] [--value V]
           token revoke NAME | token list          per-client tokens (names and permissions only)
   lease   <GRAPH> [--exclusive] [--ttl D]         a lease in the daemon (loads the graph)
   release <GRAPH>                                 give up this client's lease
   close   <GRAPH> [--no-save] [--force]           save and unload a graph in the daemon
-  mcp     [--allow-fs DIR] [--max-output SIZE] [--allow-delete] [--render-cap N]
-                                                  MCP server on stdio (feature `mcp`)
 
 INPUT (repeatable, kept in order, each becomes one reader input unless split)
   TEXT                   positional text argument
@@ -237,8 +235,8 @@ context-cli search commits "fix(" --view parents --format json \
 
 ## Server and client mode
 
-`context-cli serve` keeps graphs in memory (the `context-http` server; flags
-as `context-http`, see `tools/http/context-http/README.md`). It is the
+`context-http serve` keeps graphs in memory (see
+`tools/http/context-http/README.md`). It is the
 store's daemon in the foreground with a public listener and never exits when
 idle; if a daemon already runs on the store, `serve` attaches to it and starts
 no second process. It prints one line
@@ -283,12 +281,11 @@ paths); files of `-f` are read by the CLI and sent as text.
   log there); the client refuses a socket owned
   by another user or served by a process of another user before sending
   anything.
-- Hosts: a daemon runs in a binary with `daemon run`: `context-cli` (built
-  with the `server` feature, the default) or `context-http`. The host is the
-  calling binary if it has `daemon run`, else `context-http` next to it, else
-  `context-http` on `PATH`. `context-mcp` hosts none. Without a host,
-  `--daemon start` fails with `daemon unavailable` and the install hint.
-- `--daemon start` (and `daemon start`) spawns `daemon run` of the host in its own session, with
+- Host: the daemon runs in `context-http daemon run`; `context-cli` and
+  `context-mcp` host none. The host is `context-http` next to the calling
+  binary, else on `PATH`. Without it, `--daemon start` fails with `daemon
+  unavailable` and the install hint.
+- `--daemon start` (and `daemon start`) spawns `context-http daemon run --store <store>` in its own session (arguments are passed without a shell), with
   stdin/stdout on `/dev/null`, stderr in the daemon log (`<store>/.daemon.log`), the store as
   working directory and only `PATH`, `HOME`, `XDG_RUNTIME_DIR` and `RUST_LOG`
   in its environment. Clients starting at once start one daemon. The daemon
@@ -326,7 +323,7 @@ in order, and the reports are merged into one. Progress of remote reads
 
 ```bash
 # the store's daemon with a public listener; the CLI on this machine reaches it through the socket
-context-cli serve wiki &                              # prints {"listening":"http://127.0.0.1:7878","pid":…}
+context-http serve --store .context-engine wiki &     # prints {"listening":"http://127.0.0.1:7878","pid":…}
 context-cli search wiki "black hole" --view parents   # no token needed on the socket
 context-cli read wiki -f new_article.txt              # no reload, no lock conflict
 
@@ -335,7 +332,7 @@ export CONTEXT_SERVER=http://indexhost:7878 CONTEXT_TOKEN=...
 context-cli search docs "deploy key"
 
 # shared team index on a host
-context-cli serve docs --http 0.0.0.0:7878 --token "$CONTEXT_TOKEN" --save interval=60s
+context-http serve docs --http 0.0.0.0:7878 --token "$CONTEXT_TOKEN" --save interval=60s
 ```
 
 An unreachable server is an I/O error (exit 3) naming the URL; a missing or
@@ -393,20 +390,12 @@ printf 'search bca\nread -t xyzxyz\ninfo\n' | context-cli shell demo
 
 ## MCP
 
-## MCP
-
-`context-cli mcp` serves the `context-mcp` tools on stdio, with the same tools
-and policies as `context-mcp` (`tools/mcp/context-mcp/README.md`). Without
-`--daemon` it is a client of the store's daemon (`--daemon start`: the daemon
-is started if none runs), so its graphs are shared with the shell and other
-agents (`--daemon connect`: a running daemon is required). `--server URL` makes it a
-proxy: every tool call goes to the running server, with `--token` or
-`CONTEXT_TOKEN`. In every mode `files` are read by this process under its
-`--allow-fs`, and `--max-output`, `--allow-delete` and `--render-cap` apply.
+The MCP server on stdio is `context-mcp` (`tools/mcp/context-mcp/README.md`),
+a client of the same store daemon: its graphs are shared with the shell and
+the CLI.
 
 ```bash
-context-cli mcp --store .context-engine --allow-fs .                 # on the store's daemon
-context-cli mcp --server http://127.0.0.1:7878 --token "$CONTEXT_TOKEN"   # proxy
+context-mcp --store .context-engine --allow-fs .   # on the store's daemon (started if none runs)
 context-cli shell research     # then `:events on` shows the agent's reads as graph_changed events
 ```
 
@@ -414,25 +403,16 @@ context-cli shell research     # then `:events on` shows the agent's reads as gr
 {
   "servers": {
     "context": {
-      "command": "context-cli",
-      "args": ["mcp", "--store", "${workspaceFolder}/.context-engine", "--allow-fs", "${workspaceFolder}"]
+      "command": "context-mcp",
+      "args": ["--store", "${workspaceFolder}/.context-engine", "--allow-fs", "${workspaceFolder}"]
     }
   }
 }
 ```
 
-The `.mcp.json` of the repository uses `context-mcp` instead; see
-[context-mcp](../../mcp/context-mcp/README.md#client-configuration).
-
-## Features
-
-| Feature | Default | Adds |
-|---|---|---|
-| `server` | yes | `serve` and `daemon run` (context-http, tokio); without it the CLI is not a daemon host |
-| `mcp` | yes | `mcp` (context-mcp, tokio) |
-
-Client mode and the shell are always built (blocking `ureq` / `tungstenite`,
-no async runtime): `cargo build -p context-cli --no-default-features`.
+See [context-mcp](../../mcp/context-mcp/README.md#client-configuration) for
+the repository's `.mcp.json`, and `/v1/mcp` of `context-http` for MCP over
+HTTP.
 
 ## Tests
 
@@ -441,8 +421,10 @@ cargo test -p context-cli
 ```
 
 Integration tests (`tests/`) run the binary against a temporary store with
-`assert_cmd`; `tests/client.rs` (client equivalence, `--server` only, shell,
-events, tokens) and `tests/mcp_proxy.rs` start `context-cli serve` child
+`assert_cmd`; the daemon it starts is `context-http` next to it in the
+target directory (built by the tests if missing). `tests/client.rs` (client
+equivalence, `--server` only, shell, events, tokens) and the remote-backend
+unit tests (`src/backend/tests.rs`) start `context-http serve` child
 processes on ephemeral ports. `tests/daemon/` covers the `--daemon` modes,
 starting the daemon, the daemon host lookup, version and protocol checks,
 the socket owner check, the spawned daemon's environment and wait lines.
@@ -452,6 +434,5 @@ under `tools/*/src` constructs a `Session`, a `RemoteBackend` or a socket
 client instead of calling `context_api::connect`, if the connection path
 (`context-api/src/daemon/connect`) names a `Session`, and if the code of
 `context-cli` or `context-mcp` (test modules aside) uses `context_daemon` or
-`context_http` (the CLI's `serve` and `daemon run` until they are
-removed), a client depends on `context-daemon` or `context-api` on a graph
-crate.
+`context_http`, a client depends on `context-daemon`, `context-cli` on
+`context-http` or `context-mcp`, or `context-api` on a graph crate.

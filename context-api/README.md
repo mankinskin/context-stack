@@ -168,6 +168,11 @@ idle unloads. Every front end reaches it through `context_api::connect`
   explicit `server` with its `token`, the tenant
   kind and the `Lifetime` (`OneShot` or `LongLived`). A daemon is running
   while a daemon lock is held, in either place (`connect::daemon_running`).
+- Mode `start` spawns `context-http daemon run --store <store>` (arguments
+  without a shell, a cleared environment but `PATH`, `HOME`,
+  `XDG_RUNTIME_DIR`, `RUST_LOG`, stderr in the `0600` daemon log): the
+  `context-http` next to the calling binary, else on `PATH`. No client
+  binary hosts the daemon itself.
 - The `Connection` gives the `Backend` (on the daemon or on a server), its
   `RemoteBackend`, `control`, `open_channel`, `reconnect` and the events of
   the tenant.
@@ -182,7 +187,7 @@ idle unloads. Every front end reaches it through `context_api::connect`
 |---|---|---|
 | `logs` | on | the log commands of the protocol (`list_logs` … `delete_logs`); `context-daemon`'s `logs` feature executes them |
 | `client` | off | `client::RemoteBackend` (HTTP over TCP or the daemon's Unix socket), `connect` (the daemon modes), WebSocket event streams |
-| `test-api` | off | `testing`: fixtures of the tools' test suites (private dirs, spawning and addressing a daemon, status JSON, texts) and `util::file::testing` |
+| `test-api` | off | `testing`: fixtures of the tools' test suites (private dirs, spawning and addressing a daemon, `context-http serve` processes, status JSON, texts) and `util::file::testing` |
 | `ts-gen` | off | TypeScript bindings in `packages/context-types/src/generated/` (`cargo test -p context-api -p context-daemon --features context-api/ts-gen,context-daemon/ts-gen --lib export_bindings`) |
 
 ## Tests
