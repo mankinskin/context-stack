@@ -45,8 +45,8 @@ async fn initialize_list_and_search_over_the_socket_and_a_public_listener() {
     // Both sessions are tenants of kind mcp-http.
     let status = harness.sock.status().await;
     let names: Vec<&str> = mcp_tenants(&status).iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert!(names.contains(&"mcp-http:rmcp"), "{names:?}");
-    assert!(names.contains(&"mcp-http:agent:rmcp"), "{names:?}");
+    assert!(names.contains(&"rmcp"), "{names:?}");
+    assert!(names.contains(&"agent:rmcp"), "{names:?}");
 
     let _ = (over_socket.cancel().await, over_tcp.cancel().await);
     harness.stop().await;

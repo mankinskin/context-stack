@@ -140,6 +140,21 @@ pub(crate) fn mcp_tenants(status: &Value) -> Vec<&Value> {
     tenants_of_kind(status, Some("mcp-http"))
 }
 
+/// The holder texts of the `/v1/mcp` tenants in `status`, as `daemon status`
+/// and wait messages show them (`<kind>:<name>`).
+pub(crate) fn mcp_holder_texts(status: &Value) -> Vec<String> {
+    mcp_tenants(status)
+        .into_iter()
+        .map(|tenant| {
+            context_api::holder_text(&context_api::WaitHolder {
+                tenant: Some(tenant["name"].as_str().unwrap().to_string()),
+                kind: serde_json::from_value(tenant["kind"].clone()).unwrap(),
+                ..Default::default()
+            })
+        })
+        .collect()
+}
+
 pub(crate) async fn tcp_client(
     harness: &Harness,
     token: &str,

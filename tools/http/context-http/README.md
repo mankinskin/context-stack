@@ -285,7 +285,9 @@ what a call may do.
 ```
 
 - **Sessions.** `initialize` starts a session. It is a tenant of kind
-  `mcp-http` bound to the token, named `mcp-http:<token name>:<clientInfo.name>`
+  `mcp-http` bound to the token, named `<token name>:<clientInfo.name>`
+  (`<clientInfo.name>` without a token; `daemon status` and wait messages
+  show it with the kind, `mcp-http:laptop:Visual Studio Code`)
   once `initialize` is parsed (the client name as printable ASCII, at most 64 characters; one
   token per client keeps names apart), and the response's `Mcp-Session-Id` names it
   on later requests. The session ends with the tenant's lifetime rule: a

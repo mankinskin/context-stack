@@ -2,12 +2,22 @@
 
 use std::sync::Arc;
 
-/// The base name of a session's tenant: `mcp-http`, plus `:<token name>`
-/// for a session of a token.
-pub(super) fn tenant_name(grant: Option<&Arc<crate::tokens::Grant>>) -> String {
-    match grant {
-        Some(grant) => format!("mcp-http:{}", grant.name),
-        None => "mcp-http".to_string(),
+/// Name of a session without a token whose client has no name yet.
+const UNNAMED: &str = "unnamed";
+
+/// The name of a session's tenant: `<token name>:<client>`, `<client>`
+/// without a token, and before (or without) a client name the token's name
+/// or [`UNNAMED`]. The kind is not part of the name: holder texts and
+/// `daemon status` prefix it (`mcp-http:laptop:Visual Studio Code`).
+pub(super) fn tenant_name(
+    grant: Option<&Arc<crate::tokens::Grant>>,
+    client: Option<&str>,
+) -> String {
+    match (grant, client) {
+        (Some(grant), Some(client)) => format!("{}:{client}", grant.name),
+        (Some(grant), None) => grant.name.clone(),
+        (None, Some(client)) => client.to_string(),
+        (None, None) => UNNAMED.to_string(),
     }
 }
 

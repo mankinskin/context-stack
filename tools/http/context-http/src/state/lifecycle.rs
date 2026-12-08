@@ -7,6 +7,7 @@ use std::{
 };
 
 use context_api::{
+    holder_text,
     types::Limits,
     util::sync::lock,
     ApiError,
@@ -142,7 +143,7 @@ impl AppState {
                     .map(|holder| {
                         format!(
                             "{} ({})",
-                            holder.tenant.as_deref().unwrap_or("?"),
+                            holder_text(holder),
                             holder.public_id.as_deref().unwrap_or("?")
                         )
                     })

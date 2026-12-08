@@ -115,15 +115,19 @@ pub fn status_text(status: &DaemonStatus) -> String {
     }
     lines.push(format!("tenants: {}", status.tenants.len()));
     for tenant in &status.tenants {
+        // Tenants without a process (`/v1/mcp` sessions) have pid 0.
+        let pid = match tenant.pid {
+            0 => String::new(),
+            pid => format!("pid {pid}, "),
+        };
         lines.push(format!(
-            "  {} ({}), pid {}, {}, idle {}",
+            "  {} ({}), {pid}{}, idle {}",
             holder_text(&context_api::WaitHolder {
                 tenant: Some(tenant.name.clone()),
                 kind: Some(tenant.kind),
                 ..Default::default()
             }),
             tenant.public_id,
-            tenant.pid,
             if tenant.channel_open {
                 "channel open"
             } else {
@@ -173,4 +177,43 @@ pub fn status_text(status: &DaemonStatus) -> String {
         lines.push(format!("exit failed: {}", error.message));
     }
     lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status_with_tenant(pid: u32) -> DaemonStatus {
+        serde_json::from_value(serde_json::json!({
+            "daemon": { "version": "1", "protocol": 1, "pid": 7, "started_at": 0 },
+            "uptime_ms": 0,
+            "socket": "s",
+            "settings": { "graph_idle_ms": 0, "idle_exit_ms": 0, "save": "manual" },
+            "listeners": [],
+            "tenants": [{
+                "public_id": "t1",
+                "name": "laptop:Visual Studio Code",
+                "kind": "mcp-http",
+                "pid": pid,
+                "channel_open": true,
+                "idle_ms": 0,
+            }],
+            "tokens": [],
+            "graphs": [],
+        }))
+        .unwrap()
+    }
+
+    fn tenant_line(pid: u32) -> String {
+        let text = status_text(&status_with_tenant(pid));
+        text.lines().find(|line| line.contains("(t1)")).unwrap().to_string()
+    }
+
+    #[test]
+    fn tenant_lines_omit_pid_0() {
+        let line = tenant_line(0);
+        assert_eq!(line, "  mcp-http:laptop:Visual Studio Code (t1), channel open, idle 0s", "{line}");
+        assert!(!line.contains("pid"), "{line}");
+        assert!(tenant_line(42).contains(", pid 42, "));
+    }
 }

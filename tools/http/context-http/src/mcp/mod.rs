@@ -9,8 +9,10 @@
 //!   [`AppState::register`] (bound to the request's token). The session id
 //!   is a random value of its own, not the tenant's secret (the logs show
 //!   session ids, and a secret is a credential); [`Sessions`] maps it to
-//!   the tenant. Its name, `mcp-http:<token name>`, gets `:<clientInfo.name>`
-//!   when `initialize` is parsed ([`Host::rename_tenant`]);
+//!   the tenant. Its name, `<token name>`, becomes
+//!   `<token name>:<clientInfo.name>` (`<clientInfo.name>` without a token)
+//!   when `initialize` is parsed ([`Host::rename_tenant`]); the kind is not
+//!   part of the name, holder texts prefix it;
 //! - the `GET` stream is the tenant's event channel, `DELETE` ends the
 //!   tenant (its leases are released), and a session whose tenant ended
 //!   (idle, revoked token, daemon exit) is unknown: `404`;

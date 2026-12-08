@@ -127,12 +127,12 @@ impl Sessions {
         client: &str,
     ) {
         let Some(host) = self.host() else { return };
-        let (tenant, base) = {
+        let (tenant, name) = {
             let entries = lock(&self.entries);
             let Some(entry) = entries.get(id) else { return };
-            (entry.tenant, tenant_name(entry.grant.as_ref()))
+            (entry.tenant, tenant_name(entry.grant.as_ref(), Some(client)))
         };
-        let _ = host.rename_tenant(tenant, &format!("{base}:{client}"));
+        let _ = host.rename_tenant(tenant, &name);
     }
 
     /// Remove a session and end its tenant: its leases are released.
@@ -211,7 +211,7 @@ impl SessionManager for Sessions {
         let slot = lock(&scope.pending)
             .take()
             .ok_or_else(|| io_error("no session was prepared for this request"))?;
-        let name = tenant_name(scope.access.grant());
+        let name = tenant_name(scope.access.grant(), None);
         let registration = scope
             .state
             .register(&name, TenantKind::McpHttp, 0, scope.state.info().protocol, &scope.access)

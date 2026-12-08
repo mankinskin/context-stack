@@ -1449,7 +1449,7 @@ normal` has no `context-http`), `context-mcp/src/server.rs`, test
   and its SSE keep-alive is the daemon's keep-alive.
 - **Sessions are tenants.** `initialize` registers a tenant of kind
   `mcp-http` through the same `AppState::register` as `hello` (bound to the
-  request's token; name `mcp-http:<token name>`, on the socket `mcp-http`,
+  request's token; name `<token name>:<client>`, `<client>` without a token,
   pid 0); the `Mcp-Session-Id` is a separate random value (`tokens::generate`)
   that `Sessions` maps to the tenant, and it is removed with the tenant
   (DELETE, reaper, revoke, sweep), so the map does not grow. rmcp logs the
