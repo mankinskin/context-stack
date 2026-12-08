@@ -115,7 +115,7 @@ pub struct Cli {
 pub enum TopCommand {
     #[command(flatten)]
     Graph(CliCommand),
-    /// Interactive shell (in process, on the store's daemon, or on a server with --server); reads commands line by line when stdin is not a terminal.
+    /// Interactive shell (on the store's daemon, or on a server with --server); reads commands line by line when stdin is not a terminal.
     Shell(ShellArgs),
     /// Run the HTTP and WebSocket server.
     #[cfg(feature = "server")]
@@ -132,7 +132,7 @@ pub enum TopCommand {
     /// Save and unload a graph in the daemon, releasing its file lock.
     #[cfg(unix)]
     Close(CloseArgs),
-    /// Run the MCP server on stdio (in process, or a proxy with --server).
+    /// Run the MCP server on stdio (a client of the store's daemon, or a proxy with --server).
     #[cfg(feature = "mcp")]
     Mcp(McpArgs),
 }

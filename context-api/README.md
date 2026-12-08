@@ -3,9 +3,9 @@
 The command API of the context stack. Every tool — the
 [CLI and shell](../tools/cli/context-cli/README.md), the
 [HTTP/WebSocket server](../tools/http/context-http/README.md) and the
-[MCP server](../tools/mcp/context-mcp/README.md) — sends a `Request` to a
-`Session` (in process or through a server) and gets a `Response`, so every
-transport returns the same JSON.
+[MCP server](../tools/mcp/context-mcp/README.md) — sends a `Request` to the
+`Session` of the store's daemon or of a server and gets a `Response`, so
+every transport returns the same JSON.
 
 ```text
 context-cli / shell ─┐
@@ -152,12 +152,14 @@ find the same daemon. Clients and new daemons look at both places, so a
 
 `SessionConfig` selects the behaviour of a front end:
 
-| Field | One-shot CLI (`--daemon off`) | Shell and MCP in process (lease mode) | Store daemon (`Host`) |
+| Field | One-shot (tests, tools) | Lease mode (`lease: true`) | Store daemon (`Host`) |
 |---|---|---|---|
 | `keep_open` | false: open, run, close per command | true: graphs stay loaded | true: loaded graphs hold an exclusive file lock |
 | `save` | `OnWrite` | every write saves | the daemon's `--save` policy (default `on-read`) |
-| `allow_fs` | `None` (the CLI reads files itself) | the MCP server's `--allow-fs` | `None`: the daemon reads no files |
-| `render_cap` | — | the front end's `--render-cap` | `--render-cap` (default 2000) |
+| `allow_fs` | as configured | as configured | `None`: the daemon reads no files (clients send texts) |
+| `render_cap` | as configured | as configured | `--render-cap` (default 2000) |
+
+Front ends never run a `Session` themselves: there is no in-process mode.
 
 `Session::execute` takes `&self`: mutations of a graph are serialized by a
 per-graph writer slot, queries run concurrently. Every command runs on a
@@ -176,15 +178,16 @@ exclusive, implicit or pinned), writer queues with an optional `wait_ms`, and
 idle unloads. Every front end reaches it through `context_api::connect`
 (feature `client`):
 
-- `ConnectOptions` names the store, the `connect::DaemonMode` (`off`, `auto`,
-  `connect` or `start`), an explicit `server` with its `token`, the tenant
+- `ConnectOptions` names the store, the `connect::DaemonMode` (`connect`:
+  never start; `start`, the default: start the daemon unless it runs), an
+  explicit `server` with its `token`, the tenant
   kind and the `Lifetime` (`OneShot` or `LongLived`). A daemon is running
   while a daemon lock is held, in either place (`connect::daemon_running`).
-- The `Connection` gives the `Backend` (in process, on the daemon or on a
-  server) and, on the daemon, `control`, `open_channel`, `reconnect` and the
-  events of the tenant.
-- A failing daemon is an `ErrorResponse` with hints; no mode falls back to
-  an in-process run after it.
+- The `Connection` gives the `Backend` (on the daemon or on a server), its
+  `RemoteBackend`, `control`, `open_channel`, `reconnect` and the events of
+  the tenant.
+- A failing daemon is an `ErrorResponse` with hints (`context-cli daemon
+  status`, the daemon log); there is no in-process fallback.
 - `context_api::daemon::{daemon_candidates, daemon_paths}` derive the
   `DaemonPaths` (socket, lock, start lock, log) of a store.
 

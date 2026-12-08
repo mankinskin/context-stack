@@ -223,7 +223,7 @@ impl Shell {
         }
     }
 
-    /// Release the connection; an in-process session saves its graphs.
+    /// Release the connection; a registered tenant ends itself.
     fn close(&mut self) -> u8 {
         match std::mem::replace(&mut self.mode, Mode::Closed) {
             Mode::Open { connection, watcher } => {

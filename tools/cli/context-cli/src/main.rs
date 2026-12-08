@@ -1,8 +1,8 @@
 //! `context-cli`: standalone command-line tool on the context API.
 //!
 //! Every command builds a [`Request`] and runs it on the backend of a
-//! [`Connection`] (`context_api::connect`: in process, the store's daemon or
-//! a server, chosen by `--daemon`/`--server`); output is the `Response`
+//! [`Connection`] (`context_api::connect`: the store's daemon or a server,
+//! chosen by `--daemon`/`--server`); output is the `Response`
 //! JSON (`--format json`) or a text rendering of the result.
 
 mod args;

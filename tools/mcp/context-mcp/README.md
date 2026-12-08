@@ -3,8 +3,7 @@
 MCP server for context-engine graphs. Agents index text into named graphs
 and explore them through typed tools. The server is a client of the store
 daemon, so its graphs are shared with every other agent, the CLI and the
-shell; with `--daemon off` it runs its own `Session` in this process. The
-tools answer whether and where a string is in the graph, the vertices it is
+shell; it holds no graph itself. The tools answer whether and where a string is in the graph, the vertices it is
 composed of and the larger vertices (parents) that contain it.
 
 - Library: `context_mcp::{McpConfig, ContextServer, DaemonClient, run_stdio}`;
@@ -32,7 +31,7 @@ cargo run -p context-mcp -- --store ./.context-engine --allow-fs .
 | Flag | Default | Meaning |
 |---|---|---|
 | `--store DIR` | `./.context-engine` (env `CONTEXT_STORE`) | directory of `<name>.ctx` graphs |
-| `--daemon MODE` | `start` (env `CONTEXT_DAEMON`) | `start`: connect on the first graph tool call and start the daemon if none runs; `connect`: a running daemon is required; `auto`: use a running daemon, else keep graphs in this process; `off`: keep graphs in this process. A daemon that fails is an error result, never a fallback to `off` |
+| `--daemon MODE` | `start` (env `CONTEXT_DAEMON`) | `start`: connect on the first graph tool call and start the daemon if none runs; `connect`: a running daemon is required. There is no in-process mode (`off` and `auto` are rejected); a daemon that fails is an error result, never a fallback |
 | `--daemon-timeout D` | `10s` (env `CONTEXT_DAEMON_TIMEOUT`) | how long a first call waits for the daemon to start or answer |
 | `--allow-fs DIR` | off | read `files` inputs below `DIR` in this server (relative paths resolve against it); the daemon never reads files |
 | `--max-output SIZE` | `32KiB` | byte budget of one tool result (`32768`, `64KiB`, `1MiB`) |
@@ -65,15 +64,12 @@ writes. Each `context-mcp` process is one client (a tenant) of it.
   progress message, e.g. `waiting for repo: write by mcp:pid-1234 (~1m 10s
   left), 1 ahead`; without an estimate the time is left out.
 - **Errors.** A daemon that cannot start or does not answer makes the call return
-  `isError: true` with the API's hints (what to run, the daemon's log tail). The
-  server keeps serving and loads no graph itself. A call within 2 s of a failed
+  `isError: true` with the API's hints (`context-cli daemon status`, the
+  daemon's log or its last lines; never `--daemon off`). The server keeps serving and loads no graph itself. A call within 2 s of a failed
   start returns that error again. A daemon of another protocol is replaced only
   when it is idle and the mode is `start`.
 - **Files.** `files` inputs are read by this server under `--allow-fs`, and the
   text is sent to the daemon. The daemon never reads files.
-- **In process.** With `--daemon off`, graphs stay loaded in this process
-  without a file lock between calls. A write takes the lock while it runs and
-  always saves; the daemon is not involved.
 
 ## Client configuration
 
@@ -207,7 +203,7 @@ progress token (`"_meta": {"progressToken": ...}`) gets
   and no terminal notification is synthesized (the result signals
   completion).
 - Works for `texts` and `files` (totals then come from the reader's
-  events), on the daemon, in process and through a `context-cli mcp --server`
+  events), on the daemon and through a `context-cli mcp --server`
   proxy. Waits behind another client are messages without a total (see
   [Store daemon](#store-daemon)). Requests without a token get none.
 
@@ -253,6 +249,6 @@ Not yet: structured content / output schemas (the `Response` schema would add
 ## Tests
 
 ```bash
-cargo test -p context-mcp   # tests/tools/ (in process); tests/daemon/ runs the binary (context-http is built on demand)
+cargo test -p context-mcp   # tests/tools/ (on a context-daemon Host in the test process); tests/daemon/ runs the binary (context-http is built on demand)
 npx @modelcontextprotocol/inspector cargo run -p context-mcp -- --store ./ctx-store   # manual
 ```

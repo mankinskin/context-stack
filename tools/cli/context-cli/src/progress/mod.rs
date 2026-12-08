@@ -76,8 +76,8 @@ pub fn display(
     }
 }
 
-/// Forwards events that belong to no request (the daemon starting, a file
-/// lock in process) to the display of the command that runs.
+/// Forwards events that belong to no request (the daemon starting) to the
+/// display of the command that runs.
 #[derive(Clone, Default)]
 pub struct Relay(Arc<Mutex<Option<EventSink>>>);
 

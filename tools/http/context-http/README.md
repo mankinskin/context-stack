@@ -199,9 +199,8 @@ websocat ws://127.0.0.1:7878/v1/ws
   `Host`: writes of a graph queue in its FIFO writer queue, queries run
   concurrently and see committed reader steps. Algorithm panics are caught
   by the session (error response, unsaved changes dropped).
-- The daemon holds the exclusive file lock of every loaded graph. A CLI
-  command on such a graph with `--daemon off` fails with `locked` and hints;
-  with the default `--daemon auto` it uses the daemon instead. No discovery
+- The daemon holds the exclusive file lock of every loaded graph; CLI
+  commands use the daemon (the default `--daemon start` starts it). No discovery
   file is written: clients reach a server through an explicit URL or the
   store daemon's socket.
 

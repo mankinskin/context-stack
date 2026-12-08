@@ -160,7 +160,7 @@ impl ContextServer {
         self
     }
 
-    /// The server ends: release its leases and save an in-process session.
+    /// The server ends: release its leases and end its tenant.
     pub async fn shutdown(&self) {
         if let Some(controls) = self.controls.clone() {
             let _ = tokio::task::spawn_blocking(move || controls.shutdown()).await;

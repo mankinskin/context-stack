@@ -2,8 +2,8 @@
 
 Command-line tool for context-engine graphs on the positioned stack. Every
 command builds a `context_api::Request` and runs it on the backend that
-`context_api::connect` returns: in process, on the store's daemon, or on a
-server (`--server`), see [Where commands run](#where-commands-run);
+`context_api::connect` returns: on the store's daemon (started if none
+runs) or on a server (`--server`), see [Where commands run](#where-commands-run);
 `--format json` prints the `Response` envelope unchanged, so scripts see the
 same JSON as the server and MCP transports.
 
@@ -20,7 +20,7 @@ context-cli [GLOBAL] <COMMAND>
 
 GLOBAL
   --store <DIR>          graph store (default ./.context-engine, env CONTEXT_STORE)
-  --daemon <MODE>        off | auto (default) | connect | start, env CONTEXT_DAEMON
+  --daemon <MODE>        connect | start (default), env CONTEXT_DAEMON
   --server <URL>         run on a server (client mode), env CONTEXT_SERVER
   --token <TOKEN>        bearer token of the server, env CONTEXT_TOKEN
   --wait <DURATION>      wait up to DURATION for a busy graph instead of failing
@@ -29,7 +29,7 @@ GLOBAL
   --format <text|json>   output format (also accepted after the command)
   -q, --quiet            no progress on stderr
 
-GRAPH COMMANDS                                    <GRAPH> = name or path/to/file.ctx
+GRAPH COMMANDS                                    <GRAPH> = a graph name in the store
   new     <GRAPH> [--force]                       create an empty graph
   create  <GRAPH> [INPUT...] [--force]            new + read + save
   read    <GRAPH> [INPUT...] [--create] [--steps]
@@ -46,7 +46,7 @@ GRAPH COMMANDS                                    <GRAPH> = name or path/to/file
   list                   delete <GRAPH>
 
 MODES
-  shell   [GRAPH] [--graph-idle DURATION]         interactive shell (see below)
+  shell   [GRAPH]                                 interactive shell (see below)
   serve   [GRAPH...] [--http ADDR] [--save on-read|interval=30s|manual]
           [--token T] [--max-body SIZE] [--render-cap N] [--max-tenants-per-token N]
           [--cors-origin O] [--static DIR]        HTTP/WebSocket server (feature `server`)
@@ -266,10 +266,12 @@ directory outside the store when others can write to the store):
 
 | `--daemon` | daemon running | no daemon |
 |---|---|---|
-| `off` | in process; a graph the daemon holds is `locked`, with hints | in process |
-| `auto` (default) | the daemon; its errors are errors, never a run in process | in process, nothing is started |
 | `connect` | the daemon | error `daemon unavailable` with hints |
-| `start` | the daemon | starts it, then uses it |
+| `start` (default) | the daemon | starts it, then uses it |
+
+There is no in-process mode: `--daemon off` and `--daemon auto` are usage
+errors listing the modes. Graphs are named (the daemon opens no client
+paths); files of `-f` are read by the CLI and sent as text.
 
 - `--server URL` or `CONTEXT_SERVER` → that server (`--token` /
   `CONTEXT_TOKEN`: a token of the server). `--daemon` on the command line
@@ -292,20 +294,15 @@ directory outside the store when others can write to the store):
   in its environment. Clients starting at once start one daemon. The daemon
   exits when idle (`--idle-exit`, 15 min).
 - Failures are errors, never a fallback. `daemon unavailable` (no daemon in
-  `connect`; a daemon that does not start or answer in any mode that uses
-  one), `daemon incompatible` and `locked` (in process, while the daemon holds
-  the graph) print hints. `auto` does not load the graph in process when a
-  running daemon fails.
+  `connect`; a daemon that does not start or answer) and `daemon
+  incompatible` print hints: `context-cli daemon status` and the daemon log
+  (its last lines when it has some).
 - A daemon of another protocol is replaced by `--daemon start` when it is
   idle, and is an error `daemon incompatible` with hints otherwise. Another
   version or build of the same protocol gives one `note:` on stderr.
-- In process, one-shot commands lock their graphs for the command; the shell
-  keeps graphs in memory without holding their file locks (lease mode), and
-  `shell --graph-idle D` unloads graphs unused for `D`. `--wait D` waits for
-  a file lock held by another process (`waiting for g: file lock held by
-  pid N`).
-- An in-process load that takes longer than a second prints `hint: graph g
-  loaded in 2.2 s; `--daemon start` keeps it loaded` once.
+- The daemon keeps graphs loaded until they are unused for its
+  `--graph-idle` (see `daemon start`); `--wait D` waits for the writer
+  queue or an exclusive lease.
 - A request queued in the daemon shows `waiting for g: write by mcp:chat-2
   (~1m 10s left), 1 ahead` (without the time while no estimate exists), on
   a terminal in place, otherwise as lines.
@@ -348,7 +345,7 @@ supported by the client.
 ## Shell
 
 ```text
-$ context-cli shell corpus            # in process, on the daemon, or remote with --server
+$ context-cli shell corpus            # on the store's daemon, or remote with --server
 corpus> search "brown fox" --view parents
 corpus> vertex #36 --label-width full
 corpus> read -f notes/today.md
@@ -374,12 +371,10 @@ other> exit
   (`search other bca`). Give `read`/`create` texts with `-t` (`read -t xyz`),
   since a lone positional is taken as the graph; stdin is never read as
   input in the shell.
-- Settings: `:format text|json`, `:server URL`, `:daemon off|auto|connect|start`,
-  `:local` (= `:daemon off`), `:events on|off`, `:status`, `:lease GRAPH
-  [shared|exclusive]`, `:release GRAPH`, `:close GRAPH`, `:help`, `:quit`
-  (also `exit`, `quit`, Ctrl-D).
-- In process: one session keeps the graphs in memory without holding their
-  file locks between commands (lease mode); every read saves.
+- Settings: `:format text|json`, `:server URL`, `:daemon connect|start`,
+  `:events on|off`, `:status`, `:lease GRAPH [shared|exclusive]`,
+  `:release GRAPH`, `:close GRAPH`, `:help`, `:quit` (also `exit`, `quit`,
+  Ctrl-D).
 - On the daemon: the shell registers as a tenant of kind `shell` and keeps
   its event channel open (so its `:lease` lasts while it runs); `:status`
   also prints the daemon's status.
@@ -404,14 +399,13 @@ printf 'search bca\nread -t xyzxyz\ninfo\n' | context-cli shell demo
 and policies as `context-mcp` (`tools/mcp/context-mcp/README.md`). Without
 `--daemon` it is a client of the store's daemon (`--daemon start`: the daemon
 is started if none runs), so its graphs are shared with the shell and other
-agents. `--daemon off` keeps graphs in this process. `--server URL` makes it a
+agents (`--daemon connect`: a running daemon is required). `--server URL` makes it a
 proxy: every tool call goes to the running server, with `--token` or
 `CONTEXT_TOKEN`. In every mode `files` are read by this process under its
 `--allow-fs`, and `--max-output`, `--allow-delete` and `--render-cap` apply.
 
 ```bash
 context-cli mcp --store .context-engine --allow-fs .                 # on the store's daemon
-context-cli mcp --daemon off --store .context-engine --allow-fs .    # in process
 context-cli mcp --server http://127.0.0.1:7878 --token "$CONTEXT_TOKEN"   # proxy
 context-cli shell research     # then `:events on` shows the agent's reads as graph_changed events
 ```
@@ -451,7 +445,9 @@ Integration tests (`tests/`) run the binary against a temporary store with
 events, tokens) and `tests/mcp_proxy.rs` start `context-cli serve` child
 processes on ephemeral ports. `tests/daemon/` covers the `--daemon` modes,
 starting the daemon, the daemon host lookup, version and protocol checks,
-the socket owner check, the spawned daemon's environment, wait lines and the
-load-time hint; `tests/guard.rs` fails if a front end under `tools/*/src`
-constructs a `Session`, a `RemoteBackend` or a socket client instead of
-calling `context_api::connect`.
+the socket owner check, the spawned daemon's environment and wait lines.
+Commands of the tests start the test store's daemon, which the store stops
+when it is dropped (`tests/common`). `tests/guard.rs` fails if a front end
+under `tools/*/src` constructs a `Session`, a `RemoteBackend` or a socket
+client instead of calling `context_api::connect`, and if the connection path
+(`context-api/src/daemon/connect`) names a `Session`.
