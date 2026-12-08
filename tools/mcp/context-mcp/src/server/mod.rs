@@ -33,7 +33,7 @@ use rmcp::{
 use self::{
     progress::{
         PROGRESS_INTERVAL,
-        ProgressTarget,
+        Progress,
         observe,
     },
     results::{
@@ -198,9 +198,9 @@ impl ContextServer {
     async fn run_with(
         &self,
         request: Request,
-        progress: Option<ProgressTarget>,
+        progress: Progress,
     ) -> Response {
-        match progress {
+        match progress.0 {
             Some(target) =>
                 self.run_observed(request, target.token, target.peer).await,
             None => self.run(request).await,
@@ -226,18 +226,12 @@ impl ContextServer {
         .await
     }
 
-    /// Run a typed tool's command and convert the response.
+    /// Run a typed tool's command, forwarding its progress, and convert
+    /// the response.
     async fn typed(
         &self,
         command: Command,
-    ) -> CallToolResult {
-        self.typed_with(command, None).await
-    }
-
-    async fn typed_with(
-        &self,
-        command: Command,
-        progress: Option<ProgressTarget>,
+        progress: Progress,
     ) -> CallToolResult {
         if let Err(response) = self.check(&command) {
             return self.result(*response);

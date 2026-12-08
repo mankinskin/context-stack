@@ -30,12 +30,16 @@ use context_api::{
     wait_text,
 };
 use rmcp::{
+    ErrorData as McpError,
     Peer,
     RoleServer,
+    handler::server::common::{
+        AsRequestContext,
+        FromContextPart,
+    },
     model::{
         ProgressNotificationParam,
         ProgressToken,
-        RequestMetaObject,
     },
 };
 
@@ -53,13 +57,20 @@ pub(super) struct ProgressTarget {
     pub(super) peer: Peer<RoleServer>,
 }
 
-impl ProgressTarget {
-    pub(super) fn new(
-        meta: &RequestMetaObject,
-        peer: Peer<RoleServer>,
-    ) -> Option<Self> {
-        meta.get_progress_token()
-            .map(|token| Self { token, peer })
+/// The progress target of a tool call, if the client sent a progress
+/// token: a parameter of every tool that sends a graph request, so that
+/// all of them forward their waits.
+pub(super) struct Progress(pub(super) Option<ProgressTarget>);
+
+impl<C: AsRequestContext> FromContextPart<C> for Progress {
+    fn from_context_part(context: &mut C) -> Result<Self, McpError> {
+        let context = context.as_request_context();
+        Ok(Self(context.meta.get_progress_token().map(|token| {
+            ProgressTarget {
+                token,
+                peer: context.peer.clone(),
+            }
+        })))
     }
 }
 

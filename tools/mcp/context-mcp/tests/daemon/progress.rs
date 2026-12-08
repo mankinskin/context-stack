@@ -101,3 +101,32 @@ fn read_progress_through_the_daemon_ends_with_saving() {
     assert_eq!(progress.last(), Some(&total), "{:?}", read.progress);
     assert_eq!(read.messages().last().map(String::as_str), Some("saving graph"));
 }
+
+/// Every graph tool forwards its waits, not only the reading ones: a
+/// search behind another server's running write (an overwriting create,
+/// which queries cannot run beside) reports the wait to its progress
+/// token before its result.
+#[test]
+fn a_search_behind_a_running_write_reports_the_wait() {
+    let store = Store::new();
+    let mut a = Mcp::spawn(store.path(), &["--allow-delete"]);
+    let mut b = Mcp::spawn(store.path(), &[]);
+    assert!(!a.call("context_create_graph", json!({"graph": "g", "texts": []})).is_error);
+    let write = a.start(
+        "context_create_graph",
+        json!({"graph": "g", "texts": [words(5000)], "overwrite": true}),
+    );
+    store.wait_until("A's write runs", |store| {
+        !store.status()["graphs"][0]["running"].is_null()
+    });
+    let search = b.start("context_search", json!({"graph": "g", "query": "alpha"}));
+    let search = b.finish(search);
+    let write = a.finish(write);
+    assert!(!write.is_error, "{:?}", write.texts);
+    assert!(!search.is_error, "{:?}", search.texts);
+    assert!(
+        search.messages().iter().any(|m| m.starts_with("waiting for g: ")),
+        "{:?}",
+        search.progress
+    );
+}

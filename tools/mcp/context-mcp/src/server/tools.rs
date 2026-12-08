@@ -18,15 +18,12 @@ use context_api::{
 };
 use rmcp::{
     ErrorData as McpError,
-    Peer,
-    RoleServer,
     ServerHandler,
     handler::server::wrapper::Parameters,
     model::{
         CallToolResult,
         ContentBlock,
         Implementation,
-        RequestMetaObject,
         ServerCapabilities,
         ServerConfig,
     },
@@ -38,7 +35,7 @@ use rmcp::{
 use super::{
     ContextServer,
     files::text_inputs,
-    progress::ProgressTarget,
+    progress::Progress,
     results::{
         error_response,
         join_error,
@@ -85,8 +82,11 @@ impl ContextServer {
         description = "List the graphs in the store with their sizes (vertices, inputs, chars). Returns ok.graphs.graphs[].",
         annotations(read_only_hint = true)
     )]
-    async fn context_list_graphs(&self) -> Result<CallToolResult, McpError> {
-        Ok(self.typed(Command::List).await)
+    async fn context_list_graphs(
+        &self,
+        progress: Progress,
+    ) -> Result<CallToolResult, McpError> {
+        Ok(self.typed(Command::List, progress).await)
     }
 
     #[tool(
@@ -95,9 +95,10 @@ impl ContextServer {
     )]
     async fn context_graph_info(
         &self,
+        progress: Progress,
         Parameters(p): Parameters<GraphParams>,
     ) -> Result<CallToolResult, McpError> {
-        Ok(self.typed(Command::Info { graph: p.graph }).await)
+        Ok(self.typed(Command::Info { graph: p.graph }, progress).await)
     }
 
     #[tool(
@@ -106,8 +107,7 @@ impl ContextServer {
     )]
     async fn context_create_graph(
         &self,
-        meta: RequestMetaObject,
-        peer: Peer<RoleServer>,
+        progress: Progress,
         Parameters(p): Parameters<CreateGraphParams>,
     ) -> Result<CallToolResult, McpError> {
         let command = if p.texts.is_empty() {
@@ -123,8 +123,7 @@ impl ContextServer {
                 overwrite: p.overwrite,
             }
         };
-        let progress = ProgressTarget::new(&meta, peer);
-        Ok(self.typed_with(command, progress).await)
+        Ok(self.typed(command, progress).await)
     }
 
     #[tool(
@@ -133,8 +132,7 @@ impl ContextServer {
     )]
     async fn context_read(
         &self,
-        meta: RequestMetaObject,
-        peer: Peer<RoleServer>,
+        progress: Progress,
         Parameters(p): Parameters<ReadParams>,
     ) -> Result<CallToolResult, McpError> {
         let mut inputs: Vec<Input> = text_inputs(p.texts).collect();
@@ -155,8 +153,7 @@ impl ContextServer {
             save: SavePolicy::Auto,
             steps: false,
         };
-        let progress = ProgressTarget::new(&meta, peer);
-        Ok(self.typed_with(command, progress).await)
+        Ok(self.typed(command, progress).await)
     }
 
     #[tool(
@@ -165,6 +162,7 @@ impl ContextServer {
     )]
     async fn context_search(
         &self,
+        progress: Progress,
         Parameters(p): Parameters<SearchParams>,
     ) -> Result<CallToolResult, McpError> {
         let command = Command::Search {
@@ -177,7 +175,7 @@ impl ContextServer {
                 ..Limits::default()
             },
         };
-        Ok(self.typed(command).await)
+        Ok(self.typed(command, progress).await)
     }
 
     #[tool(
@@ -186,6 +184,7 @@ impl ContextServer {
     )]
     async fn context_vertex(
         &self,
+        progress: Progress,
         Parameters(p): Parameters<VertexParams>,
     ) -> Result<CallToolResult, McpError> {
         let command = Command::Vertex {
@@ -197,7 +196,7 @@ impl ContextServer {
                 span: p.span,
             },
         };
-        Ok(self.typed(command).await)
+        Ok(self.typed(command, progress).await)
     }
 
     #[tool(
@@ -206,6 +205,7 @@ impl ContextServer {
     )]
     async fn context_render(
         &self,
+        progress: Progress,
         Parameters(p): Parameters<RenderParams>,
     ) -> Result<CallToolResult, McpError> {
         let command = Command::Render {
@@ -223,7 +223,7 @@ impl ContextServer {
                 ..Limits::default()
             },
         };
-        Ok(self.typed(command).await)
+        Ok(self.typed(command, progress).await)
     }
 
     #[tool(
@@ -232,8 +232,7 @@ impl ContextServer {
     )]
     async fn context_execute(
         &self,
-        meta: RequestMetaObject,
-        peer: Peer<RoleServer>,
+        progress: Progress,
         Parameters(request): Parameters<Request>,
     ) -> Result<CallToolResult, McpError> {
         if let Err(mut response) = self.check(&request.command) {
@@ -249,7 +248,6 @@ impl ContextServer {
                 return Ok(self.result(*response));
             },
         };
-        let progress = ProgressTarget::new(&meta, peer);
         let response = self.run_with(Request { id, command }, progress).await;
         Ok(self.result(response))
     }
@@ -260,9 +258,10 @@ impl ContextServer {
     )]
     async fn context_delete_graph(
         &self,
+        progress: Progress,
         Parameters(p): Parameters<GraphParams>,
     ) -> Result<CallToolResult, McpError> {
-        Ok(self.typed(Command::Delete { graph: p.graph }).await)
+        Ok(self.typed(Command::Delete { graph: p.graph }, progress).await)
     }
 
     #[tool(
