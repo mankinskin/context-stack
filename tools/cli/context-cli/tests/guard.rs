@@ -292,18 +292,35 @@ fn clients_and_the_api_do_not_reach_the_graphs() {
     for allowed in SERVER_LINKS {
         assert!(used.contains(&allowed), "stale exception, remove it: {allowed:?}");
     }
-    let dependencies = |manifest: &Path| -> String {
-        let text = std::fs::read_to_string(manifest).unwrap();
-        let start = text.find("[dependencies]").expect("a [dependencies] table");
-        let rest = &text[start + 1..];
-        rest[..rest.find("\n[").unwrap_or(rest.len())].to_string()
+    // The resolved manifests (every table form and target), not the text.
+    let metadata = std::process::Command::new(env!("CARGO"))
+        .args(["metadata", "--format-version", "1", "--no-deps", "--offline"])
+        .current_dir(&tools)
+        .output()
+        .unwrap();
+    assert!(metadata.status.success(), "{}", String::from_utf8_lossy(&metadata.stderr));
+    let metadata: serde_json::Value = serde_json::from_slice(&metadata.stdout).unwrap();
+    let normal_dependencies = |package: &str| -> Vec<String> {
+        let package = metadata["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|candidate| candidate["name"] == package)
+            .unwrap_or_else(|| panic!("{package} is a workspace member"));
+        package["dependencies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|dependency| dependency["kind"].is_null())
+            .map(|dependency| dependency["name"].as_str().unwrap().to_string())
+            .collect()
     };
-    for client in ["cli/context-cli", "mcp/context-mcp"] {
-        let deps = dependencies(&tools.join(client).join("Cargo.toml"));
-        assert!(!deps.contains("context-daemon"), "{client} depends on context-daemon:\n{deps}");
+    for client in ["context-cli", "context-mcp"] {
+        let deps = normal_dependencies(client);
+        assert!(!deps.iter().any(|dep| dep == "context-daemon"), "{client} depends on context-daemon: {deps:?}");
     }
-    let api = dependencies(&tools.join("../context-api/Cargo.toml"));
+    let api = normal_dependencies("context-api");
     for graph in ["context-trace", "context-search", "context-read"] {
-        assert!(!api.contains(graph), "context-api depends on {graph}:\n{api}");
+        assert!(!api.iter().any(|dep| dep == graph), "context-api depends on {graph}: {api:?}");
     }
 }
