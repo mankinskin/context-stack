@@ -102,3 +102,76 @@ async fn a_viewer_sees_other_tenants_reads_through_the_subprotocol() {
     assert!(tokio_tungstenite::connect_async(subprotocol("wrong")).await.is_err());
     daemon.stop().await;
 }
+
+/// `serve` attaching to a running daemon issues its token before it opens
+/// the listener: no status ever shows the listener without the token, so
+/// no request can reach the listener before it can be authorized.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_attached_listener_never_exists_without_its_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("tmp");
+    mkdir_private(&base);
+    let store = dir.path().join("store");
+    std::fs::create_dir(&store).unwrap();
+    chmod(&store, 0o700);
+    let mut config = DaemonConfig::new(&store);
+    config.runtime_dir = None;
+    config.fallback_dir = Some(base.clone());
+    let daemon = TestDaemon::start_in(dir, config).await;
+    let sock = daemon.sock.clone();
+    sock.ready().await;
+
+    for _ in 0..10 {
+        let mut server = ServerConfig::new(&store);
+        server.addr = "127.0.0.1:0".parse().unwrap();
+        server.token = Some("t".into());
+        server.socket_dirs = Some((None, base.clone()));
+        let (stop, stopped) = oneshot::channel::<()>();
+        let attached = tokio::spawn(context_http::serve(server, async move {
+            let _ = stopped.await;
+        }));
+        // Polled without a pause, to land between the two controls.
+        let start = Instant::now();
+        loop {
+            let status = sock.status().await;
+            if !status["listeners"].as_array().unwrap().is_empty() {
+                assert_eq!(status["tokens"][0]["name"], "default", "a listener without its token: {status:#}");
+                break;
+            }
+            assert!(start.elapsed() < WAIT, "serve did not attach");
+        }
+        stop.send(()).unwrap();
+        attached.await.unwrap().unwrap_or_else(|err| panic!("{err}"));
+        sock.status_until(WAIT, |status| status["listeners"].as_array().unwrap().is_empty()).await;
+    }
+    daemon.stop().await;
+}
+
+/// A listener that cannot be opened leaves no token behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_attach_revokes_its_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("tmp");
+    mkdir_private(&base);
+    let store = dir.path().join("store");
+    std::fs::create_dir(&store).unwrap();
+    chmod(&store, 0o700);
+    let mut config = DaemonConfig::new(&store);
+    config.runtime_dir = None;
+    config.fallback_dir = Some(base.clone());
+    let daemon = TestDaemon::start_in(dir, config).await;
+    let sock = daemon.sock.clone();
+    sock.ready().await;
+
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut server = ServerConfig::new(&store);
+    server.addr = taken.local_addr().unwrap();
+    server.token = Some("t".into());
+    server.socket_dirs = Some((None, base));
+    assert!(context_http::serve(server, std::future::pending::<()>()).await.is_err());
+    let status = sock.status().await;
+    assert_eq!(status["tokens"], json!([]), "{status:#}");
+    assert_eq!(status["listeners"], json!([]), "{status:#}");
+    drop(taken);
+    daemon.stop().await;
+}

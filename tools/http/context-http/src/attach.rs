@@ -135,25 +135,6 @@ pub(crate) async fn attach(
         })
         .await?;
     }
-    let addr = match call(Control::Listen {
-        addr: config.addr.to_string(),
-        cors: config.cors_origins.clone(),
-    })
-    .await?
-    {
-        ControlReply::Listening { addr } => addr,
-        other => return Err(unexpected(&other)),
-    };
-    let cleanup = |revoke: bool| {
-        let socket = socket.clone();
-        let addr = addr.clone();
-        async move {
-            let _ = admin::call(&socket, Control::Unlisten { addr }).await;
-            if revoke {
-                let _ = admin::call(&socket, Control::TokenRevoke { name: DEFAULT_TOKEN.into() }).await;
-            }
-        }
-    };
     let (token, generated) = match &config.token {
         Some(token) => (token.clone(), false),
         None => (crate::tokens::generate(), true),
@@ -166,13 +147,42 @@ pub(crate) async fn attach(
         },
         other => other,
     };
-    if let Err(err) = issued {
-        cleanup(false).await;
-        return Err(err);
-    }
+    issued?;
+    let revoke = || {
+        let socket = socket.clone();
+        async move {
+            let _ = admin::call(&socket, Control::TokenRevoke { name: DEFAULT_TOKEN.into() }).await;
+        }
+    };
+    // The token exists before the listener, so no request reaches the
+    // listener without one.
+    let listening = call(Control::Listen {
+        addr: config.addr.to_string(),
+        cors: config.cors_origins.clone(),
+    })
+    .await;
+    let addr = match listening {
+        Ok(ControlReply::Listening { addr }) => addr,
+        Ok(other) => {
+            revoke().await;
+            return Err(unexpected(&other));
+        },
+        Err(err) => {
+            revoke().await;
+            return Err(err);
+        },
+    };
+    let cleanup = || {
+        let socket = socket.clone();
+        let addr = addr.clone();
+        async move {
+            let _ = admin::call(&socket, Control::Unlisten { addr }).await;
+            revoke().await;
+        }
+    };
     for graph in &config.preload {
         if let Err(err) = call(Control::Load { graph: graph.clone() }).await {
-            cleanup(true).await;
+            cleanup().await;
             return Err(err);
         }
     }
@@ -185,7 +195,7 @@ pub(crate) async fn attach(
         outcome = watch(&socket, &addr) => outcome,
     };
     log.abort();
-    cleanup(true).await;
+    cleanup().await;
     outcome
 }
 
