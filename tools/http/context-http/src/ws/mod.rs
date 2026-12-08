@@ -58,10 +58,8 @@ use axum::{
     response::Response as HttpResponse,
     Extension,
 };
-use context_api::{
-    host::Caller,
-    Topic,
-};
+use context_api::Topic;
+use context_daemon::Caller;
 use futures_util::{
     SinkExt,
     StreamExt,

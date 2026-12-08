@@ -2222,6 +2222,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "context-daemon"
+version = "0.1.0"
+dependencies = [
+ "context-api",
+ "tempfile",
+]
+
+[[package]]
 name = "context-editor-kernel"
 version = "0.1.0"
 dependencies = [
@@ -2250,6 +2258,7 @@ dependencies = [
  "axum",
  "clap",
  "context-api",
+ "context-daemon",
  "context-mcp",
  "fs2",
  "futures-util",

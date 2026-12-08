@@ -9,10 +9,8 @@ use axum::{
         Response as HttpResponse,
     },
 };
-use context_api::{
-    host::Caller,
-    Command,
-};
+use context_api::Command;
+use context_daemon::Caller;
 use serde::de::DeserializeOwned;
 
 use super::{

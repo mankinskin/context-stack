@@ -24,7 +24,7 @@ use super::{
     },
     wait::Pending,
 };
-use crate::{
+use context_api::{
     control::{
         LeaseMode,
         TenantKind,

@@ -1,0 +1,14 @@
+[package]
+name = "context-daemon"
+version = "0.1.0"
+edition = "2024"
+description = "The store daemon of the context stack: hosts graphs for many tenants"
+
+[lib]
+name = "context_daemon"
+
+[dependencies]
+context-api = { path = "../context-api" }
+
+[dev-dependencies]
+tempfile = "3"

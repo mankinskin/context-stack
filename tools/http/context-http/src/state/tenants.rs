@@ -13,16 +13,16 @@ use std::{
 };
 
 use context_api::{
-    host::{
-        Caller,
-        Registration,
-        TenantId,
-    },
     util::sync::lock,
     DaemonStatus,
     ErrorKind,
     ErrorResponse,
     TenantKind,
+};
+use context_daemon::{
+    Caller,
+    Registration,
+    TenantId,
 };
 
 use super::{

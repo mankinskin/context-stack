@@ -14,17 +14,17 @@ use std::{
 };
 
 use context_api::{
-    host::{
-        ChannelId,
-        Host,
-        TenantId,
-    },
     util::sync::lock,
     ApiError,
     Event,
     EventSink,
     Secret,
     TenantKind,
+};
+use context_daemon::{
+    ChannelId,
+    Host,
+    TenantId,
 };
 use futures_util::Stream;
 use rmcp::transport::{

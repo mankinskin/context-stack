@@ -200,7 +200,7 @@ impl Session {
     }
 
     /// Graph references that are paths must be allowed by the config.
-    pub(crate) fn check_graph_ref(
+    pub fn check_graph_ref(
         &self,
         graph: &str,
     ) -> Result<(), ApiError> {

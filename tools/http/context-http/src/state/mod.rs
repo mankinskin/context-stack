@@ -29,13 +29,6 @@ use std::{
 
 use context_api::{
     daemon::BinaryIdentity,
-    host::{
-        Caller,
-        Host,
-        HostConfig,
-        HostTiming,
-        TenantId,
-    },
     util::time::unix_ms,
     DaemonInfo,
     DaemonSave,
@@ -43,6 +36,13 @@ use context_api::{
     Event,
     Session,
     PROTOCOL_VERSION,
+};
+use context_daemon::{
+    Caller,
+    Host,
+    HostConfig,
+    HostTiming,
+    TenantId,
 };
 use tokio::{
     sync::{

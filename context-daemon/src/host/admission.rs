@@ -31,7 +31,7 @@ use super::{
         Waiter,
     },
 };
-use crate::{
+use context_api::{
     control::{
         LeaseMode,
         WaitReason,

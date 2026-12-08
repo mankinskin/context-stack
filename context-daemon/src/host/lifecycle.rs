@@ -15,7 +15,7 @@ use super::{
     state::holder_of,
     wait::assert_not_in_sink,
 };
-use crate::{
+use context_api::{
     control::WaitHolder,
     error::{
         ApiError,

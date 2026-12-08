@@ -47,10 +47,7 @@ pub use self::daemon::{
     client,
     connect,
 };
-pub use self::daemon::{
-    control,
-    host,
-};
+pub use self::daemon::control;
 #[cfg(feature = "client")]
 pub use self::connect::{
     ConnectOptions,
@@ -103,16 +100,6 @@ pub use self::{
         EventSink,
         ReadPhase,
         Topic,
-    },
-    host::{
-        Caller,
-        Clock,
-        ExecOptions,
-        Host,
-        HostConfig,
-        HostTiming,
-        SystemClock,
-        TenantId,
     },
     progress::{
         Eta,

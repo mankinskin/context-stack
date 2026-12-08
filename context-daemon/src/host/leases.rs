@@ -24,7 +24,7 @@ use super::{
     },
     wait::assert_not_in_sink,
 };
-use crate::{
+use context_api::{
     control::{
         Control,
         ControlOutcome,

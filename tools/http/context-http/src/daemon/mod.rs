@@ -15,7 +15,7 @@
 //!   other uids are dropped on accept.
 //! - **No file access:** the session has no `allow_fs` and refuses graph
 //!   references by path; clients read files and send text.
-//! - **Timers:** [`context_api::host::Host::reap`] ends idle tenants and
+//! - **Timers:** [`context_daemon::Host::reap`] ends idle tenants and
 //!   leases and unloads idle graphs; without loaded graphs and running
 //!   requests for `idle_exit`, the daemon exits, unless a public listener
 //!   is open (`listen`, `serve`). `shutdown` stops it the same way.

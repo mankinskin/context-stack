@@ -8,8 +8,8 @@ use std::{
 use context_api::{
     connect::parse_duration,
     daemon::BinaryIdentity,
-    host::HostTiming,
 };
+use context_daemon::HostTiming;
 
 use crate::{
     args::{

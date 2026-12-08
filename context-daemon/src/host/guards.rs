@@ -17,7 +17,7 @@ use super::{
         State,
     },
 };
-use crate::{
+use context_api::{
     error::ApiError,
     util::sync::lock,
 };

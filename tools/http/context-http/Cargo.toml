@@ -14,6 +14,7 @@ path = "src/main.rs"
 
 [dependencies]
 context-api = { path = "../../../context-api" }
+context-daemon = { path = "../../../context-daemon" }
 context-mcp = { path = "../../mcp/context-mcp" }
 
 axum = { version = "0.8", features = ["json", "ws", "query"] }

@@ -20,7 +20,6 @@ use axum::{
 };
 use context_api::{
     command::DRY_RUN_REMOVED,
-    host::Caller,
     types::{
         Gate,
         Input,
@@ -40,6 +39,7 @@ use context_api::{
     Request,
     Response,
 };
+use context_daemon::Caller;
 use serde::{
     de::IgnoredAny,
     Deserialize,

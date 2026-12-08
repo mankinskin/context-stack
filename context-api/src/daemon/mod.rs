@@ -1,14 +1,13 @@
 //! The daemon side of the API and the ways to reach it: the files of a
-//! store daemon (`paths/`), its control protocol ([`control`]), the
-//! [`host`] it drives, and the clients that start and reach it
-//! ([`connect`], [`client`]).
+//! store daemon (`paths/`), its control protocol ([`control`]), and the
+//! clients that start and reach it ([`connect`], [`client`]). The host the
+//! daemon drives is `context_daemon::Host`.
 
 #[cfg(feature = "client")]
 pub mod client;
 #[cfg(feature = "client")]
 pub mod connect;
 pub mod control;
-pub mod host;
 mod paths;
 
 pub use self::paths::{

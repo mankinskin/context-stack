@@ -7,7 +7,6 @@ use std::{
 };
 
 use context_api::{
-    host::Caller,
     types::Limits,
     util::sync::lock,
     ApiError,
@@ -17,6 +16,7 @@ use context_api::{
     ErrorResponse,
     Request,
 };
+use context_daemon::Caller;
 use tokio::{
     sync::mpsc,
     task::JoinHandle,

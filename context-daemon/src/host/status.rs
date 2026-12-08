@@ -9,7 +9,7 @@ use super::{
         millis,
     },
 };
-use crate::control::{
+use context_api::control::{
     GraphStatus,
     LeaseInfo,
     QueueEntry,

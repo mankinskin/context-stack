@@ -14,14 +14,14 @@ use std::{
 
 use axum::extract::ws::Message;
 use context_api::{
-    host::{
-        Caller,
-        ChannelId,
-        TenantId,
-    },
     util::sync::lock,
     Event,
     EventSink,
+};
+use context_daemon::{
+    Caller,
+    ChannelId,
+    TenantId,
 };
 use tokio::{
     sync::{

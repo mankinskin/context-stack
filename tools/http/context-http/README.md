@@ -2,7 +2,7 @@
 
 HTTP and WebSocket server of the context API: the **store daemon** with a
 public TCP listener. It keeps graphs open in one
-`context_api::host::Host` (a `Session` with tenants, leases and writer
+`context_daemon::Host` (a `Session` with tenants, leases and writer
 queues), so shells, scripts, agents and viewers do not reload a large graph
 per command, and executes the same `Request`s as the CLI: every transport
 returns identical `Response` JSON. `context-http daemon run` runs the same

@@ -15,10 +15,10 @@ use axum::{
     Extension,
 };
 use context_api::{
-    host::Caller,
     ErrorKind,
     ErrorResponse,
 };
+use context_daemon::Caller;
 
 use super::{
     error,

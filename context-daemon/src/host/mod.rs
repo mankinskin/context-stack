@@ -84,7 +84,7 @@ use self::{
     state::State,
     wait::emit,
 };
-use crate::{
+use context_api::{
     control::{
         DaemonInfo,
         Secret,

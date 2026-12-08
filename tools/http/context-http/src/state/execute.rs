@@ -2,10 +2,6 @@
 //! and the host call.
 
 use context_api::{
-    host::{
-        Caller,
-        ExecOptions,
-    },
     types::Input,
     ApiError,
     Command,
@@ -13,6 +9,10 @@ use context_api::{
     ErrorResponse,
     Request,
     Response,
+};
+use context_daemon::{
+    Caller,
+    ExecOptions,
 };
 
 use super::{

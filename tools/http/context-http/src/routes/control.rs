@@ -19,12 +19,12 @@ use axum::{
     Json,
 };
 use context_api::{
-    host::Caller,
     Control,
     ControlOutcome,
     ControlRequest,
     ControlResponse,
 };
+use context_daemon::Caller;
 use serde::Deserialize;
 use serde_json::{
     Map,

@@ -44,13 +44,13 @@ use axum::{
     Extension,
 };
 use context_api::{
-    host::{
-        Caller,
-        TenantId,
-    },
     util::sync::lock,
     ErrorKind,
     ErrorResponse,
+};
+use context_daemon::{
+    Caller,
+    TenantId,
 };
 use context_mcp::{
     ContextServer,

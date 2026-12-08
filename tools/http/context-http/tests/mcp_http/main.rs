@@ -25,7 +25,6 @@ use std::{
 };
 
 use context_api::{
-    host::HostTiming,
     testing::{
         private_store,
         tenant_names,
@@ -34,6 +33,7 @@ use context_api::{
     },
     DaemonMode,
 };
+use context_daemon::HostTiming;
 use context_http::{
     Daemon,
     DaemonConfig,

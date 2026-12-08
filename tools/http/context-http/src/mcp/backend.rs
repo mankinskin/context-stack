@@ -3,7 +3,6 @@
 use std::sync::Arc;
 
 use context_api::{
-    host::ExecOptions,
     ApiError,
     Backend,
     Control,
@@ -15,6 +14,7 @@ use context_api::{
     Request,
     Response,
 };
+use context_daemon::ExecOptions;
 use context_mcp::{
     Controls,
     DaemonAction,

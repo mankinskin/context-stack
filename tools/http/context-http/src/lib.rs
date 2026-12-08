@@ -1,7 +1,7 @@
 //! context-http — HTTP and WebSocket server of the context API.
 //!
 //! The server is the **store daemon**: one process per store directory
-//! keeps graphs open in one [`context_api::host::Host`] (a
+//! keeps graphs open in one [`context_daemon::Host`] (a
 //! [`context_api::Session`] with tenants, leases and writer queues) and
 //! executes the same [`context_api::Request`]s as the CLI:
 //!
@@ -276,7 +276,7 @@ impl Serving {
         };
         let issued = state
             .control(
-                context_api::host::Caller::Anonymous,
+                context_daemon::Caller::Anonymous,
                 &Access::admin(),
                 context_api::ControlRequest::new(attach::default_token(&token)),
             )

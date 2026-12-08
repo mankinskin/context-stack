@@ -9,11 +9,6 @@ use std::{
 };
 
 use context_api::{
-    host::{
-        Caller,
-        ExecOptions,
-        TenantId,
-    },
     util::sync::lock,
     ApiError,
     Control,
@@ -24,6 +19,11 @@ use context_api::{
     ErrorKind,
     ErrorResponse,
     Secret,
+};
+use context_daemon::{
+    Caller,
+    ExecOptions,
+    TenantId,
 };
 
 use super::{

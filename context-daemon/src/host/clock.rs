@@ -5,7 +5,7 @@ use std::time::{
     Instant,
 };
 
-use crate::util::time::unix_ms;
+use context_api::util::time::unix_ms;
 
 /// Source of time, injectable so tests can shorten waits and expiries.
 pub trait Clock: Send + Sync {

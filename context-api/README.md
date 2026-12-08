@@ -169,7 +169,8 @@ an `EventSink`.
 ## Store daemon and `connect`
 
 The store daemon ([context-http](../tools/http/context-http/README.md#store-daemon))
-keeps one `Session` in a `context_api::host::Host`: tenants (each registered
+keeps one `Session` in a `context_daemon::Host`
+([context-daemon](../context-daemon/README.md)): tenants (each registered
 by `hello` and identified by a secret the daemon issues), leases (shared or
 exclusive, implicit or pinned), writer queues with an optional `wait_ms`, and
 idle unloads. Every front end reaches it through `context_api::connect`

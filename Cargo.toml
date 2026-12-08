@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
   "context-api",
+  "context-daemon",
   "context-insert",
   "context-insert-legacy",
   "context-read",
@@ -23,6 +24,7 @@ members = [
 # and the winit-based editor crates stay out of everyday builds.
 default-members = [
   "context-api",
+  "context-daemon",
   "context-insert",
   "context-read",
   "context-search",
@@ -54,6 +56,7 @@ opt-level = 2
 [workspace.metadata.context-stack]
 members = [
   "context-api",
+  "context-daemon",
   "context-insert",
   "context-insert-legacy",
   "context-read",
