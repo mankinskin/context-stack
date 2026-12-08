@@ -76,3 +76,28 @@ fn unloading_waits_for_the_other_servers_running_request() {
     let again = a.call("context_search", json!({"graph": "g", "query": "alpha"}));
     assert!(!again.is_error, "{:?}", again.texts);
 }
+
+/// Through the daemon a read's progress is that of an in-process read:
+/// strictly increasing, `total` = chars + 1, ending with the saving
+/// notification, and the result has no `id` (moved from the CLI's MCP
+/// proxy suite).
+#[test]
+fn read_progress_through_the_daemon_ends_with_saving() {
+    let store = Store::new();
+    let mut mcp = Mcp::spawn(store.path(), &[]);
+    // The daemon runs and the graph exists: no start wait in the read.
+    assert!(!mcp.call("context_create_graph", json!({"graph": "g", "texts": []})).is_error);
+    let text = "the quick brown fox jumps over the lazy dog. ".repeat(80);
+    let chars = text.chars().count();
+    let pending = mcp.start("context_read", json!({"graph": "g", "texts": [text]}));
+    let read = mcp.finish(pending);
+    assert!(!read.is_error, "{:?}", read.texts);
+    assert!(read.value.get("id").is_none(), "{}", read.value);
+    assert_eq!(read.value["ok"]["read"]["inputs"][0]["chars"], chars);
+    let total = (chars + 1) as f64;
+    let progress: Vec<f64> = read.progress.iter().map(|p| p["progress"].as_f64().unwrap()).collect();
+    assert!(read.progress.iter().all(|p| p["total"] == total), "{:?}", read.progress);
+    assert!(progress.windows(2).all(|pair| pair[0] < pair[1]), "{progress:?}");
+    assert_eq!(progress.last(), Some(&total), "{:?}", read.progress);
+    assert_eq!(read.messages().last().map(String::as_str), Some("saving graph"));
+}

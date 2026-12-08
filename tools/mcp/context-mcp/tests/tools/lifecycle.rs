@@ -218,3 +218,27 @@ async fn discover_lifecycle() {
         .await;
     assert!(help["result"]["isError"] != true, "{help}");
 }
+
+/// Overwriting a graph deletes data: refused without `--allow-delete`
+/// whatever the backend (moved from the CLI's MCP proxy suite).
+#[tokio::test]
+async fn overwriting_a_graph_needs_allow_delete() {
+    let (_dir, config) = store();
+    let client = connect(config.clone()).await;
+    let (_, is_error) = call(&client, "context_create_graph", json!({"graph": "g", "texts": ["abc"]})).await;
+    assert!(!is_error);
+    let overwrite = json!({"graph": "g", "texts": ["xyz"], "overwrite": true});
+    let (refused, is_error) = call(&client, "context_create_graph", overwrite.clone()).await;
+    assert!(is_error);
+    assert_eq!(refused["error"]["kind"], "forbidden", "{refused}");
+    client.cancel().await.unwrap();
+
+    let client = connect(McpConfig {
+        allow_delete: true,
+        ..config
+    })
+    .await;
+    let (created, is_error) = call(&client, "context_create_graph", overwrite).await;
+    assert!(!is_error, "{created}");
+    client.cancel().await.unwrap();
+}
