@@ -1,4 +1,6 @@
 //! Helpers of the CLI integration tests: a temporary store and the binary.
+//! Commands start the store's daemon (`--daemon start` is the default); a
+//! [`Store`] stops it when dropped, so no test leaves a daemon running.
 
 #![allow(dead_code)]
 
@@ -36,9 +38,74 @@ use context_api::{
     },
 };
 use context_trace::positioned::interchange::PositionedGraphData;
+use serde_json::Value;
 
+/// A temporary store; its daemon, if one runs, is stopped when dropped.
 pub struct Store {
     pub dir: tempfile::TempDir,
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        stop_daemon(self.path());
+    }
+}
+
+/// `context-cli --store <store>` with a clean environment.
+pub fn cli(store: &Path) -> assert_cmd::Command {
+    let mut cmd = assert_cmd::Command::new(env!("CARGO_BIN_EXE_context-cli"));
+    for var in [
+        "CONTEXT_SERVER",
+        "CONTEXT_STORE",
+        "CONTEXT_TOKEN",
+        "CONTEXT_DAEMON",
+        "CONTEXT_DAEMON_TIMEOUT",
+        "CONTEXT_TEST_NOT_A_DAEMON_HOST",
+        "CONTEXT_TEST_SOCKET_UID",
+    ] {
+        cmd.env_remove(var);
+    }
+    cmd.arg("--store").arg(store);
+    cmd
+}
+
+/// `daemon status --format json` of `store`.
+pub fn daemon_status(store: &Path) -> Value {
+    let output = cli(store).args(["daemon", "status", "--format", "json"]).output().unwrap();
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|err| {
+        panic!(
+            "{err}: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    })
+}
+
+/// The pid of the daemon of `store`, if one runs.
+pub fn daemon_pid(store: &Path) -> Option<u32> {
+    daemon_status(store)["status"]["daemon"]["pid"].as_u64().map(|pid| pid as u32)
+}
+
+/// Stop the daemon of `store` (if one runs) and wait until it exited; one
+/// that does not exit within 10 s is killed.
+pub fn stop_daemon(store: &Path) {
+    if !store.exists() {
+        return;
+    }
+    let pid = context_api::connect::daemon_running(store)
+        .unwrap_or(false)
+        .then(|| daemon_pid(store))
+        .flatten();
+    let _ = cli(store).args(["-q", "daemon", "stop", "--force"]).timeout(Duration::from_secs(60)).output();
+    if let Some(pid) = pid {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while context_api::testing::alive(pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if context_api::testing::alive(pid) {
+            let _ = std::process::Command::new("kill").args(["-9", &pid.to_string()]).status();
+        }
+    }
 }
 
 impl Store {
@@ -64,16 +131,7 @@ impl Store {
 
     /// `context-cli --store <store>` with a clean environment.
     pub fn cmd(&self) -> assert_cmd::Command {
-        let mut cmd =
-            assert_cmd::Command::new(env!("CARGO_BIN_EXE_context-cli"));
-        cmd.env_remove("CONTEXT_SERVER")
-            .env_remove("CONTEXT_STORE")
-            .env_remove("CONTEXT_TOKEN")
-            .env_remove("CONTEXT_DAEMON")
-            .env_remove("CONTEXT_DAEMON_TIMEOUT")
-            .arg("--store")
-            .arg(self.path());
-        cmd
+        cli(self.path())
     }
 
     /// Run with `--format json`; stdout must be exactly one `Response`.
@@ -102,11 +160,13 @@ impl Store {
             .unwrap_or_else(|err| panic!("{args:?} failed: {err}"))
     }
 
-    /// The saved graph as content-keyed data.
+    /// The saved graph as content-keyed data (the store's daemon, which
+    /// holds its graphs locked, stops first and saves them).
     pub fn graph_data(
         &self,
         name: &str,
     ) -> PositionedGraphData {
+        stop_daemon(self.path());
         graph_data(&GraphStore::new(self.path()), name)
     }
 }
@@ -191,9 +251,12 @@ impl ServerProcess {
         } else {
             &["--token", TOKEN]
         };
-        // The daemon refuses a store directory that others can write to.
+        // The daemon refuses a store directory that others can write to;
+        // `serve` runs the store's daemon, so the one that commands
+        // started (`--daemon start`) stops first.
         if store.exists() {
             context_api::testing::make_private(store);
+            stop_daemon(store);
         }
         let mut child =
             std::process::Command::new(env!("CARGO_BIN_EXE_context-cli"))

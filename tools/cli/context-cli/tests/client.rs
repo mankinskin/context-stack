@@ -115,6 +115,8 @@ fn client_equivalence() {
     fs::write(&file, "the brown fox\nthe brown dog").unwrap();
     let file = file.display().to_string();
     let server = ServerProcess::start(remote.path(), &[]);
+    // Started first: the start's wait line is not part of the comparison.
+    local.cmd().args(["-q", "daemon", "start"]).assert().success();
     let stores = [local.path(), remote.path()];
     for (graph, format) in [("t", "text"), ("j", "json")] {
         for words in scenario(graph, &file) {
@@ -122,8 +124,7 @@ fn client_equivalence() {
                 .into_iter()
                 .chain(words.iter().map(String::as_str))
                 .collect();
-            let mut local_cmd = local.cmd();
-            local_cmd.args(["--daemon", "off"]);
+            let local_cmd = local.cmd();
             let mut remote_cmd = remote.cmd();
             remote_cmd.args(["--server", &server.url, "--token", server.token()]);
             // The one session-specific field: whether the executing
@@ -153,14 +154,13 @@ fn servers_are_used_only_with_server() {
     let server = ServerProcess::start(store.path(), &["g"]);
     let location = GraphStore::new(store.path()).resolve("g").unwrap();
     assert!(!location.server_path().exists(), "no discovery file");
-    // In process (without --server, --daemon off) the command meets the
-    // lock of the daemon that `serve` runs.
+    // Without --server the command uses the store's daemon, which `serve`
+    // runs, over its socket.
     store
         .cmd()
-        .args(["--daemon", "off", "read", "g", "-t", "xyz"])
+        .args(["--daemon", "connect", "read", "g", "-t", "xyz"])
         .assert()
-        .code(1)
-        .stderr(predicate::str::contains("locked"))
+        .success()
         .stderr(predicate::str::contains("using server").not());
     // A stale discovery file from an older server is not looked at.
     fs::write(
@@ -170,10 +170,10 @@ fn servers_are_used_only_with_server() {
     .unwrap();
     store
         .cmd()
-        .args(["--daemon", "off", "read", "g", "-t", "xyz"])
+        .args(["--daemon", "connect", "read", "g", "-t", "xyz"])
         .assert()
-        .code(1)
-        .stderr(predicate::str::contains("locked"));
+        .success()
+        .stderr(predicate::str::contains("using server").not());
     // With --server it goes to the server.
     store
         .cmd()
@@ -253,9 +253,10 @@ fn shell_script() {
     let local = Store::new();
     let remote = Store::new();
     let server = ServerProcess::start(remote.path(), &[]);
+    local.cmd().args(["-q", "daemon", "start"]).assert().success();
     let stores = [local.path(), remote.path()];
     let mut local_cmd = local.cmd();
-    local_cmd.args(["--daemon", "off", "shell"]).write_stdin(SCRIPT);
+    local_cmd.arg("shell").write_stdin(SCRIPT);
     let mut remote_cmd = remote.cmd();
     remote_cmd
         .args(["--server", &server.url, "--token", server.token(), "shell"])
@@ -277,7 +278,7 @@ fn shell_script() {
             .stderr
             .contains("unknown or incomplete shell command ':bogus'")
     );
-    // The local shell saved and released the graph on exit.
+    // The local shell's reads reached the store's daemon.
     match local.ok(&["inputs", "s"]) {
         CommandResult::Inputs(list) => assert_eq!(list.items.len(), 3),
         other => panic!("{other:?}"),

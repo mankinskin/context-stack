@@ -107,7 +107,7 @@ fn unreachable_server_and_daemon_override() {
     store
         .cmd()
         .env("CONTEXT_SERVER", &url)
-        .args(["--daemon", "off", "list"])
+        .args(["--daemon", "start", "list"])
         .assert()
         .success();
 }

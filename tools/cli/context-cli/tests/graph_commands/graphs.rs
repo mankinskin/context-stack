@@ -34,28 +34,27 @@ fn list_delete_validate() {
     store.cmd().args(["info", "a"]).assert().code(1);
 }
 
+/// Graphs are named: the daemon opens no client paths.
 #[test]
-fn graph_path_argument() {
+fn graph_path_arguments_are_refused() {
     let store = Store::new();
     let path = store.path().join("elsewhere/my.ctx");
     let path = path.to_str().unwrap();
     store
         .cmd()
-        .args(["create", path, "abab"])
+        .args(["-q", "create", path, "abab"])
         .assert()
-        .success();
-    store
-        .cmd()
-        .args(["info", path])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("1 inputs"));
+        .code(1)
+        .stderr(predicate::str::contains("graph paths are not allowed here"));
+    assert!(!store.path().join("elsewhere").exists());
 }
 
 #[test]
 fn locked_graph() {
     let store = Store::new();
     store.cmd().args(["create", "g", "abc"]).assert().success();
+    // Another process holds the graph's file lock, not the store's daemon.
+    common::stop_daemon(store.path());
     let mut config = SessionConfig::new(store.path());
     config.keep_open = true;
     let holder = Session::new(config);

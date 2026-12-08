@@ -19,7 +19,8 @@ fn new_then_info() {
         },
         other => panic!("{other:?}"),
     }
-    // The lock was released when the process exited.
+    // Stopping the daemon releases the graph's lock.
+    common::stop_daemon(store.path());
     GraphStore::new(store.path())
         .open("g", OpenMode::Exclusive)
         .unwrap();

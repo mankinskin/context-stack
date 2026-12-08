@@ -4,7 +4,7 @@
 use super::*;
 
 #[test]
-fn auto_with_a_silent_or_incompatible_daemon_fails_and_runs_nothing() {
+fn a_silent_or_incompatible_daemon_fails_and_runs_nothing() {
     let store = Store::new();
     // The lock is held but nothing answers on the socket.
     let lock = fs::File::create(store.path().join(LOCK_FILE)).unwrap();
@@ -17,21 +17,22 @@ fn auto_with_a_silent_or_incompatible_daemon_fails_and_runs_nothing() {
         .stderr(predicate::str::contains("does not answer within 1 s"))
         .stderr(predicate::str::contains("hint: to troubleshoot"));
     assert!(started.elapsed() >= Duration::from_secs(1));
-    assert!(!store.graph_path("g").exists(), "nothing ran in process");
+    assert!(!store.graph_path("g").exists(), "nothing ran");
     drop(lock);
 
-    // A daemon of another protocol.
-    let _stop = Stopper(store.path().into());
+    // A daemon of another protocol (`connect` never replaces it).
     let mut daemon = run_daemon(store.path(), &["--report-protocol", "2"]);
     cli(store.path())
-        .args(["read", "g", "--create", "-t", "xyz"])
+        .args(["--daemon", "connect", "read", "g", "--create", "-t", "xyz"])
         .assert()
         .code(1)
         .stderr(predicate::str::contains("error: daemon incompatible: daemon "))
         .stderr(predicate::str::contains("(protocol 2, pid "))
         .stderr(predicate::str::contains("(protocol 1)"))
-        .stderr(predicate::str::contains("hint: to replace it now"));
-    assert!(!store.graph_path("g").exists(), "nothing ran in process");
+        .stderr(predicate::str::contains("hint: to replace it now"))
+        .stderr(predicate::str::contains("hint: the daemon log: "))
+        .stderr(predicate::str::contains("--daemon off").not());
+    assert!(!store.graph_path("g").exists(), "nothing ran");
     cli(store.path()).args(["-q", "daemon", "stop", "--force"]).assert().success();
     assert!(exited(&mut daemon));
 }
@@ -39,7 +40,6 @@ fn auto_with_a_silent_or_incompatible_daemon_fails_and_runs_nothing() {
 #[test]
 fn protocol_mismatch_replaces_only_an_idle_daemon_and_a_replaced_binary_gives_one_note() {
     let store = Store::new();
-    let _stop = Stopper(store.path().into());
     create(store.path());
     let socket = store.path().join(SOCKET_FILE);
 
@@ -167,6 +167,7 @@ fn the_daemon_host_is_the_caller_then_its_directory_then_path() {
 fn a_daemon_that_cannot_start_reports_its_log() {
     let store = Store::new();
     create(store.path());
+    let graph = fs::read(store.graph_path("g")).unwrap();
     for file in [LOCK_FILE, LOG_FILE, ".daemon.start.lock"] {
         fs::write(store.path().join(file), "").unwrap();
     }
@@ -183,11 +184,8 @@ fn a_daemon_that_cannot_start_reports_its_log() {
     assert!(stderr.contains("the daemon could not start"), "{stderr}");
     assert!(stderr.contains("hint: last lines of"), "{stderr}");
     assert!(stderr.contains("Permission denied"), "{stderr}");
-    assert!(stderr.contains("hint: to run without a daemon"), "{stderr}");
-    // Nothing ran in process.
-    cli(store.path())
-        .args(["--daemon", "off", "inputs", "g"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("xyz").not());
+    assert!(stderr.contains("daemon status"), "{stderr}");
+    assert!(!stderr.contains("--daemon off"), "{stderr}");
+    // Nothing ran.
+    assert_eq!(fs::read(store.graph_path("g")).unwrap(), graph);
 }

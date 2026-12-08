@@ -1,11 +1,10 @@
-//! Wait lines and the load-time hint.
+//! Wait lines.
 
 use super::*;
 
 #[test]
 fn a_queued_read_prints_wait_lines_with_and_without_an_estimate() {
     let store = Store::new();
-    let _stop = Stopper(store.path().into());
     cli(store.path()).args(["--daemon", "start", "-q", "new", "g"]).assert().success();
     let text = store.path().join("long.txt");
     fs::write(&text, words(5000)).unwrap();
@@ -39,54 +38,4 @@ fn a_queued_read_prints_wait_lines_with_and_without_an_estimate() {
         waits.iter().any(|line| line.contains(" left), 1 ahead")),
         "a wait with an estimate: {stderr}"
     );
-}
-
-/// `--wait` in process: the file lock of another process is waited for,
-/// shown as a wait line naming its pid without an estimate.
-#[test]
-fn wait_in_process_shows_the_file_lock_holder() {
-    use context_api::store::{
-        GraphStore,
-        OpenMode,
-    };
-    let store = Store::new();
-    create(store.path());
-    let held = GraphStore::new(store.path()).open("g", OpenMode::Exclusive).unwrap();
-    let child = std::process::Command::new(BIN)
-        .env_remove("CONTEXT_DAEMON")
-        .arg("--store")
-        .arg(store.path())
-        .args(["--daemon", "off", "--wait", "20s", "read", "g", "-t", "xyz"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    std::thread::sleep(Duration::from_millis(700));
-    drop(held);
-    let output = child.wait_with_output().unwrap();
-    let stderr = stderr(&output);
-    assert!(output.status.success(), "{stderr}");
-    assert!(
-        stderr.contains(&format!("waiting for g: file lock held by pid {}\n", std::process::id())),
-        "{stderr}"
-    );
-}
-
-#[test]
-fn a_slow_in_process_load_prints_the_hint_once() {
-    let store = Store::new();
-    create(store.path());
-    for mode in [&["--daemon", "off"][..], &[]] {
-        let output = cli(store.path()).env(HINT_HOOK, "0").args(mode).args(["search", "g", "bca"]).output().unwrap();
-        let stderr = stderr(&output);
-        assert!(output.status.success(), "{stderr}");
-        assert_eq!(stderr.matches("hint: graph g loaded in").count(), 1, "{stderr}");
-        assert!(stderr.contains("s; `--daemon start` keeps it loaded"), "{stderr}");
-    }
-    // Under a second (the real threshold): nothing.
-    cli(store.path())
-        .args(["search", "g", "bca"])
-        .assert()
-        .success()
-        .stderr(predicate::str::contains("hint:").not());
 }

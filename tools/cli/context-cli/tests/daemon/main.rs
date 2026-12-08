@@ -1,7 +1,7 @@
 //! The connection path of the CLI (daemon plan task D4, §8): `--daemon
-//! off|auto|connect|start`, starting the store's daemon, the daemon host
-//! lookup, version and protocol checks, the socket owner check, the spawned
-//! daemon's environment, wait lines and the load-time hint.
+//! connect|start`, starting the store's daemon, the daemon host lookup,
+//! version and protocol checks, the socket owner check, the spawned
+//! daemon's environment and wait lines.
 
 #![cfg(all(unix, feature = "server"))]
 
@@ -34,7 +34,12 @@ use std::{
     },
 };
 
-use common::Store;
+use common::{
+    Store,
+    daemon_pid,
+    daemon_status as status,
+    stop_daemon,
+};
 use context_api::{
     Command,
     ConnectOptions,
@@ -51,7 +56,6 @@ use context_api::{
         SOCKET_FILE,
     },
     testing::{
-        alive,
         chmod,
         make_private,
         private_tempdir_in,
@@ -63,12 +67,8 @@ use context_api::{
 };
 use fs2::FileExt;
 use predicates::prelude::*;
-use serde_json::Value;
 
 const BIN: &str = env!("CARGO_BIN_EXE_context-cli");
-/// Any in-process load prints the load-time hint with this hook.
-const HINT_HOOK: &str = "CONTEXT_TEST_LOAD_HINT_MS";
-const LOADED: &str = "keeps it loaded";
 
 /// `<bin> --store <store>` with a clean environment.
 fn cli_at(
@@ -82,7 +82,6 @@ fn cli_at(
         "CONTEXT_TOKEN",
         "CONTEXT_DAEMON",
         "CONTEXT_DAEMON_TIMEOUT",
-        HINT_HOOK,
         "CONTEXT_TEST_NOT_A_DAEMON_HOST",
         "CONTEXT_TEST_SOCKET_UID",
     ] {
@@ -100,33 +99,13 @@ fn stderr(output: &std::process::Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
-/// `daemon status --format json`.
-fn status(store: &Path) -> Value {
-    let output = cli(store).args(["daemon", "status", "--format", "json"]).output().unwrap();
-    serde_json::from_slice(&output.stdout)
-        .unwrap_or_else(|err| panic!("{err}: {}{}", String::from_utf8_lossy(&output.stdout), stderr(&output)))
-}
-
-fn daemon_pid(store: &Path) -> Option<u32> {
-    status(store)["status"]["daemon"]["pid"].as_u64().map(|pid| pid as u32)
-}
-
-/// Stops the store's daemon (if any) when dropped.
+/// Stops the store's daemon (if any) when dropped (for stores that are not
+/// a [`Store`], which stops its daemon itself).
 struct Stopper(PathBuf);
 
 impl Drop for Stopper {
     fn drop(&mut self) {
-        let pid = daemon_running(&self.0).unwrap_or(false).then(|| daemon_pid(&self.0)).flatten();
-        let _ = cli(&self.0).args(["-q", "daemon", "stop", "--force"]).timeout(Duration::from_secs(60)).output();
-        if let Some(pid) = pid {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while alive(pid) && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            if alive(pid) {
-                let _ = std::process::Command::new("kill").args(["-9", &pid.to_string()]).status();
-            }
-        }
+        stop_daemon(&self.0);
     }
 }
 
@@ -175,6 +154,12 @@ fn exited(daemon: &mut TestDaemon) -> bool {
     wait_exit(&mut daemon.0, Duration::from_secs(20)).is_some()
 }
 
+/// A cold store with the graph `g`: created through a daemon, which is then
+/// stopped; its files are removed.
 fn create(store: &Path) {
-    cli(store).args(["--daemon", "off", "create", "g", "abcabca", "bcab"]).assert().success();
+    cli(store).args(["-q", "create", "g", "abcabca", "bcab"]).assert().success();
+    stop_daemon(store);
+    for file in [LOCK_FILE, SOCKET_FILE, LOG_FILE, context_api::daemon::START_LOCK_FILE] {
+        let _ = fs::remove_file(store.join(file));
+    }
 }

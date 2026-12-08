@@ -2,26 +2,43 @@
 
 use super::*;
 
+/// `start` is the default: a command without a daemon starts one, and the
+/// next command connects to it.
 #[test]
-fn auto_on_a_cold_store_runs_in_process_and_leaves_no_daemon() {
+fn a_command_without_a_daemon_starts_one_and_the_next_connects_to_it() {
     let store = Store::new();
-    create(store.path());
+    assert!(!daemon_running(store.path()).unwrap());
+    cli(store.path()).args(["create", "g", "abcabca", "bcab"]).assert().success();
+    assert!(daemon_running(store.path()).unwrap());
+    let first = daemon_pid(store.path()).unwrap();
     cli(store.path())
-        .env(HINT_HOOK, "0")
         .args(["search", "g", "bca"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("found"))
-        .stderr(predicate::str::contains(LOADED));
-    for file in [LOCK_FILE, SOCKET_FILE, LOG_FILE] {
-        assert!(!store.path().join(file).exists(), "{file}");
+        .stdout(predicate::str::contains("found"));
+    assert_eq!(daemon_pid(store.path()), Some(first));
+    let log = fs::read_to_string(store.path().join(LOG_FILE)).unwrap();
+    assert_eq!(log.matches("daemon listening").count(), 1, "{log}");
+}
+
+/// There is no in-process mode: `off` and `auto` are not modes.
+#[test]
+fn daemon_off_and_auto_are_rejected_with_the_modes() {
+    let store = Store::new();
+    for mode in ["off", "auto"] {
+        cli(store.path())
+            .args(["--daemon", mode, "list"])
+            .assert()
+            .code(2)
+            .stderr(predicate::str::contains(format!("invalid value '{mode}' for '--daemon <MODE>'")))
+            .stderr(predicate::str::contains("[possible values: connect, start]"));
     }
+    assert!(!daemon_running(store.path()).unwrap());
 }
 
 #[test]
-fn start_then_auto_and_connect_use_the_daemon() {
+fn start_then_connect_and_the_default_use_the_daemon() {
     let store = Store::new();
-    let _stop = Stopper(store.path().into());
     create(store.path());
     // Clients starting at once start one daemon.
     let starts: Vec<Child> = (0..3)
@@ -43,18 +60,15 @@ fn start_then_auto_and_connect_use_the_daemon() {
     let log = fs::read_to_string(store.path().join(LOG_FILE)).unwrap();
     assert_eq!(log.matches("daemon listening").count(), 1, "{log}");
     assert!(daemon_running(store.path()).unwrap());
-    // The daemon holds `g`: commands use it without a local load (no
-    // `Locked`, no load-time hint).
+    // The daemon holds `g`: commands use it without loading it again.
     for mode in [&["--daemon", "connect"][..], &[]] {
         let started = Instant::now();
         cli(store.path())
-            .env(HINT_HOOK, "0")
             .args(mode)
             .args(["search", "g", "bca"])
             .assert()
             .success()
-            .stdout(predicate::str::contains("found"))
-            .stderr(predicate::str::contains(LOADED).not());
+            .stdout(predicate::str::contains("found"));
         assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
     }
     cli(store.path()).args(["read", "g", "-t", "xyz"]).assert().success();
@@ -68,7 +82,6 @@ fn start_then_auto_and_connect_use_the_daemon() {
 #[test]
 fn a_long_lived_client_registers_again_after_a_daemon_restart() {
     let store = Store::new();
-    let _stop = Stopper(store.path().into());
     create(store.path());
     cli(store.path()).args(["--daemon", "start", "-q", "list"]).assert().success();
     let mut options = ConnectOptions::new(store.path(), "test", TenantKind::Shell);
@@ -95,25 +108,6 @@ fn a_long_lived_client_registers_again_after_a_daemon_restart() {
 }
 
 #[test]
-fn daemon_off_on_a_graph_the_daemon_holds_is_locked_with_hints() {
-    let store = Store::new();
-    let _stop = Stopper(store.path().into());
-    create(store.path());
-    cli(store.path()).args(["--daemon", "start", "-q", "search", "g", "bca"]).assert().success();
-    let pid = daemon_pid(store.path()).unwrap();
-    cli(store.path())
-        .args(["--daemon", "off", "read", "g", "-t", "xyz"])
-        .assert()
-        .code(1)
-        .stderr(predicate::str::contains(format!("graph g is locked by the store daemon (pid {pid})")))
-        .stderr(predicate::str::contains("hint: to use the daemon"))
-        .stderr(predicate::str::contains("hint: to release the graph: context-cli close g"));
-    // `close` releases it; then in process works.
-    cli(store.path()).args(["close", "g"]).assert().success().stdout(predicate::str::contains("closed g"));
-    cli(store.path()).args(["--daemon", "off", "search", "g", "bca"]).assert().success();
-}
-
-#[test]
 fn connect_on_a_cold_store_fails_and_starts_nothing() {
     let store = Store::new();
     create(store.path());
@@ -124,33 +118,35 @@ fn connect_on_a_cold_store_fails_and_starts_nothing() {
         .stderr(predicate::str::contains("error: daemon unavailable for store"))
         .stderr(predicate::str::contains("no daemon runs for this store"))
         .stderr(predicate::str::contains("hint: to start one: context-cli daemon start"))
-        .stderr(predicate::str::contains("hint: to run without a daemon"));
+        .stderr(predicate::str::contains("hint: the daemon log: "))
+        .stderr(predicate::str::contains("--daemon off").not());
     for file in [LOCK_FILE, SOCKET_FILE, LOG_FILE] {
         assert!(!store.path().join(file).exists(), "{file}");
     }
 }
 
+/// What a killed daemon leaves (a free lock and a stale socket) does not
+/// keep the default from starting a new one.
 #[test]
-fn auto_after_the_daemon_exited_runs_in_process() {
+fn the_default_after_the_daemon_exited_starts_a_new_one() {
     let store = Store::new();
     create(store.path());
-    // What a killed daemon leaves: a free lock and a stale socket.
     fs::write(store.path().join(LOCK_FILE), "").unwrap();
     drop(UnixListener::bind(store.path().join(SOCKET_FILE)).unwrap());
     assert!(store.path().join(SOCKET_FILE).exists());
     cli(store.path())
-        .env(HINT_HOOK, "0")
         .args(["search", "g", "bca"])
         .assert()
         .success()
-        .stderr(predicate::str::contains(LOADED));
+        .stdout(predicate::str::contains("found"));
+    assert!(daemon_running(store.path()).unwrap());
 }
 
 /// A daemon whose lock was held when the client looked, and that stopped
-/// before its socket answered, is a connection error under `auto`: the
-/// client saw a daemon, so it never runs in process (§5.7).
+/// before its socket answered, is a connection error under `connect`
+/// (§5.7).
 #[test]
-fn auto_fails_when_the_daemon_it_saw_stops_before_answering() {
+fn connect_fails_when_the_daemon_it_saw_stops_before_answering() {
     use std::io::{
         BufRead,
         BufReader,
@@ -163,7 +159,7 @@ fn auto_fails_when_the_daemon_it_saw_stops_before_answering() {
         .env_remove("CONTEXT_SERVER")
         .arg("--store")
         .arg(store.path())
-        .args(["--daemon-timeout", "30s", "read", "g", "--create", "-t", "xyz"])
+        .args(["--daemon", "connect", "--daemon-timeout", "30s", "read", "g", "--create", "-t", "xyz"])
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
@@ -179,36 +175,9 @@ fn auto_fails_when_the_daemon_it_saw_stops_before_answering() {
     assert_eq!(child.wait().unwrap().code(), Some(1), "{text}");
     assert!(text.contains("error: daemon unavailable for store"), "{text}");
     assert!(text.contains("stopped before it answered"), "{text}");
-    assert!(text.contains("hint: to run without a daemon"), "{text}");
-    assert!(!store.graph_path("g").exists(), "nothing ran in process");
-}
-
-/// The lock is checked before the socket path is derived: a free lock on a
-/// store whose socket path is too long (and no `XDG_RUNTIME_DIR`) means no
-/// daemon, so `auto` runs in process. A daemon that cannot have a socket
-/// there fails before it creates its lock file.
-#[test]
-fn auto_with_a_free_lock_on_a_long_store_path_runs_in_process() {
-    let store = Store::new();
-    let long = store.path().join("s".repeat(110));
-    fs::create_dir(&long).unwrap();
-    // Private: a store that others can write to gets a socket in /tmp.
-    make_private(&long);
-    cli(&long)
-        .env_remove("XDG_RUNTIME_DIR")
-        .args(["daemon", "run"])
-        .timeout(Duration::from_secs(30))
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("XDG_RUNTIME_DIR is not set"));
-    assert!(!long.join(LOCK_FILE).exists(), "a failed start leaves no lock file");
-    fs::write(long.join(LOCK_FILE), "").unwrap();
-    cli(&long)
-        .env_remove("XDG_RUNTIME_DIR")
-        .args(["read", "g", "--create", "-t", "xyz"])
-        .assert()
-        .success();
-    assert!(long.join("g.ctx").exists(), "it ran in process");
+    assert!(text.contains("daemon status"), "{text}");
+    assert!(!text.contains("--daemon off"), "{text}");
+    assert!(!store.graph_path("g").exists(), "nothing ran");
 }
 
 /// A long-lived connection (MCP, D5) learns that its event channel broke
@@ -217,7 +186,6 @@ fn auto_with_a_free_lock_on_a_long_store_path_runs_in_process() {
 #[test]
 fn a_long_lived_connection_reports_a_lost_channel_and_reconnects() {
     let store = Store::new();
-    let _stop = Stopper(store.path().into());
     create(store.path());
     cli(store.path()).args(["--daemon", "start", "-q", "list"]).assert().success();
     let first = daemon_pid(store.path()).unwrap();

@@ -208,3 +208,31 @@ fn front_ends_connect_only_through_connect() {
         assert!(used.contains(&allowed), "stale exception, remove it: {allowed:?}");
     }
 }
+
+/// There is no in-process route (redesign D3): no file of the connection
+/// path, its tests included, names a `Session` or `SessionConfig`.
+#[test]
+fn the_connection_path_has_no_session() {
+    fn files(
+        dir: &Path,
+        out: &mut Vec<PathBuf>,
+    ) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files(&path, out);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                out.push(path);
+            }
+        }
+    }
+    let connect = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../context-api/src/daemon/connect");
+    let mut found = Vec::new();
+    files(&connect, &mut found);
+    assert!(found.iter().any(|file| file.ends_with("connect/mod.rs")), "{found:?}");
+    let named: Vec<&PathBuf> = found
+        .iter()
+        .filter(|file| std::fs::read_to_string(file).unwrap().contains("Session"))
+        .collect();
+    assert!(named.is_empty(), "the connection path names a Session: {named:#?}");
+}

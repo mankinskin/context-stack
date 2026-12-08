@@ -32,7 +32,6 @@ fn a_socket_of_another_uid_is_refused_before_any_request() {
 #[cfg(target_os = "linux")]
 fn the_spawned_daemon_gets_only_the_allowed_environment() {
     let store = Store::new();
-    let _stop = Stopper(store.path().into());
     cli(store.path())
         .env("CONTEXT_TEST_SECRET", "do-not-pass")
         .env("RUST_LOG", "info")
@@ -74,7 +73,6 @@ fn tenant_names(store: &Path) -> Vec<String> {
 #[test]
 fn a_shell_exit_ends_its_tenant_and_a_one_shot_command_leaves_none() {
     let store = Store::new();
-    let _stop = Stopper(store.path().into());
     create(store.path());
     cli(store.path()).args(["--daemon", "start", "-q", "list"]).assert().success();
     cli(store.path()).args(["search", "g", "bca"]).assert().success();
