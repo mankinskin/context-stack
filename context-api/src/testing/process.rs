@@ -88,21 +88,3 @@ pub fn alive(pid: u32) -> bool {
         && !fs::read_to_string(format!("/proc/{pid}/stat"))
             .is_ok_and(|stat| stat.contains(") Z "))
 }
-
-/// Build `package` with cargo if the binary `name` is not next to `bin`
-/// (the daemon host that a tool starts next to itself).
-pub fn ensure_binary(
-    bin: &Path,
-    package: &str,
-    name: &str,
-) {
-    if bin.parent().unwrap().join(name).exists() {
-        return;
-    }
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    let status = Command::new(cargo)
-        .args(["build", "-p", package])
-        .status()
-        .unwrap();
-    assert!(status.success(), "building {package}");
-}

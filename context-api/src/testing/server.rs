@@ -21,21 +21,22 @@ use std::{
     },
 };
 
-use super::ensure_binary;
 use crate::connect::HOST_BINARY;
 
 /// The token `default` of an [`HttpServer`] unless its arguments give one.
 pub const TOKEN: &str = "test-token";
 
-/// `context-http` next to `bin` (a tool's binary in the target directory),
-/// built if it is missing: the daemon host the tool starts.
+/// `context-http` next to `bin` (a tool's binary in the target directory):
+/// the daemon host the tool starts. Fresh, see [`built_host`].
 pub fn host_binary(bin: &Path) -> PathBuf {
-    ensure_binary(bin, HOST_BINARY, HOST_BINARY);
-    bin.parent().unwrap().join(HOST_BINARY)
+    let host = built_host();
+    assert_eq!(host.parent(), bin.parent(), "{HOST_BINARY} is built next to {}", bin.display());
+    host
 }
 
-/// `context-http` built by cargo (a no-op when it is fresh), for tests
-/// without a tool binary to find it next to (unit tests).
+/// `context-http`, built once per test process the way `cargo test` builds
+/// it (`test --no-run`: the same features, so a fresh binary is not
+/// relinked under daemons that run it), so tests never run a stale host.
 pub fn built_host() -> PathBuf {
     static HOST: OnceLock<PathBuf> = OnceLock::new();
     HOST.get_or_init(build_host).clone()
@@ -44,7 +45,7 @@ pub fn built_host() -> PathBuf {
 fn build_host() -> PathBuf {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let output = Command::new(cargo)
-        .args(["build", "-p", HOST_BINARY, "--bin", HOST_BINARY, "--message-format", "json"])
+        .args(["test", "-p", HOST_BINARY, "--no-run", "--message-format", "json"])
         .stderr(Stdio::inherit())
         .output()
         .unwrap();
@@ -52,7 +53,8 @@ fn build_host() -> PathBuf {
     String::from_utf8_lossy(&output.stdout)
         .lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .filter(|message| message["target"]["name"] == HOST_BINARY)
+        .filter(|message| message["target"]["name"] == HOST_BINARY && message["target"]["kind"][0] == "bin")
+        .filter(|message| message["profile"]["test"] == false)
         .find_map(|message| message["executable"].as_str().map(PathBuf::from))
         .expect("cargo reports the executable")
 }

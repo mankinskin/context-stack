@@ -52,7 +52,7 @@ use context_api::{
         SOCKET_FILE,
     },
     testing::{
-        ensure_binary,
+        host_binary,
         private_tempdir,
         words,
     },

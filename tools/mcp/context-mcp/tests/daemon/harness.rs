@@ -11,7 +11,9 @@ pub(crate) fn bin_dir() -> PathBuf {
 /// The daemon host the MCP binary starts is `context-http` next to it.
 pub(crate) fn ensure_host() {
     static BUILT: Once = Once::new();
-    BUILT.call_once(|| ensure_binary(Path::new(BIN), "context-http", "context-http"));
+    BUILT.call_once(|| {
+        host_binary(Path::new(BIN));
+    });
 }
 
 /// A private store directory (the daemon refuses one others can write to).

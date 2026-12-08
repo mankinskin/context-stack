@@ -20,7 +20,6 @@ pub use self::{
     },
     process::{
         alive,
-        ensure_binary,
         spawn_daemon,
         terminate,
         wait_answering,
