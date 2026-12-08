@@ -19,6 +19,7 @@ pub mod ascii_graph;
 mod base64;
 pub mod command;
 pub mod daemon;
+pub mod display;
 pub mod error;
 pub mod event;
 mod ops;
