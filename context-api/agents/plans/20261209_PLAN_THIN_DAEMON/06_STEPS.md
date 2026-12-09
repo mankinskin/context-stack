@@ -86,5 +86,28 @@ All other steps are sequential in the order of the table.
 
 ## 4. Results
 
+**Baseline** (2026-12-09, commit `2208d3a`, rustc 1.99.0-nightly
+2026-08-05, 16 cores, WSL2):
+
+- Gate fixes before A1: `747c546` (the `context-mcp` dependency guard ran
+  `cargo tree` under workspace feature unification and saw `context-http`
+  as a root) and `2208d3a` (`lock_holder` could skip a held entry of
+  `/proc/locks`; `locked_graphs_name_the_holding_process` failed ~1 in 10
+  `context-daemon` lib runs, 0 in 40 after).
+- `cargo build --all-targets` green; gate (`-p context-api -p
+  context-daemon -p context-cli -p context-mcp -p context-http -p
+  context-read -p context-search -p context-insert -p context-trace`):
+  44 test binaries, 758 passed, 0 failed, 11 ignored, 58 s wall.
+- Time budget exceeded before any step (not caused by a step):
+  `context-search` `tests::exhaustive::{composite_queries_equal_atom_queries
+  11.2 s, atom_queries_match_brute_force 6.6 s, queue_pop_order_is_pinned
+  5.6 s}`, `context-read` `tests::steps::small_inputs_follow_rule_s_prime`
+  6.3 s; at the limit: `context-cli`
+  `backend::tests::observed_remote_requests_get_fresh_ids` 1.98 s (F1).
+  `deeply_nested_reads_do_not_overflow` now 1.0 s.
+- `oracle_speedup` (reader, default budget): `periodic/abc^n_x/128`
+  7.63 ms, `random/k4/1024` 69.0 ms, `multi/k4_len64/64` 155.6 ms; full
+  table in `target/bench-results/oracle_speedup-baseline.csv` (local).
+
 | Step | Commits | Reviews and timings |
 |------|---------|---------------------|
