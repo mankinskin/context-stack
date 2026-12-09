@@ -333,6 +333,9 @@ impl Inner {
                     .map_or(Duration::ZERO, |(_, eta)| eta);
                 eta.max(drain).saturating_add(ticket.work.estimate(&models))
             });
+            // An exclusive request also waits for the running queries.
+            let eta = graph.drain_for(access, me, now)
+                .map_or(eta, |(_, drain)| eta.max(drain));
             let holder = match writer {
                 Some(run) => Some(holder_of(tenants, run.tenant, run.request)),
                 None => ahead

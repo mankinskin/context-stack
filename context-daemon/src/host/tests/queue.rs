@@ -160,7 +160,7 @@ fn blocked_close_has_estimates_behind_a_write_and_a_search() {
         });
         let writer_wait = events.wait_for(|e| !waits(e).is_empty());
         let [(reason, _, eta, holder)] = waits(&writer_wait).try_into().unwrap();
-        assert_eq!((reason, eta), (WaitReason::WriterQueue, Some(6_000)));
+        assert_eq!((reason, eta), (WaitReason::WriterQueue, Some(8_000)));
         assert_eq!(holder.unwrap().request, Some(1));
         drop(write);
 
