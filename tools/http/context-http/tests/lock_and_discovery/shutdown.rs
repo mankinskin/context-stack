@@ -104,7 +104,7 @@ async fn shutdown_finishes_queued_websocket_writes_before_saving() {
         request["id"] = id.into();
         Message::Text(request.to_string().into())
     };
-    ws.send(send(1, &corpus(6000))).await.unwrap();
+    ws.send(send(1, &corpus(1500))).await.unwrap();
     sock.status_until(WAIT, |s| graph(s, "g").is_some_and(|g| !g["running"].is_null())).await;
     ws.send(send(2, "the queued write")).await.unwrap();
     sock.status_until(WAIT, |s| graph(s, "g").is_some_and(|g| g["queue"].as_array().unwrap().len() == 1))

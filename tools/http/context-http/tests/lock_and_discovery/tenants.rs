@@ -69,7 +69,7 @@ async fn status_wait_events_and_the_write_limit() {
 
     let long = {
         let sock = sock.clone();
-        tokio::spawn(async move { sock.execute(Some(&blocker), read("g", &corpus(6000))).await })
+        tokio::spawn(async move { sock.execute(Some(&blocker), read("g", &corpus(1500))).await })
     };
     let running = |s: &Value| {
         graph(s, "g").is_some_and(|g| g["running"]["public_id"] == blocker_id.as_str())
