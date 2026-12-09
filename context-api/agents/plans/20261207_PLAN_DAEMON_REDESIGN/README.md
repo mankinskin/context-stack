@@ -15,6 +15,7 @@ Phase 1 (§6) ·
 | [01_CRATES.md](01_CRATES.md) | Crate roles: `context-daemon`, pure clients, no in-process mode, one request per read |
 | [02_PROGRESS.md](02_PROGRESS.md) | Cost models, the `progress` event, blocking, display |
 | [03_STEPS.md](03_STEPS.md) | Steps with files, tests and verification; delegation; results |
+| [04_WORK_REWORK.md](04_WORK_REWORK.md) | Rework of step 4.2 before acceptance: functional core, one estimator (extends 4.3), behaviour tests, fast tests |
 
 ## 1. Goal
 

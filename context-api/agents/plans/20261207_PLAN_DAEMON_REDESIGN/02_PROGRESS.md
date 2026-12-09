@@ -67,19 +67,36 @@ struct Work { phases: Vec<(Phase, Kind, Size)> }   // built at admission
   | Kind | Phase | x |
   |------|-------|---|
   | Load, Save | loading, saving | graph file bytes |
+  | Resolve | resolving (internal only) | UTF-8 input bytes, including file bytes |
   | Read | reading | chars of the item (the curve restarts per item, D8); the request's items are summed |
   | Search | running | query chars (graph size is constant per graph) |
   | Vertex, Render, Info, Inputs, List | running | the requested size (`limit`, depth, …) where the command has one, else 1 |
-  | New, Delete, Open, Close | running/saving | 1 (moving average) |
+  | New, Delete, Open, Close, Create, ReadCreate | running/saving | 1 (moving average) |
 
 - **Live refinement of a read:** during an item, the current item's
   remaining time comes from the item's own checkpoints (today's
   log-spaced checkpoints and extrapolation limit of 5×), and the curve of
   the graph is updated when the item ends.
-- **Defaults:** constants in `work/defaults.rs` per kind, measured once on
-  the oracle fixtures and documented with the measurement; later replaced
-  by functions derived from records and the algorithms' complexity
-  (README §6).
+- **Pre-item resolution:** `Read` resolves and splits after any load;
+  `Create` resolves and splits before graph creation. The internal resolving
+  phase ends when resolution succeeds, and creation ends when the slot is
+  created. Input byte sizes provide the initial resolution estimate; actual
+  resolved bytes and elapsed time train it only on successful requests.
+  `Create` and missing-graph `ReadCreate` have separate models: the latter
+  also saves an empty graph during creation.
+  A new graph's final save size starts with a rough estimate from request
+  bytes and is refined with actual resolved bytes. Existing graphs use the
+  known file size; a `Create` overwrite instead estimates its replacement.
+  Until an item starts, no elapsed time is deducted from reader work; after
+  `Items`, the reader's actual item sizes replace the admission estimates.
+  Refine the rough initial resolution estimate using signals from actual
+  resolution, without duplicating the splitting algorithm.
+  Empty inputs do not train a size-based curve. These internal boundaries
+  produce no new public events before 5.1.
+- **Defaults:** constants in `work/defaults.rs` per kind. Measured
+  bootstraps, their boundaries and limitations, and remaining unmeasured
+  values are documented in 03 §5; later replace them with functions derived
+  from records and the algorithms' complexity (README §6).
 - **`WorkTracker`**, one per admitted request: phases, current phase with
   start time and amount done, `remaining(now)`.
 - **Blocked estimates (4.3):** behind a writer = the writer's

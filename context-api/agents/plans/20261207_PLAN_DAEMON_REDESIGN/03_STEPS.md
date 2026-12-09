@@ -38,6 +38,9 @@ Phase 1 (moves, no behaviour change)
   time. 4.1–4.4 do not change the protocol: until 5.1 the daemon still
   sends today's events, with estimates from the models, so every commit
   between the phases works.
+- **4.2 rework:** before 4.2 is accepted, its uncommitted work is
+  reworked by [04_WORK_REWORK.md](04_WORK_REWORK.md) (R0–R9); R7 replaces
+  4.3 with an extended scope (removes `Rates`/`Cost` from the daemon).
 - **Phase 5** introduces the `progress` event (D19: chars for `reading`,
   bytes for `loading`/`saving`) and moves the clients to it.
 
@@ -114,6 +117,125 @@ tests, folders per concern, one implementation of shared logic).
 | 3.3 | 5ca2df1 | Agent blocked by a content policy before finishing; finished directly (two tests still expected rounded values: MCP `messages`, daemon `queued_reads_wait…` now ±1 s). Code review: rounding also throttled the daemon's wait re-sends (≈2× more wait events with exact ETAs) → CLI line mode prints a wait again only when more than its estimate's value changed (test fails without it); the event rate itself is replaced in 5.1 (1 s interval). Gate twice 419 passed, 1 ignored |
 | 3.4 | 6fc31a8; tests df97a11 | Security review: one finding (MEDIUM, 8/10) — no total cap and the permission check after buffering all inputs → fixed: `--max-read-total` (default 1 GiB, checked sum) and `write` checked before the body (tests fail without the fix). Code review: (1) an older protocol-1 daemon would store the framed body as one text — accepted under D20 (all binaries the same build); (2) reads with > 10 000 inputs or a header > 1 MiB now fail where `/v1/execute` took them — no fallback by decision (open: raise the limits if needed). Flaky tests under load fixed (exact estimates, delayed lock release). Gate four times 425 passed, 1 ignored |
 | 4.1 | See commit containing this row | Code review: no findings. Reader signals cover the actual split, empty items, character counts and saving; the adapter preserves the existing event sequence and 100 ms throttling. Five-crate gate: 429 passed, 1 ignored; `cargo build -j 4 --all-targets` passed. |
+| 4.2 | Uncommitted work in progress | Cost models and trackers are implemented but not accepted. An initial calibration measured 1,265 whole calls, not isolated phases. Instrumented phase measurements then exposed substantial errors in several provisional defaults: validation of a 2,681-byte graph took about 0.55 ms while its original default predicted 53.62 s. A wider fixture-derived experiment verified graph exports against the oracle and measured files from 1,308 to 160,783 bytes. Fitting one graph shape produced up to 102%/178%/150% errors for load/validate/export on separate holdout shapes; save and composite import held out better within the tested range. The experiments used a debug build on one machine with warm OS caches and do not establish large-graph, release-build, or unknown-size behavior. Provisional validate/export/import defaults now use the measured fits instead of the original orders-of-magnitude errors; they are not accepted as generally calibrated. A fix counts down the current read item's estimate between character signals and reanchors it on new progress. Review found that a stale loaded-state snapshot could omit a load; query and writer admission now reconcile it against the graph state, with a targeted regression. Input resolution and missing-graph creation are tracked separately from reader work. The five-crate gate passed 454 tests, 1 ignored, and `cargo build -j 4 --all-targets` passed. Complete calibration and review before committing or starting 4.3. |
+
+The provisional byte-model fits used least squares of log time against log
+size, training on three instances each of 1, 4, 16 and 64 disjoint,
+character-renamed copies of the `deep_rotations` fixture corpus. Separate
+`deep_chains` and `deep_thue_morse` copies at 2, 8 and 32 groups were
+holdouts. Validate and export time the session operation; import is the
+composite session operation including graph creation and two saves, not
+decode alone. Holdout median/p90/max absolute percentage errors were
+27.3/173.6/177.5% for validate, 24.8/147.8/149.8% for export and
+22.8/44.3/48.5% for composite import. These small, disjoint-component
+graphs do not characterize larger or differently shaped workloads.
+
+The pre-item resolution issue is addressed in the uncommitted 4.2 work:
+file/text resolution and splitting have a separate byte-based estimate and
+actual boundaries, distinct from graph creation and per-item reading.
+The resolution default is a provisional measured fit; file size hints can
+change before files are read, and split-specific costs are not modeled.
+Review also found that `Read { create: true }` omitted graph creation; the
+missing-graph path now estimates and records it, with a focused regression.
+
+Resolution calibration on fixture-derived text and files from 456 to 933,888
+bytes found that a single byte-only curve had 118% median and 10,132% maximum
+absolute percentage error on separate holdout shapes, versus 868% and
+116,951% for the prior provisional curve. Around 250 KiB, line splitting
+differed by over 400 times between fragmented and long-line inputs. These
+are isolated resolution measurements in a debug build on one machine; the
+byte-only model cannot distinguish those inputs at admission. The user chose
+the measured curve as a rough bootstrap, refined from real resolution signals
+without duplicating splitting. The five-crate gate passed 460 tests, 1
+ignored. Long scans between split callbacks can still lack intermediate
+signals, and file reading and splitting have approximate weights. Review
+also found a queued-delete race in create-on-read accounting; the fix
+rechecks graph metadata after admission and has focused regressions for both
+missing-to-present and present-to-missing transitions. Review found no
+significant issues in that fix; its five-crate gate passed 463 tests,
+1 ignored, and the all-target build passed. Those results predate the
+subsequent bootstrap-default revision.
+
+#### 4.2 bootstrap measurements
+
+These are rough startup estimates, not accuracy guarantees. `t = c·x^p`
+uses seconds and the units below. The per-graph model replaces the bootstrap
+as it observes successful work; a zero-size estimate remains zero. Existing
+other unknown-size priors are unchanged and **not measured**.
+
+| Kind | x | c | p | Source and boundary |
+|---|---|---:|---:|---|
+| Load | graph bytes | 3.98632e-7 | .94823 | `session.load` |
+| Save | graph bytes | 2.22088e-4 | .31275 | `OpenGraph::save` including encode and atomic write; excludes surrounding phase bookkeeping |
+| Resolve | input UTF-8 bytes | 1.00675e-6 | .631453 | Resolving-to-Resolved tracker signals |
+| Read | item chars | 2.0794e-4 | 1 | recorded 1M-char read trace, 207.939 s |
+| Validate | graph bytes | 4.88785e-7 | .88008 | session operation |
+| Export | graph bytes | 5.24170e-7 | .91102 | interchange-v3 session operation |
+| Import | input document/base64 bytes | 4.22660e-5 | .65041 | interchange-v3 **composite** session operation including graph creation and two saves, not decode alone |
+| Search | query chars | 3.15857e-4 | 0 | session operation |
+| Vertex | 1 | 3.06074e-4 | 0 | session operation |
+| Render | requested depth, else 1 | 2.87439e-4 | 0 | JSON session operation, no depth specified |
+| Inputs | 1 | 1.90475e-4 | 0 | session operation |
+| Info | 1 | 2.06503e-4 | 0 | session operation |
+| List | 1 | 3.23629e-4 | 0 | session operation and tracker bookkeeping, one graph |
+| New | 1 | 3.39211e-3 | 0 | **composite** session operation, including initial save |
+| Delete | 1 | 3.71734e-4 | 0 | session operation |
+| Open | 1 | 4.944e-6 | 0 | warm shared-lease grant |
+| Close | 1 | 3.02365e-5 | 0 | clean unload without save |
+| ListLogs | 1 | 1.80230e-3 | 0 | session operation |
+| GetLog | 1 | 5.84847e-4 | 0 | session operation |
+| QueryLog | query bytes | 3.47124e-3 | 0 | session operation, jq `.` |
+| AnalyzeLog | 1 | 5.81896e-4 | 0 | session operation |
+| SearchLogs | query bytes | 9.64575e-3 | 0 | session operation, jq `.` |
+| DeleteLog | 1 | 3.06407e-4 | 0 | session operation |
+| DeleteLogs | 1 | 3.31238e-4 | 0 | session operation |
+| Create | 1 | 1.19294e-4 | 0 | post-resolution `Command::Create` unsaved slot creation |
+| ReadCreate | 1 | 2.68806e-3 | 0 | post-resolution create-on-read, including an initial empty-graph save |
+
+Load, Save, Validate, Export and composite Import use the log-space
+fits and separate graph-shape holdouts described above. Save measured
+`OpenGraph::save`, not the complete signal-to-guard interval, and its
+actual output bytes can differ from the admission-time size. Load's
+holdout median/p90/max error was 37.6/99.4/101.5%; Save's was
+12.1/30.7/32.7%. Their byte range was 1,308–160,783; the old-size
+estimate, storage latency, graph shape and larger inputs remain important.
+
+The constant-time bootstraps were computed from the first isolated phase
+run on the `two_chars` and `deep_rotations` oracle fixtures: median of
+per-graph medians over five graph instances per fixture, with ten query
+repetitions per graph where applicable. `deep_chains` on a second run was
+a separate fixture holdout. Search used queries of 2 and 7 chars; Render
+used default depth and List one graph. The log kinds used only one
+`deep_rotations` graph with three ~3 KiB harness-instrumented trace files
+and 10 samples per kind (5 for DeleteLogs); their second-run repetition
+is not an independent workload. `p=0` is a constant-size bootstrap,
+**not** evidence that changing a query, depth or log size has zero cost.
+The session operation samples exclude Host admission; the New composite
+sample also includes nested save-probe logging overhead.
+
+All measurements are development-build, single-machine, sequential and
+warm-cache; tiny samples and repeated shapes are correlated. No native
+import/export, exclusive lease, dirty close, large logs, varied query
+shapes, or representative large/release workloads were calibrated. Create
+and ReadCreate use separate successful post-resolution phase measurements:
+the means of 12 disjoint `deep_rotations` training graphs per path, with
+independent fixture-shape holdouts yielding median/p90/max errors of
+9.84/17.63/35.86% and 7.01/16.14/23.60%, respectively. ReadCreate includes
+an initial empty-graph save, unlike Create. Resolve's single byte curve has 118%
+median and 10,132% maximum holdout error; the recorded read trace was not
+repeated here. These limitations apply even to measured bootstraps; none is
+a general-purpose calibration. After the bootstrap, Create-path and
+new-graph save-size revisions, the five-crate gate passed 467 tests with
+1 ignored, and `cargo build -j 4 --all-targets` passed.
+
+For new graphs, estimated final save bytes use the provisional median
+training ratio of 17.2038 bytes per input byte, with an unmeasured 211-byte
+empty-input floor. The request-byte estimate is refined after input
+resolution; existing graph reads retain the known file size, whereas
+`Create` estimates its replacement even when overwriting. On the separate
+fixture holdouts the ratio had 75.69% median and 281.77% maximum size
+error. This is a rough bootstrap, not a bound or a general graph-growth
+model; empty and file inputs were not calibrated by that experiment.
 
 ### Phase 3 live check (2026-12-08)
 
