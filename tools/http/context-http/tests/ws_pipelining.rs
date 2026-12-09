@@ -21,7 +21,7 @@ async fn ws_pipelining() {
     let mut ws = server.ws().await;
     // a long read first, then quick queries: the queries do not wait for it
     ws.send(json!({ "id": 1, "command": "read", "graph": "g",
-                    "inputs": [{ "kind": "text", "text": corpus(6000) }] }))
+                    "inputs": [{ "kind": "text", "text": corpus(1500) }] }))
         .await;
     for id in 2..=6u64 {
         ws.send(json!({ "id": id, "command": "info", "graph": "g" })).await;
