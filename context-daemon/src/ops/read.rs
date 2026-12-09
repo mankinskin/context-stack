@@ -2,7 +2,10 @@
 
 use std::{
     fs,
-    io::{ErrorKind, Read},
+    io::{
+        ErrorKind,
+        Read,
+    },
     path::{
         Path,
         PathBuf,
@@ -170,7 +173,6 @@ fn check_file(
             root.display()
         )));
     }
-
     Ok(full)
 }
 

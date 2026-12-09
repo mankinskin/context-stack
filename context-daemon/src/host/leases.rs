@@ -24,7 +24,11 @@ use super::{
     },
     wait::assert_not_in_sink,
 };
-use crate::work::{Kind, Phase, Work};
+use crate::work::{
+    Kind,
+    Phase,
+    Work,
+};
 use context_api::{
     control::{
         Control,

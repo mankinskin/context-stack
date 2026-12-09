@@ -1,12 +1,21 @@
-use std::{fs, io::ErrorKind};
+use std::{
+    fs,
+    io::ErrorKind,
+};
 
-use super::{Inner, state::GraphKey};
+use super::{
+    Inner,
+    state::GraphKey,
+};
 use crate::{
     ops::read::file_input_size,
     session::SaveMode,
     work::WorkContext,
 };
-use context_api::{command::Command, error::ApiError};
+use context_api::{
+    command::Command,
+    error::ApiError,
+};
 
 impl Inner {
     pub(super) fn work_context(

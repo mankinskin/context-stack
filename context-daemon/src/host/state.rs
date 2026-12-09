@@ -2,26 +2,47 @@
 //! with their running requests and queues.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{
+        HashMap,
+        VecDeque,
+    },
     fs,
     path::PathBuf,
-    time::{Duration, Instant},
+    time::{
+        Duration,
+        Instant,
+    },
 };
 
 use super::{
     TenantId,
     clock::HostTiming,
-    cost::{Access, Cost, Rates},
+    cost::{
+        Access,
+        Cost,
+        Rates,
+    },
     wait::Pending,
 };
 use context_api::{
-    control::{LeaseMode, TenantKind, WaitHolder},
+    control::{
+        LeaseMode,
+        TenantKind,
+        WaitHolder,
+    },
     event::EventSink,
-    progress::{ProgressTracker, ReadPlan},
+    progress::{
+        ProgressTracker,
+        ReadPlan,
+    },
 };
 
 use crate::store::GraphLocation;
-use crate::work::{Models, Work, WorkTracker};
+use crate::work::{
+    Models,
+    Work,
+    WorkTracker,
+};
 
 pub(super) struct Tenant {
     pub(super) secret: String,
@@ -36,7 +57,11 @@ pub(super) struct Tenant {
 }
 
 impl Tenant {
-    pub(super) fn alive(&self, now: Instant, timing: &HostTiming) -> bool {
+    pub(super) fn alive(
+        &self,
+        now: Instant,
+        timing: &HostTiming,
+    ) -> bool {
         !self.channels.is_empty()
             || self.active > 0
             || now.saturating_duration_since(self.last_active) < timing.lease_idle
@@ -57,7 +82,11 @@ pub(super) struct Lease {
 }
 
 impl Lease {
-    pub(super) fn new(mode: LeaseMode, pinned: bool, now: Instant) -> Self {
+    pub(super) fn new(
+        mode: LeaseMode,
+        pinned: bool,
+        now: Instant,
+    ) -> Self {
         Self {
             mode,
             pinned,
@@ -78,7 +107,11 @@ impl Lease {
     /// Time left before the lease ends if its holder stays idle: the
     /// earlier of the idle limit of its kind (none for a pinned shared
     /// lease) and its expiry.
-    pub(super) fn expires_in(&self, now: Instant, timing: &HostTiming) -> Option<Duration> {
+    pub(super) fn expires_in(
+        &self,
+        now: Instant,
+        timing: &HostTiming,
+    ) -> Option<Duration> {
         let idle = now.saturating_duration_since(self.last_used);
         let by_idle = match (self.mode, self.pinned) {
             (LeaseMode::Exclusive, _) => Some(timing.exclusive_idle.saturating_sub(idle)),
@@ -94,7 +127,11 @@ impl Lease {
 
     /// Whether the lease still holds; a holder with a running or queued
     /// request on the graph keeps every lease (checked by the caller).
-    pub(super) fn valid(&self, now: Instant, timing: &HostTiming) -> bool {
+    pub(super) fn valid(
+        &self,
+        now: Instant,
+        timing: &HostTiming,
+    ) -> bool {
         if self.expiry().is_some_and(|at| now >= at) {
             return false;
         }
@@ -168,9 +205,7 @@ pub(super) struct GraphKey {
 
 impl GraphKey {
     pub(super) fn file_size(&self) -> u64 {
-        fs::metadata(&self.location.path)
-            .map(|m| m.len())
-            .unwrap_or(0)
+        fs::metadata(&self.location.path).map(|m| m.len()).unwrap_or(0)
     }
 }
 
@@ -194,7 +229,10 @@ pub(super) struct Graph {
 }
 
 impl Graph {
-    pub(super) fn new(key: &GraphKey, now: Instant) -> Self {
+    pub(super) fn new(
+        key: &GraphKey,
+        now: Instant,
+    ) -> Self {
         Self {
             key: key.clone(),
             loaded: false,
@@ -224,12 +262,18 @@ impl Graph {
             && !self.unloading
     }
 
-    pub(super) fn run_mut(&mut self, id: u64) -> Option<&mut Running> {
+    pub(super) fn run_mut(
+        &mut self,
+        id: u64,
+    ) -> Option<&mut Running> {
         self.running.iter_mut().find(|run| run.id == id)
     }
 
     /// The tenant other than `me` holding an exclusive lease.
-    pub(super) fn exclusive_holder(&self, me: Option<TenantId>) -> Option<(TenantId, Lease)> {
+    pub(super) fn exclusive_holder(
+        &self,
+        me: Option<TenantId>,
+    ) -> Option<(TenantId, Lease)> {
         self.leases
             .iter()
             .find(|(tenant, lease)| lease.mode == LeaseMode::Exclusive && Some(**tenant) != me)
@@ -267,11 +311,7 @@ impl Graph {
                 .writer
                 .and_then(|id| self.running.iter().find(|run| run.id == id))
                 .is_some_and(|run| run.tenant == Some(holder));
-            return if writes {
-                self.writer_estimate(now, rates, file_size).0
-            } else {
-                None
-            };
+            return if writes { self.writer_estimate(now, rates, file_size).0 } else { None };
         }
         lease.expires_in(now, timing)
     }
@@ -287,11 +327,7 @@ impl Graph {
             .writer
             .and_then(|id| self.running.iter().find(|run| run.id == id))
             .is_some_and(|run| run.access == Access::Close);
-        let before = if closing_runs {
-            Some(Duration::ZERO)
-        } else {
-            self.writer_estimate(now, rates, file_size).0
-        };
+        let before = if closing_runs { Some(Duration::ZERO) } else { self.writer_estimate(now, rates, file_size).0 };
         let save = Cost::Save.estimate(rates, None, file_size);
         before.zip(save).map(|(a, b)| a + b)
     }
@@ -299,11 +335,7 @@ impl Graph {
     /// Tenant and request of the draining or running close.
     pub(super) fn closer(&self) -> Option<(Option<TenantId>, Option<u64>)> {
         let closing = self.closing?;
-        let queued = self
-            .queue
-            .iter()
-            .find(|ticket| ticket.id == closing)
-            .map(|t| (t.tenant, t.request));
+        let queued = self.queue.iter().find(|ticket| ticket.id == closing).map(|t| (t.tenant, t.request));
         queued.or_else(|| {
             self.running
                 .iter()
@@ -313,7 +345,10 @@ impl Graph {
     }
 
     /// Remove a ticket that will not run, and the close it started.
-    pub(super) fn remove_ticket(&mut self, ticket: u64) {
+    pub(super) fn remove_ticket(
+        &mut self,
+        ticket: u64,
+    ) {
         self.queue.retain(|t| t.id != ticket);
         if self.closing == Some(ticket) {
             self.closing = None;
@@ -364,7 +399,10 @@ pub(super) fn millis(duration: Duration) -> u64 {
 }
 
 /// The id of a running request of `tenant` on the graph.
-pub(super) fn running_request(graph: &Graph, tenant: TenantId) -> Option<u64> {
+pub(super) fn running_request(
+    graph: &Graph,
+    tenant: TenantId,
+) -> Option<u64> {
     graph
         .running
         .iter()

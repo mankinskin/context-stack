@@ -1,19 +1,51 @@
 //! Admission of queries and of writes through the graph's FIFO queue.
 
-use crate::work::{Work, WorkTracker};
-use std::{path::PathBuf, time::Instant};
+use std::{
+    path::PathBuf,
+    time::Instant,
+};
+
+use crate::work::{
+    Work,
+    WorkTracker,
+};
 
 use super::{
-    ExecOptions, Inner, TenantId,
-    cost::{Access, Cost},
+    ExecOptions,
+    Inner,
+    TenantId,
+    cost::{
+        Access,
+        Cost,
+    },
     guards::Admission,
-    state::{Graph, GraphKey, Lease, Running, State, Ticket, holder_of, millis, running_request},
-    wait::{Pending, Step, Waiter},
+    state::{
+        Graph,
+        GraphKey,
+        Lease,
+        Running,
+        State,
+        Ticket,
+        holder_of,
+        millis,
+        running_request,
+    },
+    wait::{
+        Pending,
+        Step,
+        Waiter,
+    },
 };
 use context_api::{
-    control::{LeaseMode, WaitReason},
+    control::{
+        LeaseMode,
+        WaitReason,
+    },
     error::ApiError,
-    progress::{ProgressTracker, ReadPlan},
+    progress::{
+        ProgressTracker,
+        ReadPlan,
+    },
 };
 
 /// What a query admission does with the caller's lease.
@@ -38,13 +70,7 @@ impl Inner {
         let path = key.location.path.clone();
         let file_size = key.file_size();
         let mut waiter = Waiter::new(self, key, tenant, request, opts);
-        let admission = Admission::new(
-            self,
-            key,
-            tenant,
-            None,
-            matches!(action, LeaseAction::Pin(_)),
-        );
+        let admission = Admission::new(self, key, tenant, None, matches!(action, LeaseAction::Pin(_)));
         let mut action = Some(action);
         self.wait_until(
             &mut waiter,
@@ -58,9 +84,7 @@ impl Inner {
                     graphs,
                     ..
                 } = state;
-                let graph = graphs
-                    .entry(path.clone())
-                    .or_insert_with(|| Graph::new(key, now));
+                let graph = graphs.entry(path.clone()).or_insert_with(|| Graph::new(key, now));
                 if graph.closing.is_some() {
                     return Step::Fail(ApiError::Closed {
                         graph: graph.name().to_string(),
@@ -121,15 +145,15 @@ impl Inner {
                     match action.take() {
                         Some(LeaseAction::Pin(lease)) => {
                             replaced = graph.leases.insert(tenant, lease);
-                        }
+                        },
                         Some(LeaseAction::Implicit) => {
                             graph
                                 .leases
                                 .entry(tenant)
                                 .or_insert(Lease::new(LeaseMode::Shared, false, now))
                                 .last_used = now;
-                        }
-                        _ => {}
+                        },
+                        _ => {},
                     }
                 }
                 let mut request_work = work.clone().unwrap_or_else(|| {
@@ -196,10 +220,7 @@ impl Inner {
             let id = state.next_id();
             let since = self.clock.unix_ms();
             let rates = state.rates.get(&path).copied().unwrap_or_default();
-            let graph = state
-                .graphs
-                .entry(path.clone())
-                .or_insert_with(|| Graph::new(key, now));
+            let graph = state.graphs.entry(path.clone()).or_insert_with(|| Graph::new(key, now));
             if graph.closing.is_some() {
                 return Err(ApiError::Closed {
                     graph: graph.name().to_string(),
@@ -259,9 +280,7 @@ impl Inner {
             graphs,
             ..
         } = state;
-        let graph = graphs
-            .get_mut(path)
-            .expect("a queued ticket keeps its graph");
+        let graph = graphs.get_mut(path).expect("a queued ticket keeps its graph");
         let index = graph
             .queue
             .iter()
@@ -280,32 +299,22 @@ impl Inner {
         }
         if graph.closing.is_some() && !holds_close {
             // It fails if the close commits, and goes on if the close fails.
-            let holder = graph
-                .closer()
-                .map(|(tenant, request)| holder_of(tenants, tenant, request));
+            let holder = graph.closer().map(|(tenant, request)| holder_of(tenants, tenant, request));
             let eta = graph.close_estimate(now, &rates, file_size);
-            return self.pending(
-                graph,
-                index,
-                Pending {
-                    reason: WaitReason::Closing,
-                    holder,
-                    position: 0,
-                    eta,
-                },
-            );
+            return self.pending(graph, index, Pending {
+                reason: WaitReason::Closing,
+                holder,
+                position: 0,
+                eta,
+            });
         }
         if graph.unloading {
-            return self.pending(
-                graph,
-                index,
-                Pending {
-                    reason: WaitReason::Closing,
-                    holder: None,
-                    position: 0,
-                    eta: Cost::Save.estimate(&rates, None, file_size),
-                },
-            );
+            return self.pending(graph, index, Pending {
+                reason: WaitReason::Closing,
+                holder: None,
+                position: 0,
+                eta: Cost::Save.estimate(&rates, None, file_size),
+            });
         }
         if let Some((holder, lease)) = graph.exclusive_holder(me) {
             let eta = graph.lease_estimate(holder, &lease, now, timing, &rates, file_size);
@@ -318,16 +327,12 @@ impl Inner {
                     reason: Some(WaitReason::ExclusiveLease),
                 });
             }
-            return self.pending(
-                graph,
-                index,
-                Pending {
-                    reason: WaitReason::ExclusiveLease,
-                    holder: Some(holder),
-                    position: 0,
-                    eta,
-                },
-            );
+            return self.pending(graph, index, Pending {
+                reason: WaitReason::ExclusiveLease,
+                holder: Some(holder),
+                position: 0,
+                eta,
+            });
         }
         // Tickets ahead that wait for another tenant's exclusive lease do
         // not hold this one up.
@@ -350,16 +355,12 @@ impl Inner {
                     .first()
                     .map(|&i| holder_of(tenants, graph.queue[i].tenant, graph.queue[i].request)),
             };
-            return self.pending(
-                graph,
-                index,
-                Pending {
-                    reason: WaitReason::WriterQueue,
-                    holder,
-                    position: usize::from(graph.writer.is_some()) + ahead.len(),
-                    eta,
-                },
-            );
+            return self.pending(graph, index, Pending {
+                reason: WaitReason::WriterQueue,
+                holder,
+                position: usize::from(graph.writer.is_some()) + ahead.len(),
+                eta,
+            });
         }
         if access.exclusive() {
             if access == Access::Close && graph.closing.is_none() {
@@ -374,16 +375,12 @@ impl Inner {
                 .find(|run| access != Access::Upgrade || run.tenant.is_none() || run.tenant != me);
             if let Some(run) = blocking {
                 let holder = holder_of(tenants, run.tenant, run.request);
-                return self.pending(
-                    graph,
-                    index,
-                    Pending {
-                        reason: WaitReason::LeaseUpgrade,
-                        holder: Some(holder),
-                        position: 0,
-                        eta: None,
-                    },
-                );
+                return self.pending(graph, index, Pending {
+                    reason: WaitReason::LeaseUpgrade,
+                    holder: Some(holder),
+                    position: 0,
+                    eta: None,
+                });
             }
         }
         let mut ticket = graph.queue.remove(index).expect("index is valid");
@@ -392,7 +389,7 @@ impl Inner {
             (Cost::Chars(_), Some(plan)) => Some(ProgressTracker::new(now).with_plan(plan)),
             (Cost::Chars(_) | Cost::Unknown, None) if access == Access::Write => {
                 Some(ProgressTracker::new(now))
-            }
+            },
             _ => None,
         };
         let mut replaced = None;
@@ -422,7 +419,12 @@ impl Inner {
     }
 
     /// Record the wait of the ticket at `index` (for `status`).
-    fn pending<T>(&self, graph: &mut Graph, index: usize, pending: Pending) -> Step<T> {
+    fn pending<T>(
+        &self,
+        graph: &mut Graph,
+        index: usize,
+        pending: Pending,
+    ) -> Step<T> {
         graph.queue[index].pending = Some(pending.clone());
         Step::Wait(pending)
     }

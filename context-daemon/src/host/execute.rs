@@ -1,32 +1,84 @@
 //! Running graph commands: loading, observing reads, closing.
 
-use std::{sync::{Arc, Mutex}, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        Mutex,
+    },
+    time::Duration,
+};
 
 use super::{
-    Caller, ExecOptions, Host, Inner, TenantId,
+    Caller,
+    ExecOptions,
+    Host,
+    Inner,
+    TenantId,
     admission::LeaseAction,
-    cost::{Access, Cost},
-    guards::{Active, RunGuard},
+    cost::{
+        Access,
+        Cost,
+    },
+    guards::{
+        Active,
+        RunGuard,
+    },
     read_progress::ReadProgress,
-    state::{GraphKey, Lease, State, holder_of, millis},
-    wait::{Pending, Step, Waiter, assert_not_in_sink, emit},
+    state::{
+        GraphKey,
+        Lease,
+        State,
+        holder_of,
+        millis,
+    },
+    wait::{
+        Pending,
+        Step,
+        Waiter,
+        assert_not_in_sink,
+        emit,
+    },
 };
-use crate::ops::read::{ReadSignal, SignalSink};
-use crate::work::{Kind, Phase, Work};
 use context_api::{
-    command::{Command, CommandResult, Outcome, Request, Response},
-    control::{LeaseMode, WaitReason},
+    command::{
+        Command,
+        CommandResult,
+        Outcome,
+        Request,
+        Response,
+    },
+    control::{
+        LeaseMode,
+        WaitReason,
+    },
     error::ApiError,
-    event::{Event, EventSink},
+    event::{
+        Event,
+        EventSink,
+    },
     types::SaveReport,
     util::sync::lock,
+};
+use crate::ops::read::{
+    ReadSignal,
+    SignalSink,
+};
+use crate::work::{
+    Kind,
+    Phase,
+    Work,
 };
 
 impl Host {
     /// Run a graph command for `caller` under the lease rules: queries run
     /// concurrently, writes queue per graph, `close`, `delete` and
     /// overwrites are exclusive for the request.
-    pub fn execute(&self, caller: Caller, request: Request, opts: &ExecOptions) -> Response {
+    pub fn execute(
+        &self,
+        caller: Caller,
+        request: Request,
+        opts: &ExecOptions,
+    ) -> Response {
         assert_not_in_sink();
         let id = request.id;
         self.inner
@@ -80,11 +132,11 @@ impl Inner {
                             position: 0,
                             eta: Some(total.saturating_sub(now.saturating_duration_since(since))),
                         })
-                    }
+                    },
                     None => {
                         graph.loading = Some((run, now));
                         Step::Done(true)
-                    }
+                    },
                 }
             },
             |_| {},
@@ -94,11 +146,7 @@ impl Inner {
         }
         let start = self.clock.now();
         let result = self.session.load(&key.reference);
-        let seconds = self
-            .clock
-            .now()
-            .saturating_duration_since(start)
-            .as_secs_f64();
+        let seconds = self.clock.now().saturating_duration_since(start).as_secs_f64();
         let mut state = self.lock();
         if result.is_ok() && seconds > 0.0 && file_size > 0 {
             state.rates.entry(path.clone()).or_default().load = file_size as f64 / seconds;
@@ -150,11 +198,7 @@ impl Inner {
             inner.deliver(tenant, on_event.as_ref(), event);
             if let Event::ReadProgress { .. } = event {
                 let mut state = inner.lock();
-                if let Some(running) = state
-                    .graphs
-                    .get_mut(&path)
-                    .and_then(|graph| graph.run_mut(run))
-                {
+                if let Some(running) = state.graphs.get_mut(&path).and_then(|graph| graph.run_mut(run)) {
                     if let Some(tracker) = &mut running.tracker {
                         tracker.update(event, now);
                     }
@@ -167,25 +211,21 @@ impl Inner {
 
     /// Tell the tenants leasing the graph that a write or exclusive lease
     /// started.
-    pub(super) fn announce_busy(&self, key: &GraphKey, run: u64) {
+    pub(super) fn announce_busy(
+        &self,
+        key: &GraphKey,
+        run: u64,
+    ) {
         let file_size = key.file_size();
         let event = {
             let mut state = self.lock();
             let now = self.clock.now();
-            let rates = state
-                .rates
-                .get(&key.location.path)
-                .copied()
-                .unwrap_or_default();
+            let rates = state.rates.get(&key.location.path).copied().unwrap_or_default();
             let State {
                 tenants, graphs, ..
             } = &mut *state;
-            let Some(graph) = graphs.get_mut(&key.location.path) else {
-                return;
-            };
-            let Some(running) = graph.run_mut(run) else {
-                return;
-            };
+            let Some(graph) = graphs.get_mut(&key.location.path) else { return };
+            let Some(running) = graph.run_mut(run) else { return };
             let (eta, _) = running.estimate(now, &rates, file_size);
             let tenant = running.tenant;
             let event = Event::GraphBusy {
@@ -219,13 +259,10 @@ impl Inner {
         let work = Work::for_command_with_context(&request.command, context);
         if let Command::Close { save, .. } = request.command {
             let saved = self.close(tenant, &key, save, id, opts)?;
-            return Ok(Response::from_result(
-                id,
-                Ok(CommandResult::Closed {
-                    graph: key.location.name,
-                    saved,
-                }),
-            ));
+            return Ok(Response::from_result(id, Ok(CommandResult::Closed {
+                graph: key.location.name,
+                saved,
+            })));
         }
         let needs_load = matches!(
             request.command,
@@ -317,10 +354,7 @@ impl Inner {
             let mut state = self.lock();
             let now = self.clock.now();
             if let Some(graph) = state.graphs.get_mut(&key.location.path) {
-                graph
-                    .leases
-                    .entry(tenant)
-                    .or_insert(Lease::new(LeaseMode::Shared, false, now));
+                graph.leases.entry(tenant).or_insert(Lease::new(LeaseMode::Shared, false, now));
             }
         }
         self.announce_busy(&key, run);
@@ -384,7 +418,6 @@ impl Inner {
         guard.removed = delete && response.is_ok();
         Ok(response)
     }
-
     pub(super) fn close(
         &self,
         tenant: Option<TenantId>,

@@ -1,8 +1,17 @@
 use std::time::Instant;
 
 use super::Inner;
-use crate::work::{Kind, Work, WorkTracker};
-use context_api::command::{CommandResult, Outcome, Request, Response};
+use crate::work::{
+    Kind,
+    Work,
+    WorkTracker,
+};
+use context_api::command::{
+    CommandResult,
+    Outcome,
+    Request,
+    Response,
+};
 
 impl Inner {
     pub(super) fn execute_list(&self, request: Request) -> Response {
@@ -24,7 +33,11 @@ impl Inner {
         response
     }
 
-    pub(super) fn list_work_tracker(&self, work: Work, now: Instant) -> WorkTracker {
+    pub(super) fn list_work_tracker(
+        &self,
+        work: Work,
+        now: Instant,
+    ) -> WorkTracker {
         let store = self.session.store().dir().to_path_buf();
         let models = self.lock().models.get(&store).cloned().unwrap_or_default();
         WorkTracker::new(work, now, models)
@@ -46,7 +59,11 @@ impl Inner {
 #[cfg(test)]
 #[test]
 fn list_models_are_used_and_persisted_across_requests() {
-    use crate::work::{Kind, Models, Phase};
+    use crate::work::{
+        Kind,
+        Models,
+        Phase,
+    };
     use context_api::command::Command;
 
     let dir = tempfile::tempdir().unwrap();
@@ -87,7 +104,14 @@ fn list_models_are_used_and_persisted_across_requests() {
 #[cfg(test)]
 #[test]
 fn load_control_trains_only_when_it_actually_loads() {
-    use context_api::{command::Command, types::{Input, SavePolicy, Split}};
+    use context_api::{
+        command::Command,
+        types::{
+            Input,
+            SavePolicy,
+            Split,
+        },
+    };
 
     let dir = tempfile::tempdir().unwrap();
     let host = super::Host::new(

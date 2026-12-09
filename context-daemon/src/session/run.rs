@@ -19,7 +19,10 @@ use context_api::{
 
 use crate::{
     ops::self,
-    ops::read::{ReadSignal, SignalSink},
+    ops::read::{
+        ReadSignal,
+        SignalSink,
+    },
     store::OpenMode,
 };
 
