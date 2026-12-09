@@ -103,7 +103,7 @@ pub fn plan_read(
             return None;
         };
         let label = label.as_deref().unwrap_or("<text>");
-        split_each(label, text, split, |label, text| {
+        split_each(label, text, split, |label, text, _| {
             plan.inputs.push(PlannedInput {
                 label,
                 chars: text.chars().count(),

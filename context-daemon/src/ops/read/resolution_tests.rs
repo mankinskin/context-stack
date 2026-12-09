@@ -262,3 +262,84 @@ fn empty_files_and_text_do_not_create_resolution_work() {
         )));
     }
 }
+
+fn mixed_inputs(dir: &Path) -> Vec<Input> {
+    let path = dir.join("file");
+    fs::write(&path, "alpha\nβ\n\n  \ngamma\ndelta\r\n\r\nz").unwrap();
+    vec![
+        Input::Text {
+            text: "one\n\n two\nthree\n\n\nfour é".into(),
+            label: Some("t".into()),
+        },
+        Input::File {
+            path: path.display().to_string(),
+        },
+        Input::Text {
+            text: "\n \n".into(),
+            label: None,
+        },
+    ]
+}
+
+fn collect_signals(sink_signals: &Arc<Mutex<Vec<ReadSignal>>>) -> SignalSink {
+    let captured = sink_signals.clone();
+    Arc::new(move |signal| captured.lock().unwrap().push(signal.clone()))
+}
+
+#[test]
+fn items_are_identical_with_and_without_a_signal_sink() {
+    let dir = tempfile::tempdir().unwrap();
+    for split in [Split::None, Split::Lines, Split::Paragraphs] {
+        let inputs = mixed_inputs(dir.path());
+        let (plain, plain_bytes) =
+            resolve_inputs_counted(inputs.clone(), split, Some(dir.path()), None).unwrap();
+        let signals = Arc::new(Mutex::new(Vec::new()));
+        let sink = collect_signals(&signals);
+        let (observed, observed_bytes) = resolve_inputs_with_interval(
+            inputs,
+            split,
+            Some(dir.path()),
+            Some(&sink),
+            Duration::ZERO,
+        )
+        .unwrap();
+        assert_eq!(plain, observed);
+        assert_eq!(plain_bytes, observed_bytes);
+        assert!(!signals.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn progress_is_monotone_per_input_and_ends_at_its_size() {
+    let dir = tempfile::tempdir().unwrap();
+    for split in [Split::None, Split::Lines, Split::Paragraphs] {
+        let signals = Arc::new(Mutex::new(Vec::new()));
+        let sink = collect_signals(&signals);
+        resolve_inputs_with_interval(
+            mixed_inputs(dir.path()),
+            split,
+            Some(dir.path()),
+            Some(&sink),
+            Duration::ZERO,
+        )
+        .unwrap();
+        let mut last = [None; 3];
+        for signal in signals.lock().unwrap().iter() {
+            let ReadSignal::ResolutionProgress {
+                input,
+                size,
+                copied,
+                ..
+            } = *signal
+            else {
+                panic!("{signal:?}")
+            };
+            assert!(copied <= size);
+            assert!(last[input].is_none_or(|(_, previous)| copied >= previous));
+            last[input] = Some((size, copied));
+        }
+        for (size, copied) in last.map(Option::unwrap) {
+            assert_eq!(copied, size);
+        }
+    }
+}

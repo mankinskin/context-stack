@@ -2,8 +2,10 @@ use std::time::{Duration, Instant};
 
 use super::{ReadSignal, SignalSink};
 
-const COPY_CHUNK: usize = 64 * 1024;
-
+/// Resolution progress of one input at a time. A text input is one pass (the
+/// split); a file input is two (read, then split), so its total is twice its
+/// size and `done = bytes read + split offset`. The signal reports
+/// `copied = done * size / total`, which stays within `size` and is monotone.
 pub(super) struct ResolutionProgress<'a> {
     sink: &'a SignalSink,
     interval: Duration,
@@ -11,9 +13,9 @@ pub(super) struct ResolutionProgress<'a> {
     input: usize,
     completed: u64,
     size: u64,
-    copied: u64,
-    file_read: Option<u64>,
-    since_check: usize,
+    file: bool,
+    read: u64,
+    split: u64,
 }
 
 impl<'a> ResolutionProgress<'a> {
@@ -25,23 +27,35 @@ impl<'a> ResolutionProgress<'a> {
             input: 0,
             completed: 0,
             size: 0,
-            copied: 0,
-            file_read: None,
-            since_check: 0,
+            file: false,
+            read: 0,
+            split: 0,
         }
     }
 
-    pub(super) fn source(&mut self, input: usize, completed: u64, size: u64, file: bool) {
+    pub(super) fn source(
+        &mut self,
+        input: usize,
+        completed: u64,
+        size: u64,
+        file: bool,
+    ) {
         self.input = input;
         self.completed = completed;
         self.size = size;
-        self.copied = 0;
-        self.file_read = file.then_some(0);
+        self.file = file;
+        self.read = 0;
+        self.split = 0;
         self.maybe_emit();
     }
 
-    pub(super) fn file_read(&mut self, bytes: u64, finished: bool) {
-        self.file_read = Some(bytes);
+    pub(super) fn file_read(
+        &mut self,
+        bytes: u64,
+        finished: bool,
+    ) {
+        self.read = bytes;
+        // The file may differ from its metadata; the bytes read win.
         self.size = if finished {
             bytes
         } else {
@@ -50,44 +64,32 @@ impl<'a> ResolutionProgress<'a> {
         self.maybe_emit();
     }
 
-    pub(super) fn copy(&mut self, text: &str) -> String {
-        let mut result = String::with_capacity(text.len());
-        let mut start = 0;
-        while start < text.len() {
-            let mut end = start.saturating_add(COPY_CHUNK).min(text.len());
-            while !text.is_char_boundary(end) {
-                end -= 1;
-            }
-            result.push_str(&text[start..end]);
-            let bytes = end - start;
-            self.copied = self.copied.saturating_add(bytes as u64).min(self.size);
-            self.since_check = self.since_check.saturating_add(bytes);
-            if self.since_check >= COPY_CHUNK {
-                self.since_check = 0;
-                self.maybe_emit();
-            }
-            start = end;
-        }
-        result
+    /// The split has produced every item ending at or before `offset`.
+    pub(super) fn split_to(
+        &mut self,
+        offset: usize,
+    ) {
+        self.split = self.split.max(offset as u64);
+        self.maybe_emit();
     }
 
     pub(super) fn finish_source(&mut self) {
-        self.copied = self.size;
+        self.read = self.size;
+        self.split = self.size;
         self.maybe_emit();
     }
 
     fn maybe_emit(&mut self) {
         let now = Instant::now();
         if now.duration_since(self.last_emit) >= self.interval {
+            let passes = 1 + u128::from(self.file);
+            let done = self.split as u128 + if self.file { self.read as u128 } else { 0 };
+            let total = (self.size as u128 * passes).max(1);
             (self.sink)(&ReadSignal::ResolutionProgress {
                 input: self.input,
                 completed: self.completed,
                 size: self.size,
-                copied: self.file_read.map_or(self.copied, |read| {
-                    // File bytes pay for both I/O and splitting; neither pass
-                    // alone completes resolution of the source.
-                    ((read as u128 + self.copied as u128) / 2).min(self.size as u128) as u64
-                }),
+                copied: (done * self.size as u128 / total).min(self.size as u128) as u64,
             });
             self.last_emit = now;
         }

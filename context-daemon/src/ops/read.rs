@@ -192,16 +192,14 @@ fn split_into(
     items: &mut Vec<Item>,
     mut progress: Option<&mut ResolutionProgress<'_>>,
 ) {
-    split_each(label, text, split, |label, text| {
-        let text = if let Some(progress) = &mut progress {
-            progress.copy(text)
-        } else {
-            text.to_string()
-        };
+    split_each(label, text, split, |label, text, end| {
         items.push(Item {
             label,
-            text,
-        })
+            text: text.to_string(),
+        });
+        if let Some(progress) = &mut progress {
+            progress.split_to(end);
+        }
     });
 }
 
