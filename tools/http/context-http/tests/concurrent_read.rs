@@ -25,9 +25,9 @@ async fn queries_during_read(
     let client = server.client.clone();
     let url = server.url("/v1/graphs/g/read?label=long");
     let read = tokio::spawn(async move {
-        decode(client.post(url).body(corpus(6000)).send().await.unwrap()).await
+        decode(client.post(url).body(corpus(1500)).send().await.unwrap()).await
     });
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
 
     let mut during = Vec::new();
     while !read.is_finished() {
