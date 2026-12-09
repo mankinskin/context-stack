@@ -1,4 +1,4 @@
-//! Unloading, saving and closing the graphs of a [`Session`].
+//! Unloading, saving and closing the graphs of a [`Graphs`].
 
 use std::{
     sync::{
@@ -9,7 +9,7 @@ use std::{
     time::Instant,
 };
 
-use super::Session;
+use super::Graphs;
 use context_api::{
     error::ApiError,
     event::Event,
@@ -22,7 +22,7 @@ use crate::store::{
     OpenMode,
 };
 
-impl Session {
+impl Graphs {
     /// Lease mode with `idle_evict`: unload the graphs no command used for
     /// that long, saving dirty ones first (a failed save keeps the graph).
     /// Graphs a command is using stay. Returns the names unloaded.
@@ -32,7 +32,7 @@ impl Session {
         };
         let now = Instant::now();
         let candidates: Vec<_> = {
-            let mut graphs = lock(&self.graphs);
+            let mut graphs = lock(&self.loaded);
             let paths: Vec<_> = graphs
                 .iter()
                 .filter(|(_, slot)| {
@@ -58,7 +58,7 @@ impl Session {
             };
             if kept {
                 // Unless a load replaced it meanwhile.
-                lock(&self.graphs).entry(slot.location.path.clone()).or_insert(slot);
+                lock(&self.loaded).entry(slot.location.path.clone()).or_insert(slot);
             } else {
                 evicted.push(slot.location.name.clone());
             }
@@ -77,7 +77,7 @@ impl Session {
     /// to save stay open with their changes; they are returned by name with
     /// their errors.
     pub fn close_all(&self) -> Vec<(String, ApiError)> {
-        let slots: Vec<_> = lock(&self.graphs).values().cloned().collect();
+        let slots: Vec<_> = lock(&self.loaded).values().cloned().collect();
         let mut failed = Vec::new();
         for slot in slots {
             let saved = {
@@ -97,7 +97,7 @@ impl Session {
                 }
             };
             match saved {
-                Ok(()) => self.drop_slot(&slot),
+                Ok(()) => self.drop_loaded(&slot),
                 Err(err) => failed.push((slot.location.name.clone(), err)),
             }
         }
@@ -109,7 +109,7 @@ impl Session {
     /// graphs a mutating command holds (it saves them by its policy, or the
     /// next call does). Returns the graphs saved or failing to save.
     pub fn save_dirty(&self) -> Vec<(String, Result<SaveReport, ApiError>)> {
-        let slots: Vec<_> = lock(&self.graphs)
+        let slots: Vec<_> = lock(&self.loaded)
             .values()
             .filter(|slot| slot.dirty.load(Ordering::SeqCst))
             .cloned()
@@ -139,7 +139,7 @@ impl Session {
 
     /// Names of the graphs open in this session.
     pub fn open_graphs(&self) -> Vec<String> {
-        let mut names: Vec<_> = lock(&self.graphs)
+        let mut names: Vec<_> = lock(&self.loaded)
             .values()
             .map(|slot| slot.location.name.clone())
             .collect();
@@ -149,7 +149,7 @@ impl Session {
 
     /// Locations of the graphs open in this session.
     pub fn open_locations(&self) -> Vec<GraphLocation> {
-        let mut locations: Vec<_> = lock(&self.graphs)
+        let mut locations: Vec<_> = lock(&self.loaded)
             .values()
             .map(|slot| slot.location.clone())
             .collect();
@@ -162,8 +162,8 @@ impl Session {
         &self,
         location: &GraphLocation,
     ) -> bool {
-        // No clone of the slot: a clone would make `release_slot` see it as busy.
-        lock(&self.graphs).contains_key(&location.path)
+        // No clone of the slot: a clone would make `release` see it as busy.
+        lock(&self.loaded).contains_key(&location.path)
     }
 
     /// Vertices of a graph held in memory.
@@ -171,7 +171,7 @@ impl Session {
         &self,
         location: &GraphLocation,
     ) -> Option<usize> {
-        let graphs = lock(&self.graphs);
+        let graphs = lock(&self.loaded);
         graphs.get(&location.path).map(|slot| slot.graph.read().vertex_count())
     }
 
@@ -180,7 +180,7 @@ impl Session {
         &self,
         graph: &str,
     ) -> Result<(), ApiError> {
-        self.slot(graph, OpenMode::Shared).map(drop)
+        self.loaded(graph, OpenMode::Shared).map(drop)
     }
 
     /// Save a graph held in memory if `save` and dirty, then drop it and
@@ -192,7 +192,7 @@ impl Session {
         save: bool,
     ) -> Result<Option<SaveReport>, ApiError> {
         let location = self.store.resolve(graph)?;
-        let Some(slot) = self.open_slot(&location) else {
+        let Some(slot) = self.find_loaded(&location) else {
             return Ok(None);
         };
         let mut saved = None;
@@ -203,7 +203,7 @@ impl Session {
                 slot.publish(&open);
             }
         }
-        self.drop_slot(&slot);
+        self.drop_loaded(&slot);
         Ok(saved)
     }
 
@@ -212,7 +212,7 @@ impl Session {
         graph: &str,
     ) {
         if let Ok(location) = self.store.resolve(graph) {
-            lock(&self.graphs).remove(&location.path);
+            lock(&self.loaded).remove(&location.path);
         }
     }
 }

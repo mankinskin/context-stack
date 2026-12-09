@@ -6,10 +6,10 @@ fn resolution_boundaries_follow_real_read_and_create_operations() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("input");
     std::fs::write(&path, "é\nx\n").unwrap();
-    let mut config = SessionConfig::new(dir.path());
+    let mut config = GraphsConfig::new(dir.path());
     config.keep_open = true;
     config.allow_fs = Some(dir.path().to_path_buf());
-    let session = Session::new(config);
+    let session = Graphs::new(config);
     for create in [true, false] {
         let inputs = vec![
             Input::File {

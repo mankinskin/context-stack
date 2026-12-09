@@ -21,8 +21,8 @@ use context_api::{
     },
 };
 use context_daemon::{
-    Session,
-    SessionConfig,
+    Graphs,
+    GraphsConfig,
     store::{
         GraphStore,
         OpenMode,

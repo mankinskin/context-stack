@@ -174,7 +174,7 @@ impl Inner {
         let Some(tenant) = tenant else { return };
         let sinks: Vec<EventSink> = self
             .lock()
-            .tenants
+            .sessions
             .get(&tenant)
             .map(|t| t.channels.values().cloned().collect())
             .unwrap_or_default();
@@ -209,12 +209,12 @@ impl Inner {
         let sinks: Vec<EventSink> = {
             let state = self.lock();
             state
-                .graphs
+                .access
                 .values()
                 .filter(|graph| graph.name() == name)
                 .flat_map(|graph| graph.leases.keys())
                 .filter(|tenant| Some(**tenant) != except)
-                .filter_map(|tenant| state.tenants.get(tenant))
+                .filter_map(|tenant| state.sessions.get(tenant))
                 .flat_map(|tenant| tenant.channels.values().cloned())
                 .collect()
         };

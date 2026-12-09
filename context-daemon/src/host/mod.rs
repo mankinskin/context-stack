@@ -1,4 +1,4 @@
-//! Tenants, leases and writer queues of a store daemon over one [`Session`].
+//! Tenants, leases and writer queues of a store daemon over one [`Graphs`].
 //!
 //! A [`Host`] is what the daemon drives: it registers tenants (`hello`),
 //! tracks their event channels and lifetime, keeps a lease table per graph
@@ -6,16 +6,21 @@
 //! unloads graphs, and reports waits with estimates. The transport only
 //! maps credentials to a [`Caller`] and forwards requests and events.
 //!
+//! **Terms.** A *tenant session* is a client's state in the daemon; a
+//! *loaded graph* is the daemon's one in-memory copy of a graph;
+//! *graph access* is the per-graph synchronization. One loaded graph
+//! is shared by all tenant sessions; the daemon synchronizes their access.
+//!
 //! **Locking.** All coordination state (tenants, leases, queues, running
 //! requests) lives in one mutex, `Inner::state`, with one condition
 //! variable, `Inner::changed`. The mutex is held only for bookkeeping:
 //! never across a graph operation (load, query, read, save, unload), never
-//! while an event sink runs, and never while calling the [`Session`]. A
+//! while an event sink runs, and never while calling the [`Graphs`]. A
 //! request is first *admitted* under the mutex (a query joins `running`; a
 //! write takes a ticket in the graph's FIFO `queue` and becomes the
 //! graph's `writer` when granted), then runs without it, then is removed
 //! again under the mutex, which wakes all waiters. Queries therefore never
-//! wait for a running read (the session's own locks let them run
+//! wait for a running read (the graph registry's own locks let them run
 //! concurrently), and writes run one at a time per graph.
 //!
 //! A waiter re-evaluates its condition under the mutex right before it
@@ -58,7 +63,7 @@ mod list;
 pub(crate) mod read_progress;
 mod state;
 mod status;
-mod tenants;
+mod sessions;
 mod work_context;
 pub(crate) mod work_tracker;
 #[cfg(test)]
@@ -101,9 +106,9 @@ use context_api::{
     },
 };
 
-use crate::session::{
-    Session,
-    SessionConfig,
+use crate::graphs::{
+    Graphs,
+    GraphsConfig,
 };
 
 /// Settings of a [`Host`].
@@ -217,7 +222,7 @@ pub struct Reaped {
 }
 
 struct Inner {
-    session: Session,
+    graphs: Graphs,
     clock: Arc<dyn Clock>,
     daemon: DaemonInfo,
     max_queued: usize,
@@ -226,7 +231,7 @@ struct Inner {
     changed: Condvar,
 }
 
-/// The tenants, leases and queues of a store daemon over its [`Session`].
+/// The tenants, leases and queues of a store daemon over its [`Graphs`].
 /// Cheap to clone; all clones share the state.
 #[derive(Clone)]
 pub struct Host {
@@ -238,24 +243,24 @@ impl Host {
     /// exclusively file-locked until closed or idle (`keep_open`, no lease
     /// mode).
     pub fn new(
-        config: SessionConfig,
+        config: GraphsConfig,
         host: HostConfig,
     ) -> Self {
         Self::with_clock(config, host, Arc::new(SystemClock))
     }
 
     pub fn with_clock(
-        mut config: SessionConfig,
+        mut config: GraphsConfig,
         host: HostConfig,
         clock: Arc<dyn Clock>,
     ) -> Self {
         config.keep_open = true;
         config.lease = false;
         let inner = Arc::new_cyclic(|weak: &std::sync::Weak<Inner>| {
-            let mut session = Session::new(config);
+            let mut graphs = Graphs::new(config);
             let external = host.events.clone();
             let weak = weak.clone();
-            session.set_event_sink(Arc::new(move |event: &Event| {
+            graphs.set_event_sink(Arc::new(move |event: &Event| {
                 if let Some(sink) = &external {
                     emit(sink, event);
                 }
@@ -266,7 +271,7 @@ impl Host {
                 }
             }));
             Inner {
-                session,
+                graphs,
                 clock,
                 daemon: host.daemon,
                 max_queued: host.max_queued_per_tenant,
@@ -274,9 +279,9 @@ impl Host {
                 state: Mutex::new(State {
                     timing: host.timing,
                     next_id: 0,
-                    tenants: HashMap::new(),
+                    sessions: HashMap::new(),
                     secrets: HashMap::new(),
-                    graphs: HashMap::new(),
+                    access: HashMap::new(),
                     models: HashMap::new(),
                     draining: false,
                     calls: HashMap::new(),
@@ -287,8 +292,8 @@ impl Host {
         Self { inner }
     }
 
-    pub fn session(&self) -> &Session {
-        &self.inner.session
+    pub fn graphs(&self) -> &Graphs {
+        &self.inner.graphs
     }
 
     pub fn timing(&self) -> HostTiming {

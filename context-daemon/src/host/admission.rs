@@ -17,7 +17,7 @@ use super::{
     access::Access,
     guards::Admission,
     state::{
-        Graph,
+        GraphAccess,
         GraphKey,
         Lease,
         ModelKey,
@@ -72,11 +72,11 @@ impl Inner {
                 let id = state.next_id();
                 let State {
                     timing,
-                    tenants,
-                    graphs,
+                    sessions: tenants,
+                    access: graphs,
                     ..
                 } = state;
-                let graph = graphs.entry(path.clone()).or_insert_with(|| Graph::new(key, now));
+                let graph = graphs.entry(path.clone()).or_insert_with(|| GraphAccess::new(key, now));
                 if graph.closing.is_some() {
                     return Step::Fail(ApiError::Closed {
                         graph: graph.name().to_string(),
@@ -192,7 +192,7 @@ impl Inner {
             self.sweep(&mut state, now);
             if let Some(tenant) = tenant {
                 let queued = state
-                    .graphs
+                    .access
                     .values()
                     .flat_map(|graph| graph.queue.iter())
                     .filter(|ticket| ticket.tenant == Some(tenant))
@@ -209,7 +209,7 @@ impl Inner {
             let id = state.next_id();
             let since = self.clock.unix_ms();
             let models = state.models.get(&ModelKey::graph(&path)).cloned().unwrap_or_default();
-            let graph = state.graphs.entry(path.clone()).or_insert_with(|| Graph::new(key, now));
+            let graph = state.access.entry(path.clone()).or_insert_with(|| GraphAccess::new(key, now));
             if graph.closing.is_some() {
                 return Err(ApiError::Closed {
                     graph: graph.name().to_string(),
@@ -241,7 +241,7 @@ impl Inner {
                 step
             },
             |state| {
-                if let Some(graph) = state.graphs.get_mut(&path) {
+                if let Some(graph) = state.access.get_mut(&path) {
                     graph.remove_ticket(ticket);
                 }
             },
@@ -261,8 +261,8 @@ impl Inner {
         let id = state.next_id();
         let State {
             timing,
-            tenants,
-            graphs,
+            sessions: tenants,
+            access: graphs,
             ..
         } = state;
         let graph = graphs.get_mut(path).expect("a queued ticket keeps its graph");
@@ -394,7 +394,7 @@ impl Inner {
     /// Record the wait of the ticket at `index` (for `status`).
     fn pending<T>(
         &self,
-        graph: &mut Graph,
+        graph: &mut GraphAccess,
         index: usize,
         pending: Pending,
     ) -> Step<T> {

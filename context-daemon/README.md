@@ -3,14 +3,14 @@
 The store daemon of the context stack and the only crate that opens graphs.
 It has two parts:
 
-- **Graph access** — `context_daemon::Session` executes the
+- **Graph access** — `context_daemon::Graphs` executes the
   `context_api::Request`s of every client on a store of graphs
   (`<store>/<name>.ctx`): it reads text into them with
   `context_read::read` (the only mutation), searches them with
-  `context-search` and renders small graphs (`src/session/`, `src/ops/`,
+  `context-search` and renders small graphs (`src/graphs/`, `src/ops/`,
   graph files in `src/store/`, trace logs in `src/logs/`,
   `src/ascii_graph.rs`).
-- **Hosting** — `context_daemon::Host` keeps one `Session` and adds tenants
+- **Hosting** — `context_daemon::Host` keeps one `Graphs` registry and adds tenants
   (registered by `hello`), their event channels, leases per graph (shared
   or exclusive, implicit or pinned), FIFO writer queues, closes, idle
   unloads and waits with estimates (`src/host/`; the locking rules are in
@@ -18,7 +18,7 @@ It has two parts:
 
 ```text
 context-cli / shell ─┐
-context-mcp ─────────┴──► context-http ──► Host ──► Session::execute(Request) -> Response
+context-mcp ─────────┴──► context-http ──► Host ──► Graphs::execute(Request) -> Response
                                                          │
                                      context-read · context-search · context-trace
 ```
@@ -27,7 +27,7 @@ Only [context-http](../tools/http/context-http/README.md) runs it: the
 daemon process (`context-http daemon run`, `serve`) maps credentials to a
 `Caller` and forwards requests and events to the `Host`. Clients
 (`context-cli`, `context-mcp`) reach the daemon through
-`context_api::connect` and never construct a `Host` or a `Session`; the
+`context_api::connect` and never construct a `Host` or a `Graphs` registry; the
 protocol they speak is in [context-api](../context-api/README.md).
 
 ## Usage
@@ -35,16 +35,16 @@ protocol they speak is in [context-api](../context-api/README.md).
 ```rust
 use context_api::{Command, CommandResult, Request};
 use context_api::types::{Input, SearchView, Split};
-use context_daemon::{Session, SessionConfig};
+use context_daemon::{Graphs, GraphsConfig};
 
-let session = Session::new(SessionConfig::new(".context-engine"));
+let graphs = Graphs::new(GraphsConfig::new(".context-engine"));
 let create = Command::Create {
     graph: "notes".into(),
     inputs: vec![Input::Text { text: "the quick brown fox".into(), label: None }],
     split: Split::None,
     overwrite: false,
 };
-session.execute(Request::new(create)).into_result()?;
+graphs.execute(Request::new(create)).into_result()?;
 
 let search = Command::Search {
     graph: "notes".into(),
@@ -52,7 +52,7 @@ let search = Command::Search {
     view: SearchView::Parents,
     limits: Default::default(),
 };
-if let CommandResult::Search(result) = session.execute(Request::new(search)).into_result()? {
+if let CommandResult::Search(result) = graphs.execute(Request::new(search)).into_result()? {
     println!("{:?} in {:?} parents", result.outcome, result.parents_total);
 }
 ```
@@ -71,7 +71,7 @@ derived by `context_api::daemon::paths`
 ([context-api](../context-api/README.md#daemon-files)).
 
 - Graphs are addressed by name (`<store>/<name>.ctx`) or, where allowed
-  (`SessionConfig::allow_graph_paths`, or below `allow_fs`), by a path
+  (`GraphsConfig::allow_graph_paths`, or below `allow_fs`), by a path
   ending in `.ctx`.
 - Saves replace the file atomically (`context_api::util::file::write_atomic`:
   temporary file, fsync, rename); a crash leaves the previous file.
@@ -81,9 +81,9 @@ derived by `context_api::daemon::paths`
 - Old row-model workspaces (`<store>/<name>/metadata.json`) are rejected
   with a hint to re-create the graph from its source text.
 
-## Sessions
+## Graphs
 
-`SessionConfig` selects the behaviour of a session:
+`GraphsConfig` selects the behaviour of the graph registry:
 
 | Field | One-shot (tests) | Lease mode (`lease: true`) | Store daemon (`Host`) |
 |---|---|---|---|
@@ -92,9 +92,9 @@ derived by `context_api::daemon::paths`
 | `allow_fs` | as configured | as configured | `None`: the daemon reads no files (clients send texts) |
 | `render_cap` | as configured | as configured | `--render-cap` (default 2000) |
 
-Clients never run a `Session` themselves: there is no in-process mode.
+Clients never run a `Graphs` themselves: there is no in-process mode.
 
-`Session::execute` takes `&self`: mutations of a graph are serialized by a
+`Graphs::execute` takes `&self`: mutations of a graph are serialized by a
 per-graph writer slot, queries run concurrently. Every command runs on a
 thread with a large stack (the algorithms recurse over the nesting depth);
 an algorithm panic drops the graph's unsaved state and returns an
@@ -116,7 +116,7 @@ cargo test -p context-daemon
 
 - The host tests (`src/host/tests/`) cover leases, the lifecycle (close,
   shutdown, idle exit), writer queues and tenants with an injected clock.
-- The session, store, ops and logs unit tests cover graph access.
+- The graphs, store, ops and logs unit tests cover graph access.
 - `tests/acceptance` is the acceptance suite of the command contract
   (oracle, brute-force search, round trips, gate), written against
-  `Session::execute` only.
+  `Graphs::execute` only.

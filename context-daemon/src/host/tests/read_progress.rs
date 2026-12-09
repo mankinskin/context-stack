@@ -59,7 +59,7 @@ fn legacy_event_sequence_and_global_order() {
     config.events = Some(Arc::new(move |event| {
         captured.lock().unwrap().push(event.clone())
     }));
-    let host = Host::new(SessionConfig::new(dir.path()), config);
+    let host = Host::new(GraphsConfig::new(dir.path()), config);
     let observed = Arc::new(Mutex::new(Vec::new()));
     let captured = observed.clone();
     let opts = ExecOptions {

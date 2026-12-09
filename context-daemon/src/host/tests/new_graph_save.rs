@@ -12,7 +12,7 @@ fn file_growth_while_queued_refines_new_graph_save_estimate() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("input");
         std::fs::write(&path, "x\n".repeat(50)).unwrap();
-        let mut config = SessionConfig::new(dir.path());
+        let mut config = GraphsConfig::new(dir.path());
         config.allow_fs = Some(dir.path().to_path_buf());
         let host = Host::new(config, HostConfig::this_process());
         let inputs = vec![
@@ -82,7 +82,7 @@ fn file_growth_while_queued_refines_new_graph_save_estimate() {
             waiting.wait_for(|events| !waits(events).is_empty());
             let initial = {
                 let state = host.inner.lock();
-                let ticket = state.graphs[&key.location.path]
+                let ticket = state.access[&key.location.path]
                     .queue
                     .iter()
                     .find(|ticket| ticket.request == Some(4))
@@ -94,7 +94,7 @@ fn file_growth_while_queued_refines_new_graph_save_estimate() {
             stepper.next();
             let actual = {
                 let state = host.inner.lock();
-                let running = state.graphs[&key.location.path]
+                let running = state.access[&key.location.path]
                     .running
                     .iter()
                     .find(|run| run.request == Some(4))

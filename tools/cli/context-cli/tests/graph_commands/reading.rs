@@ -63,7 +63,7 @@ fn create_from_args_files_stdin() {
 
     // Same graph as `Create` through the API.
     let other = tempfile::tempdir().unwrap();
-    let session = Session::new(SessionConfig::new(other.path()));
+    let session = Graphs::new(GraphsConfig::new(other.path()));
     let text = |text: &str, label: Option<&str>| Input::Text {
         text: text.into(),
         label: label.map(str::to_string),

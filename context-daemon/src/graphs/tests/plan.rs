@@ -21,8 +21,8 @@ use context_api::{
 };
 
 use crate::{
-    Session,
-    SessionConfig,
+    Graphs,
+    GraphsConfig,
 };
 
 fn text(
@@ -48,7 +48,7 @@ fn plan_equals_session_items() {
     for (inputs, split) in cases {
         let plan = plan_read(&inputs, split).unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let session = Session::new(SessionConfig::new(dir.path()));
+        let session = Graphs::new(GraphsConfig::new(dir.path()));
         let events = Arc::new(Mutex::new(Vec::new()));
         let sink = events.clone();
         let response = session.execute_observed(

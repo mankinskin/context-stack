@@ -26,7 +26,7 @@ pub(crate) async fn connect_with<C: ClientHandler>(
 /// The tools over a host of the test's store in this process: the tool
 /// tests need no daemon process; the daemon modes have their own tests.
 fn server(config: McpConfig) -> ContextServer {
-    let mut session = SessionConfig::new(&config.store_dir);
+    let mut session = GraphsConfig::new(&config.store_dir);
     session.render_cap = config.render_cap;
     let host = Host::new(session, HostConfig::this_process());
     ContextServer::with_backend(Arc::new(host.backend(Caller::Anonymous)), config)

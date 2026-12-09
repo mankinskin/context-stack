@@ -41,7 +41,7 @@ use context_daemon::{
     Host,
     HostConfig,
     HostTiming,
-    Session,
+    Graphs,
     TenantId,
 };
 use tokio::{
@@ -229,7 +229,7 @@ impl AppState {
             exits_rx: Mutex::new(Some(exits_rx)),
             forced: AtomicBool::new(false),
         };
-        let host = Host::new(config.session_config(), host_config);
+        let host = Host::new(config.graphs_config(), host_config);
         let (closing, _) = watch::channel(0);
         Ok(Self {
             inner: Arc::new(Inner {
@@ -271,8 +271,8 @@ impl AppState {
         &self.inner.host
     }
 
-    pub fn session(&self) -> &Session {
-        self.inner.host.session()
+    pub fn graphs(&self) -> &Graphs {
+        self.inner.host.graphs()
     }
 
     /// Identity reported by `/v1/health`, `hello` and `status`;

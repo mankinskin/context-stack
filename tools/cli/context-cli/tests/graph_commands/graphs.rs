@@ -55,9 +55,9 @@ fn locked_graph() {
     store.cmd().args(["create", "g", "abc"]).assert().success();
     // Another process holds the graph's file lock, not the store's daemon.
     common::stop_daemon(store.path());
-    let mut config = SessionConfig::new(store.path());
+    let mut config = GraphsConfig::new(store.path());
     config.keep_open = true;
-    let holder = Session::new(config);
+    let holder = Graphs::new(config);
     let response = common::execute(
         &holder,
         Command::Read {

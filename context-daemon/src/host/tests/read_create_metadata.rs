@@ -11,7 +11,7 @@ fn read_create_propagates_admission_metadata_errors_and_releases_the_run() {
     config.events = Some(Arc::new(move |event| {
         captured.lock().unwrap().push(event.clone())
     }));
-    let host = Host::new(SessionConfig::new(dir.path()), config);
+    let host = Host::new(GraphsConfig::new(dir.path()), config);
     for command in [
         Command::New {
             graph: "g".into(),
@@ -72,7 +72,7 @@ fn read_create_propagates_admission_metadata_errors_and_releases_the_run() {
         assert!(!request.join().unwrap().is_ok());
     });
     let state = host.inner.lock();
-    let graph = &state.graphs[&key.location.path];
+    let graph = &state.access[&key.location.path];
     assert!(graph.running.is_empty() && graph.queue.is_empty() && graph.writer.is_none());
     assert_eq!(
         state

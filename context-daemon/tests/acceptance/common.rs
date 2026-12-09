@@ -1,4 +1,4 @@
-//! Helpers over the public contract only: `Session::execute` with
+//! Helpers over the public contract only: `Graphs::execute` with
 //! `Request`/`Command`, results as `CommandResult`.
 
 use context_api::{
@@ -9,8 +9,8 @@ use context_api::{
     types::*,
 };
 use context_daemon::{
-    Session,
-    SessionConfig,
+    Graphs,
+    GraphsConfig,
 };
 use context_trace::positioned::interchange::PositionedGraphSnapshot;
 use tempfile::TempDir;
@@ -18,7 +18,7 @@ use tempfile::TempDir;
 /// A session on a fresh temporary store.
 pub struct Env {
     pub dir: TempDir,
-    pub session: Session,
+    pub session: Graphs,
 }
 
 impl Env {
@@ -26,12 +26,12 @@ impl Env {
         Self::with(|_| {})
     }
 
-    pub fn with(configure: impl FnOnce(&mut SessionConfig)) -> Self {
+    pub fn with(configure: impl FnOnce(&mut GraphsConfig)) -> Self {
         let dir = TempDir::new().unwrap();
-        let mut config = SessionConfig::new(dir.path());
+        let mut config = GraphsConfig::new(dir.path());
         configure(&mut config);
         Self {
-            session: Session::new(config),
+            session: Graphs::new(config),
             dir,
         }
     }
@@ -39,16 +39,16 @@ impl Env {
     /// Another session on the same store.
     pub fn session(
         &self,
-        configure: impl FnOnce(&mut SessionConfig),
-    ) -> Session {
-        let mut config = SessionConfig::new(self.dir.path());
+        configure: impl FnOnce(&mut GraphsConfig),
+    ) -> Graphs {
+        let mut config = GraphsConfig::new(self.dir.path());
         configure(&mut config);
-        Session::new(config)
+        Graphs::new(config)
     }
 }
 
 pub fn exec(
-    session: &Session,
+    session: &Graphs,
     command: Command,
 ) -> CommandResult {
     let name = command.name();
@@ -59,7 +59,7 @@ pub fn exec(
 }
 
 pub fn exec_err(
-    session: &Session,
+    session: &Graphs,
     command: Command,
 ) -> ErrorResponse {
     let name = command.name();
@@ -93,7 +93,7 @@ pub fn strings(texts: &[&str]) -> Vec<String> {
 }
 
 pub fn create(
-    session: &Session,
+    session: &Graphs,
     graph: &str,
     texts: &[String],
 ) {
@@ -109,7 +109,7 @@ pub fn create(
 }
 
 pub fn read(
-    session: &Session,
+    session: &Graphs,
     graph: &str,
     inputs: Vec<Input>,
     create: bool,
@@ -131,7 +131,7 @@ pub fn read(
 }
 
 pub fn info(
-    session: &Session,
+    session: &Graphs,
     graph: &str,
 ) -> GraphSummary {
     match exec(session, Command::Info { graph: graph.into() }) {
@@ -140,7 +140,7 @@ pub fn info(
     }
 }
 
-pub fn list(session: &Session) -> Vec<GraphSummary> {
+pub fn list(session: &Graphs) -> Vec<GraphSummary> {
     match exec(session, Command::List) {
         CommandResult::Graphs { graphs } => graphs,
         other => panic!("list: unexpected result {other:?}"),
@@ -149,7 +149,7 @@ pub fn list(session: &Session) -> Vec<GraphSummary> {
 
 /// The input log, ordered by id.
 pub fn inputs(
-    session: &Session,
+    session: &Graphs,
     graph: &str,
 ) -> Vec<InputRecord> {
     match exec(
@@ -176,7 +176,7 @@ pub fn inputs(
 }
 
 pub fn search(
-    session: &Session,
+    session: &Graphs,
     graph: &str,
     query: &str,
     view: SearchView,
@@ -197,7 +197,7 @@ pub fn search(
 }
 
 pub fn vertex(
-    session: &Session,
+    session: &Graphs,
     graph: &str,
     vertex: VertexRef,
 ) -> VertexInfo {
@@ -216,7 +216,7 @@ pub fn vertex(
 
 /// The full text of a vertex.
 pub fn label(
-    session: &Session,
+    session: &Graphs,
     graph: &str,
     index: usize,
 ) -> String {
@@ -227,7 +227,7 @@ pub fn label(
 }
 
 pub fn render(
-    session: &Session,
+    session: &Graphs,
     graph: &str,
     format: RenderFormat,
     root: Option<VertexRef>,
@@ -259,7 +259,7 @@ pub fn force() -> Gate {
 
 /// The graph as a v3 interchange document (forced past the gate).
 pub fn export(
-    session: &Session,
+    session: &Graphs,
     graph: &str,
 ) -> PositionedGraphSnapshot {
     match exec(

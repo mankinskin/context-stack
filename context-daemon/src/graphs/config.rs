@@ -1,4 +1,4 @@
-//! When and how a [`Session`] saves.
+//! When and how a [`Graphs`] saves.
 
 use std::{
     path::PathBuf,
@@ -11,12 +11,12 @@ pub enum SaveMode {
     /// Save after every mutating command (one-shot CLI, default server).
     #[default]
     OnWrite,
-    /// Save only on `save`, `close` and [`Session::shutdown`].
+    /// Save only on `save`, `close` and [`Graphs::shutdown`].
     Manual,
 }
 
 #[derive(Debug, Clone)]
-pub struct SessionConfig {
+pub struct GraphsConfig {
     /// Directory of `<name>.ctx` graphs.
     pub store_dir: PathBuf,
     pub save: SaveMode,
@@ -33,7 +33,7 @@ pub struct SessionConfig {
     pub lease: bool,
     /// Lease mode: unload a graph that no command used for this long (it is
     /// saved first if dirty), checked when a command starts and by
-    /// [`Session::evict_idle`]. `None` keeps graphs for the life of the
+    /// [`Graphs::evict_idle`]. `None` keeps graphs for the life of the
     /// session.
     pub idle_evict: Option<Duration>,
     /// Wait up to this long for a file lock held by another process,
@@ -50,7 +50,7 @@ pub struct SessionConfig {
     pub allow_graph_paths: bool,
 }
 
-impl SessionConfig {
+impl GraphsConfig {
     pub fn new(store_dir: impl Into<PathBuf>) -> Self {
         Self {
             store_dir: store_dir.into(),

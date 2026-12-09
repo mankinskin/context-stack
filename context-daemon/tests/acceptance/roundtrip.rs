@@ -82,7 +82,7 @@ fn every_fixture_round_trips_through_create_export_and_reopen() {
 }
 
 fn render_json(
-    session: &context_daemon::Session,
+    session: &context_daemon::Graphs,
     graph: &str,
 ) -> RenderGraph {
     match exec(

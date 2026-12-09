@@ -54,7 +54,7 @@ impl Host {
     pub fn save_dirty(&self) -> Vec<(String, Result<SaveReport, ApiError>)> {
         assert_not_in_sink();
         match self.inner.enter(None) {
-            Ok(_call) => self.inner.session.save_dirty(),
+            Ok(_call) => self.inner.graphs.save_dirty(),
             Err(_) => Vec::new(),
         }
     }
@@ -81,22 +81,22 @@ impl Host {
         if !force {
             let me = caller.tenant();
             let others: HashSet<TenantId> = state
-                .graphs
+                .access
                 .values()
                 .flat_map(|graph| graph.leases.keys().copied())
                 .chain(state.calls.values().filter_map(|tenant| *tenant))
-                .filter(|tenant| Some(*tenant) != me && state.tenants.contains_key(tenant))
+                .filter(|tenant| Some(*tenant) != me && state.sessions.contains_key(tenant))
                 .collect();
             if !others.is_empty() {
                 let mut holders: Vec<WaitHolder> =
-                    others.into_iter().map(|tenant| holder_of(&state.tenants, Some(tenant), None)).collect();
+                    others.into_iter().map(|tenant| holder_of(&state.sessions, Some(tenant), None)).collect();
                 holders.sort_by(|a, b| a.public_id.cmp(&b.public_id));
                 return Err(holders);
             }
         }
         state.draining = true;
         if force {
-            for graph in state.graphs.values_mut() {
+            for graph in state.access.values_mut() {
                 graph.leases.clear();
             }
         }
@@ -114,7 +114,7 @@ impl Host {
             let mut state = self.inner.lock();
             let now = self.inner.clock.now();
             self.inner.sweep(&mut state, now);
-            let busy = state.graphs.values().any(|graph| {
+            let busy = state.access.values().any(|graph| {
                 graph.loaded || !graph.running.is_empty() || !graph.queue.is_empty() || graph.loading.is_some()
             });
             if state.draining || busy || !state.calls.is_empty() {
@@ -123,7 +123,7 @@ impl Host {
             state.draining = true;
         }
         // No call runs, so none can load a graph now.
-        if self.inner.session.open_graphs().is_empty() {
+        if self.inner.graphs.open_graphs().is_empty() {
             return true;
         }
         self.end_shutdown();
@@ -144,11 +144,11 @@ impl Host {
     /// changes and are returned with their errors.
     pub fn unload_all(&self) -> Vec<(String, ApiError)> {
         assert_not_in_sink();
-        let failed = self.inner.session.close_all();
+        let failed = self.inner.graphs.close_all();
         let open: HashSet<PathBuf> =
-            self.inner.session.open_locations().into_iter().map(|location| location.path).collect();
+            self.inner.graphs.open_locations().into_iter().map(|location| location.path).collect();
         let mut state = self.inner.lock();
-        for graph in state.graphs.values_mut() {
+        for graph in state.access.values_mut() {
             graph.loaded = open.contains(&graph.key.location.path);
         }
         drop(state);
@@ -171,9 +171,9 @@ impl Host {
     pub fn is_idle(&self) -> bool {
         let quiet = {
             let state = self.inner.lock();
-            state.graphs.values().all(|graph| graph.running.is_empty() && graph.queue.is_empty())
+            state.access.values().all(|graph| graph.running.is_empty() && graph.queue.is_empty())
         };
-        quiet && self.inner.session.open_graphs().is_empty()
+        quiet && self.inner.graphs.open_graphs().is_empty()
     }
 }
 
@@ -186,7 +186,7 @@ impl Inner {
             let graph_idle = state.timing.graph_idle;
             let mut idle = Vec::new();
             let State {
-                graphs,
+                access: graphs,
                 models,
                 ..
             } = &mut *state;
@@ -219,14 +219,14 @@ impl Inner {
         let mut failed = Vec::new();
         for key in idle {
             let start = self.clock.now();
-            if let Some(tracker) = self.lock().graphs.get_mut(&key.location.path)
+            if let Some(tracker) = self.lock().access.get_mut(&key.location.path)
                 .and_then(|graph| graph.unloading.as_mut())
             {
                 tracker.update(Event::CloseSaving, start);
             }
-            let result = self.session.unload(&key.reference, true);
+            let result = self.graphs.unload(&key.reference, true);
             let elapsed = self.clock.now().saturating_duration_since(start);
-            let loaded = self.session.is_open(&key.location);
+            let loaded = self.graphs.is_open(&key.location);
             let mut state = self.lock();
             if let Ok(Some(saved)) = &result
                 && elapsed > Duration::ZERO
@@ -237,7 +237,7 @@ impl Inner {
                     .or_default()
                     .train(Sample::new(Kind::Save, saved.bytes as f64, elapsed));
             }
-            if let Some(graph) = state.graphs.get_mut(&key.location.path) {
+            if let Some(graph) = state.access.get_mut(&key.location.path) {
                 graph.unloading = None;
                 graph.loaded = loaded;
             }

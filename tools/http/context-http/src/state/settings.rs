@@ -50,7 +50,7 @@ impl AppState {
         let interval = interval_ms.map_or(state.interval, Duration::from_millis);
         state.policy = policy;
         state.interval = interval;
-        self.inner.host.session().set_save_mode(match policy {
+        self.inner.host.graphs().set_save_mode(match policy {
             DaemonSave::OnRead => SaveMode::OnWrite,
             DaemonSave::Interval | DaemonSave::Manual => SaveMode::Manual,
         });

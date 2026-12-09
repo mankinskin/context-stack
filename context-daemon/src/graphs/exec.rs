@@ -2,7 +2,7 @@
 
 use std::thread;
 
-use super::Session;
+use super::Graphs;
 use crate::ops::read::SignalSink;
 use context_api::{
     command::{
@@ -16,7 +16,7 @@ use context_api::{
 /// Stack of the thread every command runs on.
 const COMMAND_STACK_SIZE: usize = 256 << 20;
 
-impl Session {
+impl Graphs {
     /// Run a request. Panics of the algorithms are caught: the in-memory
     /// state of the affected graph is dropped (the next command reloads its
     /// last save) and an internal error is returned.
@@ -85,7 +85,7 @@ impl Session {
             },
             Err(err) => Err(ApiError::Internal(format!("cannot start command thread: {err}"))),
         };
-        if let Some(slot) = graph.as_deref().and_then(|g| self.store.resolve(g).ok()).and_then(|l| self.open_slot(&l)) {
+        if let Some(slot) = graph.as_deref().and_then(|g| self.store.resolve(g).ok()).and_then(|l| self.find_loaded(&l)) {
             slot.touch();
         }
         Response::from_result(id, result)

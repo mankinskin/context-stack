@@ -3,7 +3,7 @@
 //!
 //! Clients (CLI, shell, MCP server) send [`Request`]s to the store daemon
 //! through a [`Backend`] (see `connect`, feature `client`) and get a
-//! [`Response`]. The daemon (`context_daemon::Session`, hosted by
+//! [`Response`]. The daemon (`context_daemon::Graphs`, hosted by
 //! `context-http`) executes them: it owns the store of graphs
 //! (`<store>/<name>.ctx`), reads text into them with `context_read::read`
 //! (the only mutation), searches them with `context-search`, and renders
@@ -11,7 +11,7 @@
 //!
 //! ```text
 //! context-cli / shell ─┐
-//! context-mcp ─────────┴──► Request ──► context-http ──► context_daemon::Session::execute -> Response
+//! context-mcp ─────────┴──► Request ──► context-http ──► context_daemon::Graphs::execute -> Response
 //!                                                              │
 //!                                          context-read · context-search · context-trace
 //! ```

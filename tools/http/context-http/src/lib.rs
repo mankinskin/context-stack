@@ -2,7 +2,7 @@
 //!
 //! The server is the **store daemon**: one process per store directory
 //! keeps graphs open in one [`context_daemon::Host`] (a
-//! [`context_daemon::Session`] with tenants, leases and writer queues) and
+//! [`context_daemon::Graphs`] with tenants, leases and writer queues) and
 //! executes the same [`context_api::Request`]s as the CLI:
 //!
 //! - `POST /v1/execute` — any request, body and reply are the stage-1
@@ -53,7 +53,7 @@ use std::{
 use context_api::ErrorResponse;
 use context_daemon::{
     SaveMode,
-    SessionConfig,
+    GraphsConfig,
 };
 
 #[cfg(unix)]
@@ -173,8 +173,8 @@ impl ServerConfig {
 
     /// The session configuration of the daemon: graphs stay open, and
     /// there is no `allow_fs` (clients send text).
-    pub fn session_config(&self) -> SessionConfig {
-        let mut config = SessionConfig::new(&self.store_dir);
+    pub fn graphs_config(&self) -> GraphsConfig {
+        let mut config = GraphsConfig::new(&self.store_dir);
         config.keep_open = true;
         config.save = match self.save {
             None | Some(SaveArg::OnRead) => SaveMode::OnWrite,

@@ -1,14 +1,14 @@
 use super::*;
 
-pub(super) fn leased(dir: &std::path::Path) -> Session {
-    let mut config = SessionConfig::new(dir);
+pub(super) fn leased(dir: &std::path::Path) -> Graphs {
+    let mut config = GraphsConfig::new(dir);
     config.keep_open = true;
     config.lease = true;
-    Session::new(config)
+    Graphs::new(config)
 }
 
 fn search_count(
-    session: &Session,
+    session: &Graphs,
     graph: &str,
     query: &str,
 ) -> Result<CommandResult, context_api::ErrorResponse> {
@@ -30,7 +30,7 @@ fn leased_sessions_share_graphs() {
     run(&a, read("g", vec![text("abxy")])).unwrap();
     assert_eq!(info(&b, "g").input_count, 3);
 
-    let holder = Session::new(SessionConfig { keep_open: true, ..SessionConfig::new(dir.path()) });
+    let holder = Graphs::new(GraphsConfig { keep_open: true, ..GraphsConfig::new(dir.path()) });
     run(&holder, read("g", vec![text("qq")])).unwrap();
     assert_eq!(info(&a, "g").input_count, 4);
     assert!(search_count(&a, "g", "abc").is_ok());
@@ -44,18 +44,18 @@ fn leased_sessions_share_graphs() {
     assert!(a.open_graphs().is_empty());
 }
 
-pub(super) fn create_g(session: &Session) {
+pub(super) fn create_g(session: &Graphs) {
     run(session, Command::Create { graph: "g".into(), inputs: vec![text("abcabc")], split: Split::None, overwrite: false }).unwrap();
 }
 
 #[test]
 fn idle_graphs_are_evicted_and_reloaded() {
     let dir = tempfile::tempdir().unwrap();
-    let mut config = SessionConfig::new(dir.path());
+    let mut config = GraphsConfig::new(dir.path());
     config.keep_open = true;
     config.lease = true;
     config.idle_evict = Some(Duration::from_millis(100));
-    let session = Session::new(config);
+    let session = Graphs::new(config);
     create_g(&session);
     assert_eq!(session.open_graphs(), ["g"]);
     assert!(session.evict_idle().is_empty());
@@ -78,23 +78,23 @@ fn idle_graphs_are_evicted_and_reloaded() {
 #[test]
 fn eviction_saves_dirty_graphs_and_skips_busy_or_disabled() {
     let dir = tempfile::tempdir().unwrap();
-    let mut config = SessionConfig::new(dir.path());
+    let mut config = GraphsConfig::new(dir.path());
     config.keep_open = true;
     config.lease = true;
     config.save = SaveMode::Manual;
     config.idle_evict = Some(Duration::ZERO);
-    let session = Session::new(config.clone());
+    let session = Graphs::new(config.clone());
     create_g(&session);
     run(&session, read("g", vec![text("xyzxyz")])).unwrap();
     let location = session.store().resolve("g").unwrap();
-    let busy = session.open_slot(&location).unwrap();
+    let busy = session.find_loaded(&location).unwrap();
     assert!(session.evict_idle().is_empty());
     drop(busy);
     assert_eq!(session.evict_idle(), ["g"]);
     assert_eq!(session.store().summary("g").unwrap().input_count, 2);
 
     config.idle_evict = None;
-    let session = Session::new(config);
+    let session = Graphs::new(config);
     search_count(&session, "g", "abc").unwrap();
     assert!(session.evict_idle().is_empty());
     assert_eq!(session.open_graphs(), ["g"]);

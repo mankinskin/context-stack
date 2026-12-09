@@ -54,7 +54,7 @@ use std::path::{
 use serde::Deserialize;
 
 use self::{
-    auth::Tenant,
+    auth::TenantCredential,
     transport::{
         Endpoint,
         build_agent,
@@ -119,7 +119,7 @@ pub struct RemoteBackend {
     agent: ureq::Agent,
     /// `?wait_ms=` of graph commands.
     wait_ms: Option<u64>,
-    tenant: Arc<Tenant>,
+    tenant: Arc<TenantCredential>,
     /// The daemon's identity, for version hints.
     peer: Option<DaemonInfo>,
     notes: Arc<Mutex<Vec<String>>>,
@@ -190,7 +190,7 @@ impl RemoteBackend {
             token: token.filter(|token| !token.is_empty()),
             agent,
             wait_ms: None,
-            tenant: Arc::new(Tenant::default()),
+            tenant: Arc::new(TenantCredential::default()),
             peer: None,
             notes: Arc::new(Mutex::new(Vec::new())),
             pinned: Arc::default(),

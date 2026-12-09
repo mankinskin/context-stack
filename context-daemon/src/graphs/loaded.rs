@@ -1,4 +1,4 @@
-//! The slots of the open graphs: loading, locking and summaries.
+//! Loading, locking and summaries of loaded graphs.
 
 use std::{
     fs,
@@ -18,9 +18,9 @@ use context_trace::positioned::{
 };
 
 use super::{
-    GraphSlot,
-    Session,
-    Writer,
+    LoadedGraph,
+    Graphs,
+    WriteAccess,
 };
 use context_api::{
     error::ApiError,
@@ -41,7 +41,7 @@ use crate::{
     },
 };
 
-impl Session {
+impl Graphs {
     /// Save a graph outside a mutating command (shutdown, close): a leased
     /// graph is locked for the save only.
     pub(super) fn save_open(
@@ -57,23 +57,23 @@ impl Session {
         report
     }
 
-    pub(super) fn open_slot(
+    pub(super) fn find_loaded(
         &self,
         location: &GraphLocation,
-    ) -> Option<Arc<GraphSlot>> {
-        lock(&self.graphs).get(&location.path).cloned()
+    ) -> Option<Arc<LoadedGraph>> {
+        lock(&self.loaded).get(&location.path).cloned()
     }
 
     /// The open graph, opening it (shared or exclusive by `mode`; always
     /// exclusive when graphs are kept open, unlocked in lease mode, where
-    /// [`Self::writer`] locks it per mutation).
-    pub(super) fn slot(
+    /// [`Self::write_access`] locks it per mutation).
+    pub(super) fn loaded(
         &self,
         graph: &str,
         mode: OpenMode,
-    ) -> Result<Arc<GraphSlot>, ApiError> {
+    ) -> Result<Arc<LoadedGraph>, ApiError> {
         let location = self.store.resolve(graph)?;
-        if let Some(slot) = self.open_slot(&location) {
+        if let Some(slot) = self.find_loaded(&location) {
             slot.touch();
             if self.leased() {
                 self.refresh(&slot)?;
@@ -85,8 +85,8 @@ impl Session {
         }
         let path_lock = self.path_lock(&location);
         let _loading = lock(&path_lock);
-        if let Some(slot) = self.open_slot(&location) {
-            // Opened concurrently; kept-open slots are exclusive.
+        if let Some(slot) = self.find_loaded(&location) {
+            // Opened concurrently; kept-open loaded graphs are exclusive.
             return Ok(slot);
         }
         let started = Instant::now();
@@ -103,9 +103,9 @@ impl Session {
             *longest = Some((location.name.clone(), took));
         }
         drop(longest);
-        let slot = Arc::new(GraphSlot::new(open));
+        let slot = Arc::new(LoadedGraph::new(open));
         if self.config.keep_open {
-            lock(&self.graphs).insert(location.path, slot.clone());
+            lock(&self.loaded).insert(location.path, slot.clone());
         }
         Ok(slot)
     }
@@ -123,7 +123,7 @@ impl Session {
     /// file lock, so the file cannot have changed).
     fn refresh(
         &self,
-        slot: &Arc<GraphSlot>,
+        slot: &Arc<LoadedGraph>,
     ) -> Result<(), ApiError> {
         let mut open = match slot.open.try_lock() {
             Ok(open) => open,
@@ -135,7 +135,7 @@ impl Session {
             Ok(false) => {},
             Err(err) => {
                 drop(open);
-                self.drop_slot(slot);
+                self.drop_loaded(slot);
                 return Err(err);
             },
         }
@@ -143,23 +143,23 @@ impl Session {
     }
 
     /// Remove `slot` from the open graphs unless it was replaced meanwhile.
-    pub(super) fn drop_slot(
+    pub(super) fn drop_loaded(
         &self,
-        slot: &Arc<GraphSlot>,
+        slot: &Arc<LoadedGraph>,
     ) {
-        let mut graphs = lock(&self.graphs);
+        let mut graphs = lock(&self.loaded);
         if graphs.get(&slot.location.path).is_some_and(|open| Arc::ptr_eq(open, slot)) {
             graphs.remove(&slot.location.path);
         }
     }
 
-    /// The writer slot of a graph for one mutating command; in lease mode
+    /// Write access to a graph for one mutating command; in lease mode
     /// it takes the exclusive file lock (reloading a graph saved by another
     /// process) until the returned guard drops.
-    pub(super) fn writer<'a>(
+    pub(super) fn write_access<'a>(
         &self,
-        slot: &'a Arc<GraphSlot>,
-    ) -> Result<Writer<'a>, ApiError> {
+        slot: &'a Arc<LoadedGraph>,
+    ) -> Result<WriteAccess<'a>, ApiError> {
         let mut open = lock(&slot.open);
         if self.leased() {
             match open.acquire(&self.store) {
@@ -168,25 +168,25 @@ impl Session {
                 Err(err) => {
                     drop(open);
                     if matches!(err, ApiError::GraphNotFound { .. }) {
-                        self.drop_slot(slot);
+                        self.drop_loaded(slot);
                     }
                     return Err(err);
                 },
             }
         }
-        Ok(Writer {
+        Ok(WriteAccess {
             open,
             lease: self.leased(),
         })
     }
 
-    /// Close this session's slot of a graph that is about to be replaced or
-    /// deleted; `Busy` (and the slot kept) while another command uses it.
-    pub(super) fn release_slot(
+    /// Close this registry's loaded graph that is about to be replaced or
+    /// deleted; `Busy` (and the loaded graph kept) while another command uses it.
+    pub(super) fn release(
         &self,
         location: &GraphLocation,
     ) -> Result<(), ApiError> {
-        let mut graphs = lock(&self.graphs);
+        let mut graphs = lock(&self.loaded);
         if let Some(slot) = graphs.get(&location.path) {
             // Clones are only made under `graphs`, so the count cannot grow here.
             if Arc::strong_count(slot) > 1 {
@@ -231,32 +231,32 @@ impl Session {
     }
 
     /// Create a graph (empty, saved) and open it.
-    pub(super) fn create_slot(
+    pub(super) fn create(
         &self,
         graph: &str,
         overwrite: bool,
-    ) -> Result<Arc<GraphSlot>, ApiError> {
-        self.create_slot_with(graph, overwrite, true)
+    ) -> Result<Arc<LoadedGraph>, ApiError> {
+        self.create_with(graph, overwrite, true)
     }
 
-    /// [`Self::create_slot`]; with `save` false the file is written by the
+    /// [`Self::create`]; with `save` false the file is written by the
     /// command's first save (atomic `create`).
-    pub(super) fn create_slot_with(
+    pub(super) fn create_with(
         &self,
         graph: &str,
         overwrite: bool,
         save: bool,
-    ) -> Result<Arc<GraphSlot>, ApiError> {
+    ) -> Result<Arc<LoadedGraph>, ApiError> {
         let location = self.store.resolve(graph)?;
         let path_lock = self.path_lock(&location);
         let _creating = lock(&path_lock);
-        if self.open_slot(&location).is_some() {
+        if self.find_loaded(&location).is_some() {
             if !overwrite {
                 return Err(ApiError::GraphExists {
                     graph: location.name,
                 });
             }
-            self.release_slot(&location)?;
+            self.release(&location)?;
         }
         let mut open = if save {
             self.store.create(graph, overwrite)?
@@ -266,15 +266,15 @@ impl Session {
         if save && self.leased() {
             open.release();
         }
-        let slot = Arc::new(GraphSlot::new(open));
+        let slot = Arc::new(LoadedGraph::new(open));
         if self.config.keep_open {
-            lock(&self.graphs).insert(location.path, slot.clone());
+            lock(&self.loaded).insert(location.path, slot.clone());
         }
         Ok(slot)
     }
 
-    /// Summary of a slot this command already holds.
-    pub(super) fn slot_summary(slot: &GraphSlot) -> GraphSummary {
+    /// Summary of a loaded graph this command already holds.
+    pub(super) fn summary_of(slot: &LoadedGraph) -> GraphSummary {
         let meta = slot.meta();
         let guard = slot.graph.read();
         let view = View {
@@ -288,9 +288,9 @@ impl Session {
     pub(super) fn with_view<T>(
         &self,
         graph: &str,
-        f: impl FnOnce(&View<'_>, &GraphSlot) -> Result<T, ApiError>,
+        f: impl FnOnce(&View<'_>, &LoadedGraph) -> Result<T, ApiError>,
     ) -> Result<T, ApiError> {
-        let slot = self.slot(graph, OpenMode::Shared)?;
+        let slot = self.loaded(graph, OpenMode::Shared)?;
         let meta = slot.meta();
         let guard = slot.graph.read();
         let view = View {
@@ -303,7 +303,7 @@ impl Session {
 
     fn live_summary(
         view: &View<'_>,
-        slot: &GraphSlot,
+        slot: &LoadedGraph,
     ) -> GraphSummary {
         let vertex_count = view.graph.vertex_count();
         let atom_count = view
@@ -333,7 +333,7 @@ impl Session {
         graph: &str,
     ) -> Result<GraphSummary, ApiError> {
         let location = self.store.resolve(graph)?;
-        match self.open_slot(&location) {
+        match self.find_loaded(&location) {
             Some(_) => self.with_view(graph, |view, slot| Ok(Self::live_summary(view, slot))),
             None => self.store.summary(graph),
         }

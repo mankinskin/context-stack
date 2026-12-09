@@ -31,15 +31,15 @@ use context_api::{
 };
 
 use crate::store::OpenMode;
-fn session(keep_open: bool) -> (tempfile::TempDir, Session) {
+fn session(keep_open: bool) -> (tempfile::TempDir, Graphs) {
     let dir = tempfile::tempdir().unwrap();
-    let mut config = SessionConfig::new(dir.path());
+    let mut config = GraphsConfig::new(dir.path());
     config.keep_open = keep_open;
-    (dir, Session::new(config))
+    (dir, Graphs::new(config))
 }
 
 fn run(
-    session: &Session,
+    session: &Graphs,
     command: Command,
 ) -> Result<CommandResult, context_api::ErrorResponse> {
     session.execute(Request::new(command)).into_result()
@@ -67,7 +67,7 @@ fn read(
 }
 
 fn info(
-    session: &Session,
+    session: &Graphs,
     graph: &str,
 ) -> GraphSummary {
     match run(session, Command::Info { graph: graph.into() }).unwrap() {
@@ -123,10 +123,10 @@ fn errors_map_to_kinds() {
 #[test]
 fn kept_open_graphs_lock_other_sessions_and_save_on_shutdown() {
     let dir = tempfile::tempdir().unwrap();
-    let mut config = SessionConfig::new(dir.path());
+    let mut config = GraphsConfig::new(dir.path());
     config.keep_open = true;
     config.save = SaveMode::Manual;
-    let mut server = Session::new(config);
+    let mut server = Graphs::new(config);
     let events = Arc::new(StdMutex::new(Vec::new()));
     let sink = events.clone();
     server.set_event_sink(Arc::new(move |event: &Event| sink.lock().unwrap().push(event.clone())));
@@ -135,7 +135,7 @@ fn kept_open_graphs_lock_other_sessions_and_save_on_shutdown() {
     assert!(info(&server, "g").dirty);
 
     let (_other_dir, _) = session(false);
-    let client = Session::new(SessionConfig::new(dir.path()));
+    let client = Graphs::new(GraphsConfig::new(dir.path()));
     let err = run(&client, read("g", vec![text("x")])).unwrap_err();
     assert_eq!(err.kind, ErrorKind::Locked);
 
@@ -166,10 +166,10 @@ fn busy_graphs_are_kept_open() {
     let (_dir, session) = session(true);
     let mut config = session.config().clone();
     config.save = SaveMode::Manual;
-    let session = Session::new(config);
+    let session = Graphs::new(config);
     run(&session, Command::New { graph: "g".into(), overwrite: false }).unwrap();
     run(&session, read("g", vec![text("abab")])).unwrap();
-    let in_use = session.slot("g", OpenMode::Shared).unwrap();
+    let in_use = session.loaded("g", OpenMode::Shared).unwrap();
     for command in [
         Command::Delete { graph: "g".into() },
         Command::New { graph: "g".into(), overwrite: true },
@@ -193,15 +193,15 @@ fn graph_paths_need_permission() {
     assert_eq!(err.kind, ErrorKind::Forbidden);
     run(&session, Command::New { graph: "notes-ctx".into(), overwrite: false }).unwrap();
 
-    let mut config = SessionConfig::new(dir.path());
+    let mut config = GraphsConfig::new(dir.path());
     config.allow_fs = Some(dir.path().to_path_buf());
-    let below = Session::new(config.clone());
+    let below = Graphs::new(config.clone());
     let inside = dir.path().join("sub.ctx").display().to_string();
     run(&below, Command::New { graph: inside, overwrite: false }).unwrap();
     assert_eq!(run(&below, Command::New { graph: path.clone(), overwrite: false }).unwrap_err().kind, ErrorKind::Forbidden);
 
     config.allow_graph_paths = true;
-    run(&Session::new(config), Command::New { graph: path, overwrite: false }).unwrap();
+    run(&Graphs::new(config), Command::New { graph: path, overwrite: false }).unwrap();
 }
 
 #[test]

@@ -1,4 +1,4 @@
-//! [`Session`] as a [`Backend`].
+//! [`Graphs`] as a [`Backend`].
 
 use context_api::{
     backend::Backend,
@@ -9,14 +9,14 @@ use context_api::{
     event::EventSink,
 };
 
-use super::Session;
+use super::Graphs;
 
-impl Backend for Session {
+impl Backend for Graphs {
     fn execute(
         &self,
         request: Request,
     ) -> Response {
-        Session::execute(self, request)
+        Graphs::execute(self, request)
     }
 
     fn execute_observed(
@@ -24,6 +24,6 @@ impl Backend for Session {
         request: Request,
         on_event: EventSink,
     ) -> Response {
-        Session::execute_observed(self, request, on_event)
+        Graphs::execute_observed(self, request, on_event)
     }
 }

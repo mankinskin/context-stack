@@ -197,7 +197,7 @@ fn blocked_load_estimate_is_only_the_loaders_loading_phase() {
         &ExecOptions::default(),
     ).unwrap();
     let _loader = RunGuard::new(inner, &key, run, None);
-    inner.lock().graphs.get_mut(&key.location.path).unwrap().loading = Some(run);
+    inner.lock().access.get_mut(&key.location.path).unwrap().loading = Some(run);
     f.clock.advance(Duration::from_secs(5));
 
     let expected = only_load.remaining(f.clock.now());
@@ -277,7 +277,7 @@ fn panicking_sinks_leave_no_ticket_or_run_behind() {
     };
     let idle_graph = || {
         let state = f.host.inner.lock();
-        let graph = &state.graphs[&f.host.inner.key("g").unwrap().location.path];
+        let graph = &state.access[&f.host.inner.key("g").unwrap().location.path];
         graph.queue.is_empty() && graph.running.is_empty() && graph.closing.is_none()
     };
     let stepper = stepper();

@@ -8,7 +8,7 @@ use super::{
 };
 
 fn lock_file(
-    session: &Session,
+    session: &Graphs,
 ) -> std::fs::File {
     use fs2::FileExt;
     let location = session.store().resolve("g").unwrap();
@@ -23,11 +23,11 @@ fn lock_wait_reports_the_holder_and_succeeds_after_release() {
     let creator = leased(dir.path());
     create_g(&creator);
 
-    let mut config = SessionConfig::new(dir.path());
+    let mut config = GraphsConfig::new(dir.path());
     config.keep_open = true;
     config.lease = true;
     config.lock_wait = Some(Duration::from_secs(10));
-    let mut waiter = Session::new(config);
+    let mut waiter = Graphs::new(config);
     let (events, sink) = recorder();
     waiter.set_event_sink(sink);
     info(&waiter, "g");
@@ -62,11 +62,11 @@ fn lock_wait_times_out_with_locked() {
     let dir = tempfile::tempdir().unwrap();
     let creator = leased(dir.path());
     create_g(&creator);
-    let mut config = SessionConfig::new(dir.path());
+    let mut config = GraphsConfig::new(dir.path());
     config.keep_open = true;
     config.lease = true;
     config.lock_wait = Some(Duration::from_millis(200));
-    let waiter = Session::new(config);
+    let waiter = Graphs::new(config);
     let _held = lock_file(&waiter);
     let start = Instant::now();
     let err = run(&waiter, read("g", vec![text("zz")])).unwrap_err();

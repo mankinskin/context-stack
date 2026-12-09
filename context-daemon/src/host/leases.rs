@@ -123,8 +123,8 @@ impl Host {
         let mut state = self.inner.lock();
         let now = self.inner.clock.now();
         self.inner.sweep(&mut state, now);
-        state.tenants.get_mut(&tenant).ok_or(ApiError::UnknownTenant)?.last_active = now;
-        if let Some(graph) = state.graphs.get_mut(&key.location.path) {
+        state.sessions.get_mut(&tenant).ok_or(ApiError::UnknownTenant)?.last_active = now;
+        if let Some(graph) = state.access.get_mut(&key.location.path) {
             graph.leases.remove(&tenant);
         }
         drop(state);
@@ -195,13 +195,13 @@ impl Inner {
         let (now, holds_exclusive) = {
             let state = self.lock();
             let holds = state
-                .graphs
+                .access
                 .get(&key.location.path)
                 .and_then(|graph| graph.leases.get(&tenant))
                 .is_some_and(|lease| lease.mode == LeaseMode::Exclusive);
             (self.clock.now(), holds)
         };
-        let work = Work::lease(self.session.is_open(&key.location), key.file_size());
+        let work = Work::lease(self.graphs.is_open(&key.location), key.file_size());
         // Its ttl starts when it is granted, after any wait and the load.
         let lease = Lease::new(mode, true, now);
         let upgrade = mode == LeaseMode::Exclusive && !holds_exclusive;
@@ -231,7 +231,7 @@ impl Inner {
             self.announce_busy(&key, run);
         }
         self.ensure_loaded(Some(tenant), &key, run, None, opts)?;
-        guard.loaded = Some(self.session.is_open(&key.location));
+        guard.loaded = Some(self.graphs.is_open(&key.location));
         self.with_running(&key, run, |running| {
             running.work_tracker.update(WorkEvent::BeginFixed(Fixed::Open), self.clock.now());
         });
@@ -268,7 +268,7 @@ impl Inner {
         let mut state = self.lock();
         let now = self.clock.now();
         let lease_idle = state.timing.lease_idle;
-        let channel_open = !state.tenants.get(&tenant).ok_or(ApiError::UnknownTenant)?.channels.is_empty();
+        let channel_open = !state.sessions.get(&tenant).ok_or(ApiError::UnknownTenant)?.channels.is_empty();
         let ttl = ttl_ms.map(Duration::from_millis);
         let (ttl, capped) = match (channel_open, ttl) {
             (true, ttl) => (ttl, false),
@@ -276,7 +276,7 @@ impl Inner {
             (false, _) => (Some(lease_idle), true),
         };
         let lease = state
-            .graphs
+            .access
             .get_mut(&key.location.path)
             .and_then(|graph| graph.leases.get_mut(&tenant))
             .ok_or(ApiError::UnknownTenant)?;
@@ -305,7 +305,7 @@ impl Inner {
             &key,
             LeaseAction::None,
             Some(Work::load(
-                self.session.is_open(&key.location),
+                self.graphs.is_open(&key.location),
                 key.file_size(),
             )),
             None,
@@ -313,7 +313,7 @@ impl Inner {
         )?;
         let mut guard = RunGuard::new(self, &key, run, tenant);
         self.ensure_loaded(tenant, &key, run, None, opts)?;
-        guard.loaded = Some(self.session.is_open(&key.location));
+        guard.loaded = Some(self.graphs.is_open(&key.location));
         guard.success = true;
         Ok(ControlReply::Loaded {
             graph: key.location.name,

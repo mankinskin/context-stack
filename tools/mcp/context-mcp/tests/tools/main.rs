@@ -22,8 +22,8 @@ use context_api::{
     command::DRY_RUN_REMOVED,
 };
 use context_daemon::{
-    Session,
-    SessionConfig,
+    Graphs,
+    GraphsConfig,
 };
 use context_daemon::{
     Caller,

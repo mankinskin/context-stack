@@ -278,7 +278,7 @@ fn admission_reconciles_stale_loading_snapshots() {
         };
         let guard = RunGuard::new(&f.host.inner, &key, run, None);
         let state = f.host.inner.lock();
-        let running = state.graphs[&key.location.path].running.iter().find(|r| r.id == run).unwrap();
+        let running = state.access[&key.location.path].running.iter().find(|r| r.id == run).unwrap();
         assert_eq!(running.work_tracker.current_phase(), Some(Phase::Loading));
         drop(state);
         drop(guard);
@@ -289,7 +289,7 @@ fn admission_reconciles_stale_loading_snapshots() {
     let run = f.host.inner.admit_query(None, &key, LeaseAction::None, Some(work), None, &ExecOptions::default()).unwrap();
     let guard = RunGuard::new(&f.host.inner, &key, run, None);
     let state = f.host.inner.lock();
-    let running = state.graphs[&key.location.path].running.iter().find(|r| r.id == run).unwrap();
+    let running = state.access[&key.location.path].running.iter().find(|r| r.id == run).unwrap();
     assert_eq!(running.work_tracker.current_phase(), Some(Phase::Running));
     drop(state);
     drop(guard);
@@ -298,7 +298,7 @@ fn admission_reconciles_stale_loading_snapshots() {
 #[test]
 fn cold_exclusive_lease_exposes_loading_work_before_open() {
     let dir = tempfile::tempdir().unwrap();
-    let setup = Host::new(SessionConfig::new(dir.path()), HostConfig::this_process());
+    let setup = Host::new(GraphsConfig::new(dir.path()), HostConfig::this_process());
     assert!(
         setup
             .execute(
@@ -326,7 +326,7 @@ fn cold_exclusive_lease_exposes_loading_work_before_open() {
     });
     let mut config = HostConfig::this_process();
     config.events = Some(events);
-    let host = Host::new(SessionConfig::new(dir.path()), config);
+    let host = Host::new(GraphsConfig::new(dir.path()), config);
     let tenant = host
         .hello("lease-test", TenantKind::Mcp, 1, PROTOCOL_VERSION)
         .unwrap()
@@ -347,7 +347,7 @@ fn cold_exclusive_lease_exposes_loading_work_before_open() {
             .expect("cold lease emits graph busy");
         let key = host.inner.key("g").unwrap();
         let state = host.inner.lock();
-        let running = state.graphs[&key.location.path].running.first().unwrap();
+        let running = state.access[&key.location.path].running.first().unwrap();
         assert_eq!(
             running.work_tracker.current_phase(),
             Some(crate::work::Phase::Loading)

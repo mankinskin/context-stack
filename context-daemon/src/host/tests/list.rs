@@ -14,7 +14,7 @@ use context_api::command::{
 fn list_models_are_used_and_persisted_across_requests() {
     let dir = tempfile::tempdir().unwrap();
     let host = super::Host::new(
-        crate::session::SessionConfig::new(dir.path()),
+        crate::graphs::GraphsConfig::new(dir.path()),
         super::HostConfig::this_process(),
     );
     let response = host.execute(
@@ -57,7 +57,7 @@ fn load_control_trains_only_when_it_actually_loads() {
 
     let dir = tempfile::tempdir().unwrap();
     let host = super::Host::new(
-        crate::session::SessionConfig::new(dir.path()),
+        crate::graphs::GraphsConfig::new(dir.path()),
         super::HostConfig::this_process(),
     );
     for command in [
@@ -104,7 +104,7 @@ fn rejected_file_inputs_fail_with_the_reader_authorization_error() {
     };
 
     let dir = tempfile::tempdir().unwrap();
-    let mut config = crate::session::SessionConfig::new(dir.path());
+    let mut config = crate::graphs::GraphsConfig::new(dir.path());
     config.allow_fs = Some(dir.path().to_path_buf());
     let host = super::Host::new(config, super::HostConfig::this_process());
     let response = host.execute(

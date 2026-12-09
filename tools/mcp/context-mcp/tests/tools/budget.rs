@@ -108,7 +108,7 @@ async fn execute_escape_hatch() {
     let (_dir, config) = store();
     let client = connect(config).await;
     let reference_dir = tempfile::tempdir().unwrap();
-    let reference = Session::new(SessionConfig::new(reference_dir.path()));
+    let reference = Graphs::new(GraphsConfig::new(reference_dir.path()));
 
     let script = [
         json!({"id": 1, "command": "create", "graph": "g", "inputs": [

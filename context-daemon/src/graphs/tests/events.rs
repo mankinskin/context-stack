@@ -50,10 +50,10 @@ fn observed_sinks_see_only_their_request() {
 fn saving_is_announced_before_saved() {
     for (mode, saves) in [(SaveMode::OnWrite, true), (SaveMode::Manual, false)] {
         let dir = tempfile::tempdir().unwrap();
-        let mut config = SessionConfig::new(dir.path());
+        let mut config = GraphsConfig::new(dir.path());
         config.keep_open = true;
         config.save = mode;
-        let mut session = Session::new(config);
+        let mut session = Graphs::new(config);
         let (global, sink) = recorder();
         session.set_event_sink(sink);
         run(&session, Command::New { graph: "g".into(), overwrite: false }).unwrap();

@@ -1,10 +1,10 @@
 //! The store daemon: hosts graphs for many tenants ([`Host`]) and is the
-//! only crate that opens graphs ([`Session`], `ops`, [`store`], `logs`).
+//! only crate that opens graphs ([`Graphs`], `ops`, [`store`], `logs`).
 //! Only `context-http` runs it.
 //!
 //! ```text
 //! context-cli / shell ─┐
-//! context-mcp ─────────┼──► context-http ──► Host ──► Session::execute(Request) -> Response
+//! context-mcp ─────────┼──► context-http ──► Host ──► Graphs::execute(Request) -> Response
 //!                      │                                  │
 //!                      │            context-read · context-search · context-trace
 //! ```
@@ -13,7 +13,7 @@ pub mod ascii_graph;
 mod base64;
 pub mod host;
 mod ops;
-pub mod session;
+pub mod graphs;
 pub mod store;
 mod work;
 
@@ -42,9 +42,9 @@ pub use self::{
         SystemClock,
         TenantId,
     },
-    session::{
+    graphs::{
         SaveMode,
-        Session,
-        SessionConfig,
+        Graphs,
+        GraphsConfig,
     },
 };

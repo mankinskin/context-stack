@@ -18,7 +18,7 @@ fn large_corpus() -> Vec<String> {
         .collect()
 }
 
-fn large_env(configure: impl FnOnce(&mut context_daemon::SessionConfig)) -> Env {
+fn large_env(configure: impl FnOnce(&mut context_daemon::GraphsConfig)) -> Env {
     let env = Env::with(configure);
     create(&env.session, "big", &large_corpus());
     let vertices = info(&env.session, "big").vertex_count;

@@ -12,8 +12,8 @@ use context_api::{
     Response,
 };
 use context_daemon::{
-    Session,
-    SessionConfig,
+    Graphs,
+    GraphsConfig,
 };
 use context_http::{
     ServerConfig,
@@ -256,19 +256,19 @@ impl Ws {
 }
 
 /// An in-process session configured like the server's, on its own store.
-pub fn local_session(dir: &std::path::Path) -> Session {
-    let mut config = ServerConfig::new(dir).session_config();
+pub fn local_session(dir: &std::path::Path) -> Graphs {
+    let mut config = ServerConfig::new(dir).graphs_config();
     config.keep_open = true;
-    Session::new(config)
+    Graphs::new(config)
 }
 
 /// A one-shot session (like the CLI) on `dir`.
-pub fn one_shot_session(dir: &std::path::Path) -> Session {
-    Session::new(SessionConfig::new(dir))
+pub fn one_shot_session(dir: &std::path::Path) -> Graphs {
+    Graphs::new(GraphsConfig::new(dir))
 }
 
 pub fn local_execute(
-    session: &Session,
+    session: &Graphs,
     request: Value,
 ) -> Value {
     let request: Request = serde_json::from_value(request).unwrap();

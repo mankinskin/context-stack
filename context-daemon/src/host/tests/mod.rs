@@ -67,7 +67,7 @@ use context_api::{
 };
 
 use crate::{
-    session::SessionConfig,
+    graphs::GraphsConfig,
     store::{
         GraphStore,
         OpenMode,
@@ -153,7 +153,7 @@ fn fixture() -> Fixture {
         // The test clock stands still while a test waits for an event.
         wait_events: Duration::ZERO,
     };
-    let host = Host::with_clock(SessionConfig::new(dir.path()), config, clock.clone());
+    let host = Host::with_clock(GraphsConfig::new(dir.path()), config, clock.clone());
     Fixture { dir, clock, host }
 }
 
@@ -216,7 +216,7 @@ impl Fixture {
     }
 
     fn loaded(&self) -> Vec<String> {
-        self.host.session().open_graphs()
+        self.host.graphs().open_graphs()
     }
 
     fn leases(

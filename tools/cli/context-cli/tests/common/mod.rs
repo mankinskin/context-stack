@@ -31,7 +31,7 @@ use context_api::{
     },
 };
 use context_daemon::{
-    Session,
+    Graphs,
     store::{
         GraphStore,
         OpenMode,
@@ -207,7 +207,7 @@ pub fn retry_locked<T>(
 
 /// [`retry_locked`] for a session request.
 pub fn execute(
-    session: &Session,
+    session: &Graphs,
     command: Command,
 ) -> Response {
     for _ in 0..100 {

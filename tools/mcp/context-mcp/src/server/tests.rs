@@ -51,9 +51,9 @@ fn read(text: &str) -> Request {
 #[tokio::test]
 async fn observe_forwards_progress_before_returning() {
     let dir = tempfile::tempdir().unwrap();
-    let mut config = context_daemon::SessionConfig::new(dir.path());
+    let mut config = context_daemon::GraphsConfig::new(dir.path());
     config.keep_open = true;
-    let backend: SharedBackend = Arc::new(context_daemon::Session::new(config));
+    let backend: SharedBackend = Arc::new(context_daemon::Graphs::new(config));
     let text = "the quick brown fox jumps over the lazy dog. ".repeat(100);
     let chars = text.chars().count();
     let sent = Arc::new(Mutex::new(Vec::new()));
@@ -97,7 +97,7 @@ async fn observe_forwards_progress_before_returning() {
 fn a_rewritten_hint_is_not_repeated_beside_hints() {
     let dir = tempfile::tempdir().unwrap();
     let backend: SharedBackend =
-        Arc::new(context_daemon::Session::new(context_daemon::SessionConfig::new(dir.path())));
+        Arc::new(context_daemon::Graphs::new(context_daemon::GraphsConfig::new(dir.path())));
     let server = ContextServer::with_backend(backend, McpConfig::new(dir.path()));
     let missing = |hints: Vec<String>| {
         let mut error = error_text(ErrorKind::NotFound, "graph 'g' not found".into());

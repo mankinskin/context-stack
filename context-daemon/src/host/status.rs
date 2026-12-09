@@ -32,7 +32,7 @@ impl Inner {
             self.sweep(&mut state, now);
             let timing = state.timing.clone();
             let State {
-                tenants, graphs, ..
+                sessions: tenants, access: graphs, ..
             } = &mut *state;
             graphs
                 .values_mut()
@@ -86,7 +86,7 @@ impl Inner {
                 .collect::<Vec<_>>()
         };
         for (key, status) in &mut graphs {
-            status.vertex_count = self.session.open_vertex_count(&key.location);
+            status.vertex_count = self.graphs.open_vertex_count(&key.location);
             status.loaded = status.vertex_count.is_some();
             status.leases.sort_by(|a, b| a.public_id.cmp(&b.public_id));
         }

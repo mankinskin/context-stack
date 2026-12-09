@@ -1,7 +1,7 @@
 //! Error model of the context API.
 //!
 //! [`ApiError`] is the single error type of the daemon's
-//! `context_daemon::Session::execute`.
+//! `context_daemon::Graphs::execute`.
 //! Transports never inspect the variants: they serialize an
 //! [`ErrorResponse`] whose [`ErrorKind`] maps to exit codes (CLI) and status
 //! codes (HTTP).

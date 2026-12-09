@@ -37,7 +37,7 @@ use crate::work::{
     Work,
 };
 
-pub(super) struct Tenant {
+pub(super) struct TenantSession {
     pub(super) secret: String,
     pub(super) public_id: String,
     pub(super) name: String,
@@ -49,7 +49,7 @@ pub(super) struct Tenant {
     pub(super) active: usize,
 }
 
-impl Tenant {
+impl TenantSession {
     pub(super) fn alive(
         &self,
         now: Instant,
@@ -145,7 +145,7 @@ pub(super) struct Ticket {
     pub(super) work: Work,
     /// The lease an `Upgrade` grants.
     pub(super) lease: Option<Lease>,
-    /// [`Graph::epoch`] at enqueueing.
+    /// [`GraphAccess::epoch`] at enqueueing.
     pub(super) epoch: u64,
     pub(super) since: u64,
     /// The latest wait computed for it (for `status`).
@@ -177,7 +177,7 @@ impl GraphKey {
     }
 }
 
-pub(super) struct Graph {
+pub(super) struct GraphAccess {
     pub(super) key: GraphKey,
     pub(super) loaded: bool,
     pub(super) leases: HashMap<TenantId, Lease>,
@@ -197,7 +197,7 @@ pub(super) struct Graph {
     pub(super) last_used: Instant,
 }
 
-impl Graph {
+impl GraphAccess {
     pub(super) fn new(
         key: &GraphKey,
         now: Instant,
@@ -354,9 +354,9 @@ impl ModelKey {
 pub(super) struct State {
     pub(super) timing: HostTiming,
     pub(super) next_id: u64,
-    pub(super) tenants: HashMap<TenantId, Tenant>,
+    pub(super) sessions: HashMap<TenantId, TenantSession>,
     pub(super) secrets: HashMap<String, TenantId>,
-    pub(super) graphs: HashMap<PathBuf, Graph>,
+    pub(super) access: HashMap<PathBuf, GraphAccess>,
     pub(super) models: HashMap<ModelKey, Models>,
     /// A shutdown stops admitting requests: new calls get
     /// `DaemonUnavailable`, while those in `calls` finish.
@@ -382,7 +382,7 @@ impl Inner {
     ) -> Option<R> {
         let mut state = self.lock();
         state
-            .graphs
+            .access
             .get_mut(&key.location.path)
             .and_then(|graph| graph.run_mut(run))
             .map(f)
@@ -390,11 +390,11 @@ impl Inner {
 }
 
 pub(super) fn holder_of(
-    tenants: &HashMap<TenantId, Tenant>,
+    sessions: &HashMap<TenantId, TenantSession>,
     tenant: Option<TenantId>,
     request: Option<u64>,
 ) -> WaitHolder {
-    let tenant = tenant.and_then(|id| tenants.get(&id));
+    let tenant = tenant.and_then(|id| sessions.get(&id));
     WaitHolder {
         tenant: tenant.map(|t| t.name.clone()),
         public_id: tenant.map(|t| t.public_id.clone()),

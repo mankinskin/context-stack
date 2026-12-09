@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use super::Session;
+use super::Graphs;
 use context_api::{
     command::{
         Command,
@@ -26,7 +26,7 @@ use crate::{
     store::OpenMode,
 };
 
-impl Session {
+impl Graphs {
     pub(super) fn run(
         &self,
         id: Option<u64>,
@@ -36,14 +36,14 @@ impl Session {
     ) -> Result<CommandResult, ApiError> {
         match command {
             Command::New { graph, overwrite } => {
-                let slot = self.create_slot(&graph, overwrite)?;
-                Ok(CommandResult::Graph(Self::slot_summary(&slot)))
+                let slot = self.create(&graph, overwrite)?;
+                Ok(CommandResult::Graph(Self::summary_of(&slot)))
             },
             Command::List => {
                 let mut graphs = self.store.list()?;
                 for summary in &mut graphs {
                     if let Ok(location) = self.store.resolve(&summary.name) {
-                        if self.open_slot(&location).is_some() {
+                        if self.find_loaded(&location).is_some() {
                             *summary = self.summary(&summary.name)?;
                         }
                     }
@@ -52,15 +52,15 @@ impl Session {
             },
             Command::Info { graph } => Ok(CommandResult::Graph(self.summary(&graph)?)),
             Command::Delete { graph } => {
-                self.release_slot(&self.store.resolve(&graph)?)?;
+                self.release(&self.store.resolve(&graph)?)?;
                 self.store.delete(&graph)?;
                 Ok(CommandResult::Deleted {
                     graph: self.store.resolve(&graph)?.name,
                 })
             },
             Command::Save { graph } => {
-                let slot = self.slot(&graph, OpenMode::Exclusive)?;
-                let mut open = self.writer(&slot)?;
+                let slot = self.loaded(&graph, OpenMode::Exclusive)?;
+                let mut open = self.write_access(&slot)?;
                 let report = open.save()?;
                 slot.publish(&open);
                 self.emit(Event::Saved {
@@ -71,7 +71,7 @@ impl Session {
             },
             Command::Close { graph, save } => {
                 let location = self.store.resolve(&graph)?;
-                let slot = lock(&self.graphs).remove(&location.path);
+                let slot = lock(&self.loaded).remove(&location.path);
                 let mut saved = None;
                 if let Some(slot) = slot {
                     let mut open = lock(&slot.open);
@@ -103,7 +103,7 @@ impl Session {
                 overwrite,
             } => {
                 let items = self.resolve_read_inputs(inputs, split, signals)?;
-                let slot = self.create_slot_with(&graph, overwrite, false)?;
+                let slot = self.create_with(&graph, overwrite, false)?;
                 if let Some(sink) = signals {
                     sink(&ReadSignal::Created);
                 }
@@ -178,15 +178,15 @@ impl Session {
             } => {
                 let location = self.store.resolve(&graph)?;
                 let (meta, imported) = ops::export::import(&location.name, data)?;
-                let slot = self.create_slot(&graph, overwrite)?;
-                let mut open = self.writer(&slot)?;
+                let slot = self.create(&graph, overwrite)?;
+                let mut open = self.write_access(&slot)?;
                 *slot.graph.write() = imported;
                 open.meta.inputs = meta.inputs;
                 open.mark_dirty();
                 open.save()?;
                 slot.publish(&open);
                 drop(open);
-                Ok(CommandResult::Graph(Self::slot_summary(&slot)))
+                Ok(CommandResult::Graph(Self::summary_of(&slot)))
             },
             #[cfg(feature = "logs")]
             command => self.run_log_command(command),

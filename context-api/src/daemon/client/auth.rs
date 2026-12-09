@@ -48,12 +48,12 @@ pub(super) struct TenantState {
 }
 
 #[derive(Default)]
-pub(super) struct Tenant {
+pub(super) struct TenantCredential {
     pub(super) state: Mutex<TenantState>,
     changed: Condvar,
 }
 
-impl Tenant {
+impl TenantCredential {
     /// The state once no `hello` is under way.
     fn settled(&self) -> MutexGuard<'_, TenantState> {
         let mut state = lock(&self.state);
@@ -65,7 +65,7 @@ impl Tenant {
 }
 
 /// Ends a renewal whose `hello` panicked, so waiting callers go on.
-struct Renewing<'a>(&'a Tenant);
+struct Renewing<'a>(&'a TenantCredential);
 
 impl Drop for Renewing<'_> {
     fn drop(&mut self) {

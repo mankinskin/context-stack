@@ -8,7 +8,7 @@ use std::collections::{
 };
 
 use context_api::types::*;
-use context_daemon::Session;
+use context_daemon::Graphs;
 
 use crate::{
     common::*,
@@ -118,7 +118,7 @@ fn queries(corpus: &[String]) -> BTreeSet<String> {
 
 /// A graph read from `corpus`, with its vertex set.
 struct Case<'a> {
-    session: &'a Session,
+    session: &'a Graphs,
     graph: &'a str,
     texts: Vec<Vec<char>>,
     vertices: BTreeSet<String>,
@@ -126,7 +126,7 @@ struct Case<'a> {
 
 impl<'a> Case<'a> {
     fn new(
-        session: &'a Session,
+        session: &'a Graphs,
         graph: &'a str,
         corpus: &[String],
     ) -> Self {

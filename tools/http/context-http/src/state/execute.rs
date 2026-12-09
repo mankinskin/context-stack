@@ -151,7 +151,7 @@ impl AppState {
     /// Names of the open graphs.
     pub async fn open_graphs(&self) -> Vec<String> {
         let host = self.inner.host.clone();
-        tokio::task::spawn_blocking(move || host.session().open_graphs())
+        tokio::task::spawn_blocking(move || host.graphs().open_graphs())
             .await
             .unwrap_or_default()
     }

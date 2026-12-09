@@ -23,7 +23,7 @@ fn host_trains_resolution_only_after_successful_read_and_create() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("input");
     std::fs::write(&path, "ab\ncd").unwrap();
-    let mut config = SessionConfig::new(dir.path());
+    let mut config = GraphsConfig::new(dir.path());
     config.allow_fs = Some(dir.path().to_path_buf());
     let host = Host::with_clock(
         config,
@@ -89,7 +89,7 @@ fn host_trains_resolution_only_after_successful_read_and_create() {
 fn read_create_records_graph_creation_only_when_needed() {
     let dir = tempfile::tempdir().unwrap();
     let host = Host::with_clock(
-        SessionConfig::new(dir.path()),
+        GraphsConfig::new(dir.path()),
         HostConfig::this_process(),
         Arc::new(TickClock {
             start: Instant::now(),

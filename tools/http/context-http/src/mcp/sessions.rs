@@ -1,4 +1,5 @@
 //! The session manager of `/v1/mcp`: MCP sessions as tenants of the host.
+//! Each MCP session registers one tenant, so it has one `TenantSession`.
 
 use std::{
     collections::HashMap,

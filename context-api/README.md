@@ -6,11 +6,11 @@ and the [MCP server](../tools/mcp/context-mcp/README.md) — sends a
 `Request` to the store daemon and gets a `Response`; the daemon
 ([context-daemon](../context-daemon/README.md), run by
 [context-http](../tools/http/context-http/README.md)) executes it with its
-`context_daemon::Session`, so every transport returns the same JSON.
+`context_daemon::Graphs`, so every transport returns the same JSON.
 
 ```text
 context-cli / shell ─┐
-context-mcp ─────────┴──► Request ──► context-http ──► context_daemon::Session ──► Response
+context-mcp ─────────┴──► Request ──► context-http ──► context_daemon::Graphs ──► Response
                                                               │
                                           context-read · context-search · context-trace
 ```
@@ -161,7 +161,7 @@ find the same daemon. Clients and new daemons look at both places, so a
 ## Store daemon and `connect`
 
 The store daemon ([context-http](../tools/http/context-http/README.md#store-daemon))
-keeps one `context_daemon::Session` in a `context_daemon::Host`
+keeps one `context_daemon::Graphs` in a `context_daemon::Host`
 ([context-daemon](../context-daemon/README.md)): tenants (each registered
 by `hello` and identified by a secret the daemon issues), leases (shared or
 exclusive, implicit or pinned), writer queues with an optional `wait_ms`, and
@@ -202,5 +202,5 @@ cargo test -p context-api   # unit tests of the protocol, client, connect, paths
 ```
 
 The acceptance suite (oracle, brute-force search, round trips, gate) runs
-against the daemon's `Session` and lives in
+against the daemon's `Graphs` and lives in
 [context-daemon](../context-daemon/README.md#testing).

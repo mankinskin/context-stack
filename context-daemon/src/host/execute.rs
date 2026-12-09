@@ -107,7 +107,7 @@ impl Inner {
             &mut waiter,
             |state, now, _| {
                 let State {
-                    tenants, graphs, ..
+                    sessions: tenants, access: graphs, ..
                 } = state;
                 let Some(graph) = graphs.get_mut(&path) else {
                     return Step::Done(false);
@@ -143,11 +143,11 @@ impl Inner {
             return Ok(());
         }
         let start = self.clock.now();
-        let result = self.session.load(&key.reference);
+        let result = self.graphs.load(&key.reference);
         let now = self.clock.now();
         let elapsed = now.saturating_duration_since(start);
         let mut state = self.lock();
-        if let Some(graph) = state.graphs.get_mut(&path) {
+        if let Some(graph) = state.access.get_mut(&path) {
             graph.loading = None;
             graph.loaded |= result.is_ok();
         }
@@ -197,7 +197,7 @@ impl Inner {
             let state = self.lock();
             let now = self.clock.now();
             let State {
-                tenants, graphs, ..
+                sessions: tenants, access: graphs, ..
             } = &*state;
             let Some(running) = graphs.get(&key.location.path).and_then(|graph| graph.run(run)) else {
                 return;
@@ -257,9 +257,9 @@ impl Inner {
                 running.work_tracker.update(WorkEvent::BeginFixed(Fixed::Operation), self.clock.now());
             });
             let operation_started = self.clock.now();
-            let response = self.session.execute(request);
+            let response = self.graphs.execute(request);
             guard.success = response.is_ok();
-            guard.loaded = Some(self.session.is_open(&key.location));
+            guard.loaded = Some(self.graphs.is_open(&key.location));
             if guard.success {
                 self.complete_operation(&key, run, operation_started);
             }
@@ -279,7 +279,7 @@ impl Inner {
             let bytes = super::work_context::graph_bytes(&key)?;
             let loaded = self
                 .lock()
-                .graphs
+                .access
                 .get(&key.location.path)
                 .expect("an admitted graph")
                 .loaded;
@@ -291,7 +291,7 @@ impl Inner {
         if let Some(tenant) = tenant {
             let mut state = self.lock();
             let now = self.clock.now();
-            if let Some(graph) = state.graphs.get_mut(&key.location.path) {
+            if let Some(graph) = state.access.get_mut(&key.location.path) {
                 graph.leases.entry(tenant).or_insert(Lease::new(LeaseMode::Shared, false, now));
             }
         }
@@ -312,7 +312,7 @@ impl Inner {
         let delete = matches!(request.command, Command::Delete { .. });
         let observer = self.observer(&key, run, tenant, opts.on_event.clone(), id);
         let operation_started = self.clock.now();
-        let response = self.session.execute_signals(request, observer);
+        let response = self.graphs.execute_signals(request, observer);
         guard.success = response.is_ok();
         if guard.success && matches!(fixed, Some(Fixed::Operation)) {
             self.complete_operation(&key, run, operation_started);
@@ -327,7 +327,7 @@ impl Inner {
                 running.work_tracker.complete_save(bytes, self.clock.now());
             });
         }
-        guard.loaded = Some(self.session.is_open(&key.location));
+        guard.loaded = Some(self.graphs.is_open(&key.location));
         guard.removed = delete && response.is_ok();
         Ok(response)
     }
@@ -376,9 +376,9 @@ impl Inner {
             running.work_tracker.update(begin, self.clock.now());
         });
         let start = self.clock.now();
-        let result = self.session.unload(&key.reference, save);
+        let result = self.graphs.unload(&key.reference, save);
         let now = self.clock.now();
-        guard.loaded = Some(self.session.is_open(&key.location));
+        guard.loaded = Some(self.graphs.is_open(&key.location));
         if let Ok(saved) = &result {
             guard.success = true;
             guard.removed = true;

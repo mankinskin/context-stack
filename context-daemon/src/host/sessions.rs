@@ -23,7 +23,7 @@ use super::{
     TenantId,
     state::{
         State,
-        Tenant,
+        TenantSession,
         millis,
     },
     wait::assert_not_in_sink,
@@ -68,7 +68,7 @@ impl Host {
         let mut state = self.inner.lock();
         let now = self.inner.clock.now();
         self.inner.sweep(&mut state, now);
-        let tenant = state.tenants.get_mut(&tenant).ok_or(ApiError::UnknownTenant)?;
+        let tenant = state.sessions.get_mut(&tenant).ok_or(ApiError::UnknownTenant)?;
         tenant.last_active = now;
         Ok(())
     }
@@ -83,7 +83,7 @@ impl Host {
     ) -> Result<(), ApiError> {
         let mut state = self.inner.lock();
         self.inner.sweep(&mut state, self.inner.clock.now());
-        let tenant = state.tenants.get_mut(&tenant).ok_or(ApiError::UnknownTenant)?;
+        let tenant = state.sessions.get_mut(&tenant).ok_or(ApiError::UnknownTenant)?;
         tenant.name = name.to_string();
         Ok(())
     }
@@ -103,10 +103,10 @@ impl Host {
         let now = self.inner.clock.now();
         self.inner.sweep(&mut state, now);
         let id = state.next_id();
-        let entry = state.tenants.get_mut(&tenant).ok_or(ApiError::UnknownTenant)?;
+        let entry = state.sessions.get_mut(&tenant).ok_or(ApiError::UnknownTenant)?;
         entry.channels.insert(id, sink);
         entry.last_active = now;
-        for lease in state.graphs.values_mut().filter_map(|graph| graph.leases.get_mut(&tenant)) {
+        for lease in state.access.values_mut().filter_map(|graph| graph.leases.get_mut(&tenant)) {
             lease.channel_cap = None;
         }
         Ok(ChannelId(id))
@@ -125,8 +125,8 @@ impl Host {
         let now = self.inner.clock.now();
         let State {
             timing,
-            tenants,
-            graphs,
+            sessions: tenants,
+            access: graphs,
             ..
         } = &mut *state;
         let Some(entry) = tenants.get_mut(&tenant) else { return };
@@ -159,7 +159,7 @@ impl Host {
         let now = self.inner.clock.now();
         self.inner.sweep(&mut state, now);
         let mut tenants: Vec<_> = state
-            .tenants
+            .sessions
             .values()
             .map(|t| TenantInfo {
                 public_id: t.public_id.clone(),
@@ -202,13 +202,13 @@ impl Inner {
         let secret = random_hex(16);
         let public_id = loop {
             let id = random_hex(4);
-            if state.tenants.values().all(|t| t.public_id != id) {
+            if state.sessions.values().all(|t| t.public_id != id) {
                 break id;
             }
         };
         let id = TenantId(state.next_id());
         state.secrets.insert(secret.clone(), id);
-        state.tenants.insert(id, Tenant {
+        state.sessions.insert(id, TenantSession {
             secret: secret.clone(),
             public_id: public_id.clone(),
             name: name.to_string(),
@@ -229,9 +229,9 @@ impl Inner {
         state: &mut State,
         tenant: TenantId,
     ) -> Option<String> {
-        let removed = state.tenants.remove(&tenant)?;
+        let removed = state.sessions.remove(&tenant)?;
         state.secrets.remove(&removed.secret);
-        for graph in state.graphs.values_mut() {
+        for graph in state.access.values_mut() {
             graph.leases.remove(&tenant);
         }
         Some(removed.public_id)
@@ -246,7 +246,7 @@ impl Inner {
     ) -> Vec<String> {
         let timing = state.timing.clone();
         let ended: Vec<TenantId> = state
-            .tenants
+            .sessions
             .iter()
             .filter(|(_, tenant)| !tenant.alive(now, &timing))
             .map(|(id, _)| *id)
@@ -256,7 +256,7 @@ impl Inner {
             .filter_map(|tenant| Self::remove_tenant(state, tenant))
             .collect();
         let mut expired = false;
-        for graph in state.graphs.values_mut() {
+        for graph in state.access.values_mut() {
             let busy: HashSet<TenantId> = graph
                 .running
                 .iter()
@@ -269,7 +269,7 @@ impl Inner {
                 .retain(|tenant, lease| busy.contains(tenant) || lease.valid(now, &timing));
             expired |= graph.leases.len() != before;
         }
-        state.graphs.retain(|_, graph| !graph.idle());
+        state.access.retain(|_, graph| !graph.idle());
         if expired || !ended.is_empty() {
             self.changed.notify_all();
         }
@@ -288,7 +288,7 @@ impl Inner {
         let mut state = self.lock();
         let now = self.clock.now();
         self.sweep(&mut state, now);
-        let entry = state.tenants.get_mut(&tenant).ok_or(ApiError::UnknownTenant)?;
+        let entry = state.sessions.get_mut(&tenant).ok_or(ApiError::UnknownTenant)?;
         entry.active += 1;
         entry.last_active = now;
         Ok(Some(tenant))

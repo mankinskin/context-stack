@@ -1,7 +1,7 @@
 //! Commands, the request/response envelope and command results.
 //!
 //! Every transport (CLI, HTTP, WebSocket, MCP) sends a [`Request`] to the
-//! daemon, which executes it (`context_daemon::Session::execute`), and
+//! daemon, which executes it (`context_daemon::Graphs::execute`), and
 //! returns its [`Response`] unchanged.
 //!
 //! JSON shapes:

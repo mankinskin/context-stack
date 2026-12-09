@@ -24,7 +24,7 @@ fn create_and_read_create_reconcile_graph_changes_ahead_in_the_queue() {
     {
         let dir = tempfile::tempdir().unwrap();
         let host = Host::with_clock(
-            SessionConfig::new(dir.path()),
+            GraphsConfig::new(dir.path()),
             HostConfig::this_process(),
             Arc::new(TickClock {
                 start: Instant::now(),
@@ -138,7 +138,7 @@ fn create_and_read_create_reconcile_graph_changes_ahead_in_the_queue() {
             read_wait.wait_for(|events| !waits(events).is_empty());
             {
                 let state = host.inner.lock();
-                let ticket = state.graphs[&key.location.path]
+                let ticket = state.access[&key.location.path]
                     .queue
                     .iter()
                     .find(|ticket| ticket.request == Some(3))
@@ -171,7 +171,7 @@ fn create_and_read_create_reconcile_graph_changes_ahead_in_the_queue() {
             stepper.next();
             {
                 let state = host.inner.lock();
-                let running = state.graphs[&key.location.path]
+                let running = state.access[&key.location.path]
                     .running
                     .iter()
                     .find(|running| running.request == Some(3))

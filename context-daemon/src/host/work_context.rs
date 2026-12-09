@@ -22,16 +22,16 @@ impl Inner {
         key: &GraphKey,
         command: &Command,
     ) -> Result<WorkContext, ApiError> {
-        let graph_loaded = self.session.is_open(&key.location)
-            || self.lock().graphs.get(&key.location.path).is_some_and(|graph| graph.loaded);
+        let graph_loaded = self.graphs.is_open(&key.location)
+            || self.lock().access.get(&key.location.path).is_some_and(|graph| graph.loaded);
         let graph_bytes = graph_bytes(key)?;
-        let config = self.session.config();
+        let config = self.graphs.config();
         let file_input_sizes = input_file_sizes(command, config.allow_fs.as_deref())?;
         Ok(WorkContext {
             graph_loaded,
             graph_bytes,
             file_input_sizes,
-            save_on_write: self.session.saves_on_write(),
+            save_on_write: self.graphs.saves_on_write(),
         })
     }
 }

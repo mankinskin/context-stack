@@ -41,7 +41,7 @@ impl Drop for Active<'_> {
         let Some(tenant) = self.1 else { return };
         let mut state = self.0.lock();
         let now = self.0.clock.now();
-        if let Some(tenant) = state.tenants.get_mut(&tenant) {
+        if let Some(tenant) = state.sessions.get_mut(&tenant) {
             tenant.active = tenant.active.saturating_sub(1);
             tenant.last_active = now;
         }
@@ -144,7 +144,7 @@ impl Drop for Admission<'_> {
             let mut guard = RunGuard::new(self.inner, self.key, run, self.tenant);
             guard.rollback = self.rollback;
         } else if let Some(ticket) = self.ticket {
-            if let Some(graph) = self.inner.lock().graphs.get_mut(&self.key.location.path) {
+            if let Some(graph) = self.inner.lock().access.get_mut(&self.key.location.path) {
                 graph.remove_ticket(ticket);
             }
             self.inner.changed.notify_all();
@@ -166,7 +166,7 @@ impl Inner {
         let mut state = self.lock();
         if state.draining {
             return Err(ApiError::DaemonUnavailable {
-                store: self.session.store().dir().display().to_string(),
+                store: self.graphs.store().dir().display().to_string(),
                 reason: "the daemon is shutting down".into(),
                 hints: vec![
                     "send the request again once the daemon has exited; a client in mode `start` starts a new one"
@@ -183,9 +183,9 @@ impl Inner {
         &self,
         graph: &str,
     ) -> Result<GraphKey, ApiError> {
-        self.session.check_graph_ref(graph)?;
+        self.graphs.check_graph_ref(graph)?;
         Ok(GraphKey {
-            location: self.session.store().resolve(graph)?,
+            location: self.graphs.store().resolve(graph)?,
             reference: graph.to_string(),
         })
     }
@@ -198,8 +198,8 @@ impl Inner {
         let mut state = self.lock();
         let now = self.clock.now();
         let State {
-            tenants,
-            graphs,
+            sessions: tenants,
+            access: graphs,
             models,
             ..
         } = &mut *state;

@@ -1,6 +1,6 @@
 //! Guard of the one connection path (daemon plan §5.9): front ends obtain
 //! their backend through `context_api::connect`. A front end's source under
-//! `tools/*/src` that constructs a `Session`, a `RemoteBackend` or a socket
+//! `tools/*/src` that constructs a `Graphs`, a `RemoteBackend` or a socket
 //! client itself fails this test, so routing, hints and the socket checks
 //! cannot be bypassed. Test modules (`#[cfg(test)] mod tests`, inline or
 //! as a `tests.rs` file or `tests/` directory) are not front-end code; other
@@ -13,8 +13,8 @@ use std::path::{
 
 /// Constructions that only `connect` (or the daemon) may make.
 const FORBIDDEN: [&str; 7] = [
-    "Session::new(",
-    "Session::with_",
+    "Graphs::new(",
+    "Graphs::with_",
     "RemoteBackend::new(",
     "RemoteBackend::unix",
     "UnixStream::connect(",
@@ -124,20 +124,20 @@ fn block_len(text: &str) -> usize {
 
 #[test]
 fn only_test_modules_are_skipped() {
-    let text = "use a::Session;\n\
+    let text = "use a::Graphs;\n\
         #[cfg(test)]\n\
         type Clock = Fake;\n\
-        fn open() { Session::new(config) }\n\
+        fn open() { Graphs::new(config) }\n\
         #[cfg(test)]\n\
-        mod tests {\n    fn t() { if x { Session::with_y() } }\n}\n\
+        mod tests {\n    fn t() { if x { Graphs::with_y() } }\n}\n\
         #[cfg(all(test, unix))]\n\
         mod tests;\n\
         fn after() { RemoteBackend::new(url) }\n";
     let code = front_end_code(text);
-    assert!(code.contains("Session::new(config)"), "{code}");
+    assert!(code.contains("Graphs::new(config)"), "{code}");
     assert!(code.contains("type Clock = Fake;"), "{code}");
     assert!(code.contains("RemoteBackend::new(url)"), "{code}");
-    assert!(!code.contains("Session::with_y"), "{code}");
+    assert!(!code.contains("Graphs::with_y"), "{code}");
     assert!(!code.contains("mod tests"), "{code}");
 }
 
@@ -154,7 +154,7 @@ fn test_module_files_are_skipped_only_when_declared_as_tests() {
     ] {
         std::fs::create_dir(dir).unwrap();
         std::fs::write(dir.join("mod.rs"), declaration).unwrap();
-        std::fs::write(dir.join("tests.rs"), "fn t() { Session::new(c) }\n").unwrap();
+        std::fs::write(dir.join("tests.rs"), "fn t() { Graphs::new(c) }\n").unwrap();
     }
     std::fs::write(both.join("main.rs"), "mod tests;\n").unwrap();
     let mut files = Vec::new();
@@ -210,7 +210,7 @@ fn front_ends_connect_only_through_connect() {
 }
 
 /// There is no in-process route (redesign D3): no file of the connection
-/// path, its tests included, names a `Session` or `SessionConfig`.
+/// path, its tests included, names a `Graphs` or `GraphsConfig`.
 #[test]
 fn the_connection_path_has_no_session() {
     fn files(
@@ -232,9 +232,9 @@ fn the_connection_path_has_no_session() {
     assert!(found.iter().any(|file| file.ends_with("connect/mod.rs")), "{found:?}");
     let named: Vec<&PathBuf> = found
         .iter()
-        .filter(|file| std::fs::read_to_string(file).unwrap().contains("Session"))
+        .filter(|file| std::fs::read_to_string(file).unwrap().contains("Graphs"))
         .collect();
-    assert!(named.is_empty(), "the connection path names a Session: {named:#?}");
+    assert!(named.is_empty(), "the connection path names a Graphs: {named:#?}");
 }
 
 /// Files of `crate` (`cli` or `mcp`) under `tools/<crate>/context-<crate>/src`

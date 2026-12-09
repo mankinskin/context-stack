@@ -5,8 +5,8 @@ use std::sync::Arc;
 use context_trace::positioned::GraphRead;
 
 use super::{
-    GraphSlot,
-    Session,
+    LoadedGraph,
+    Graphs,
 };
 use context_api::{
     error::ApiError,
@@ -29,7 +29,7 @@ use crate::{
     store::OpenMode,
 };
 
-impl Session {
+impl Graphs {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn read(
         &self,
@@ -53,7 +53,7 @@ impl Session {
         &self,
         id: Option<u64>,
         graph: &str,
-        slot: Option<Arc<GraphSlot>>,
+        slot: Option<Arc<LoadedGraph>>,
         items: Vec<Item>,
         create: bool,
         save: SavePolicy,
@@ -63,11 +63,11 @@ impl Session {
     ) -> Result<ReadReport, ApiError> {
         let found = match slot {
             Some(slot) => Ok(slot),
-            None => self.slot(graph, OpenMode::Exclusive),
+            None => self.loaded(graph, OpenMode::Exclusive),
         };
         let slot = match found {
             Err(ApiError::GraphNotFound { .. }) if create => {
-                let slot = self.create_slot(graph, false)?;
+                let slot = self.create(graph, false)?;
                 if let Some(sink) = signals {
                     sink(&ReadSignal::Created);
                 }
@@ -77,7 +77,7 @@ impl Session {
         };
         let name = slot.location.name.clone();
 
-        let mut open = self.writer(&slot)?;
+        let mut open = self.write_access(&slot)?;
         let before = slot.graph.read().vertex_count();
         let mut legacy = ReadProgress::new(name.clone(), id);
         let mut progress = |signal: ReadSignal| {

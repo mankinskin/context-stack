@@ -101,7 +101,7 @@ fn text_len(input: &Input) -> usize {
 
 fn local_backend(store: std::path::PathBuf) -> impl Backend {
     context_daemon::Host::new(
-        context_daemon::SessionConfig::new(store),
+        context_daemon::GraphsConfig::new(store),
         context_daemon::HostConfig::this_process(),
     )
     .backend(context_daemon::Caller::Anonymous)

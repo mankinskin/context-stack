@@ -431,9 +431,9 @@ starting the daemon, the daemon host lookup, version and protocol checks,
 the socket owner check, the spawned daemon's environment and wait lines.
 Commands of the tests start the test store's daemon, which the store stops
 when it is dropped (`tests/common`). `tests/guard.rs` fails if a front end
-under `tools/*/src` constructs a `Session`, a `RemoteBackend` or a socket
+under `tools/*/src` constructs a `Graphs`, a `RemoteBackend` or a socket
 client instead of calling `context_api::connect`, if the connection path
-(`context-api/src/daemon/connect`) names a `Session`, and if the code of
+(`context-api/src/daemon/connect`) names a `Graphs`, and if the code of
 `context-cli` or `context-mcp` (test modules aside) uses `context_daemon` or
 `context_http`, a client depends on `context-daemon`, `context-cli` on
 `context-http` or `context-mcp`, or `context-api` on a graph crate.

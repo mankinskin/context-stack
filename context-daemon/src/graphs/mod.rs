@@ -6,13 +6,13 @@ mod exec;
 mod lifecycle;
 mod read;
 mod run;
-mod slots;
+mod loaded;
 #[cfg(test)]
 mod tests;
 
 pub use self::config::{
     SaveMode,
-    SessionConfig,
+    GraphsConfig,
 };
 
 use std::{
@@ -58,10 +58,9 @@ use crate::store::{
 /// An open graph shared by concurrent commands.
 ///
 /// Mutations hold `open` (the writer slot) for their whole duration;
-/// queries never take it: they read `graph` (the reader commits per step
-/// under its write lock) and the metadata snapshot published after every
-/// mutation.
-struct GraphSlot {
+/// queries never take it: the reader writes the graph only to add atoms
+/// and to commit a finished sequence, so queries see the committed graph.
+struct LoadedGraph {
     location: GraphLocation,
     graph: PositionedGraphRef,
     meta: RwLock<Arc<GraphMeta>>,
@@ -71,7 +70,7 @@ struct GraphSlot {
     used: Mutex<Instant>,
 }
 
-impl GraphSlot {
+impl LoadedGraph {
     fn new(open: OpenGraph) -> Self {
         Self {
             location: open.location.clone(),
@@ -102,12 +101,12 @@ impl GraphSlot {
 
 /// The writer slot of a graph, exclusively locked for one mutating command.
 /// In lease mode the file lock is released when the command ends.
-struct Writer<'a> {
+struct WriteAccess<'a> {
     open: MutexGuard<'a, OpenGraph>,
     lease: bool,
 }
 
-impl Deref for Writer<'_> {
+impl Deref for WriteAccess<'_> {
     type Target = OpenGraph;
 
     fn deref(&self) -> &OpenGraph {
@@ -115,13 +114,13 @@ impl Deref for Writer<'_> {
     }
 }
 
-impl DerefMut for Writer<'_> {
+impl DerefMut for WriteAccess<'_> {
     fn deref_mut(&mut self) -> &mut OpenGraph {
         &mut self.open
     }
 }
 
-impl Drop for Writer<'_> {
+impl Drop for WriteAccess<'_> {
     fn drop(&mut self) {
         if self.lease {
             self.open.release();
@@ -132,26 +131,26 @@ impl Drop for Writer<'_> {
 /// Executes [`Request`]s against the graphs of one store.
 ///
 /// `execute` takes `&self`, so a server can run queries concurrently.
-pub struct Session {
-    config: SessionConfig,
+pub struct Graphs {
+    config: GraphsConfig,
     store: GraphStore,
     events: Option<EventSink>,
-    graphs: Mutex<HashMap<PathBuf, Arc<GraphSlot>>>,
+    loaded: Mutex<HashMap<PathBuf, Arc<LoadedGraph>>>,
     /// One lock per graph path, held while the graph is loaded or created,
-    /// so `graphs` is not held during a load (other graphs stay usable).
+    /// so `loaded` is not held during a load (other graphs stay usable).
     loading: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
     /// `config.save`, changeable while the session runs.
     save_on_write: AtomicBool,
-    /// The longest graph load since [`Session::take_load_time`].
+    /// The longest graph load since [`Graphs::take_load_time`].
     load_time: Mutex<Option<(String, Duration)>>,
 }
 
-impl Session {
-    pub fn new(config: SessionConfig) -> Self {
+impl Graphs {
+    pub fn new(config: GraphsConfig) -> Self {
         Self {
             store: GraphStore::new(config.store_dir.clone()).with_lock_wait(config.lock_wait),
             events: None,
-            graphs: Mutex::new(HashMap::new()),
+            loaded: Mutex::new(HashMap::new()),
             loading: Mutex::new(HashMap::new()),
             save_on_write: AtomicBool::new(config.save == SaveMode::OnWrite),
             load_time: Mutex::new(None),
@@ -178,7 +177,7 @@ impl Session {
         self.save_on_write.load(Ordering::SeqCst)
     }
 
-    pub fn config(&self) -> &SessionConfig {
+    pub fn config(&self) -> &GraphsConfig {
         &self.config
     }
 

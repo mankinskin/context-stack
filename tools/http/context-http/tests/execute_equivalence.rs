@@ -1,5 +1,5 @@
 //! The same request script gives the same `Response` JSON through
-//! `POST /v1/execute` as through `Session::execute` in process.
+//! `POST /v1/execute` as through `Graphs::execute` in process.
 
 mod common;
 

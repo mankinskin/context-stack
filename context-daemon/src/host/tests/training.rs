@@ -1,7 +1,7 @@
 use super::resolution::TickClock;
 use super::*;
 use crate::host::state::ModelKey;
-use crate::session::SaveMode;
+use crate::graphs::SaveMode;
 use context_api::types::VertexRef;
 use crate::work::{
     Kind,
@@ -9,7 +9,7 @@ use crate::work::{
 };
 use std::sync::atomic::AtomicU64;
 
-fn host_with_tick_clock(config: SessionConfig) -> Host {
+fn host_with_tick_clock(config: GraphsConfig) -> Host {
     Host::with_clock(
         config,
         HostConfig::this_process(),
@@ -42,7 +42,7 @@ fn count(
 #[test]
 fn failed_request_after_cold_load_does_not_train_the_load() {
     let dir = tempfile::tempdir().unwrap();
-    let host = host_with_tick_clock(SessionConfig::new(dir.path()));
+    let host = host_with_tick_clock(GraphsConfig::new(dir.path()));
     assert!(execute(&host, Command::New { graph: "g".into(), overwrite: false }));
     assert!(execute(&host, read("g", &["abcabd".into()])));
     host.close(Caller::Anonymous, "g", false, false, &ExecOptions::default()).unwrap();
@@ -62,7 +62,7 @@ fn failed_request_after_cold_load_does_not_train_the_load() {
 #[test]
 fn successful_cold_load_trains_the_load_once() {
     let dir = tempfile::tempdir().unwrap();
-    let host = host_with_tick_clock(SessionConfig::new(dir.path()));
+    let host = host_with_tick_clock(GraphsConfig::new(dir.path()));
     assert!(execute(&host, Command::New { graph: "g".into(), overwrite: false }));
     assert!(execute(&host, read("g", &["abcabd".into()])));
     host.close(Caller::Anonymous, "g", false, false, &ExecOptions::default()).unwrap();
@@ -75,11 +75,11 @@ fn successful_cold_load_trains_the_load_once() {
 #[test]
 fn auto_save_is_planned_and_trained_after_a_runtime_switch_to_on_write() {
     let dir = tempfile::tempdir().unwrap();
-    let mut config = SessionConfig::new(dir.path());
+    let mut config = GraphsConfig::new(dir.path());
     config.save = SaveMode::Manual;
     let host = host_with_tick_clock(config);
     assert!(execute(&host, Command::New { graph: "g".into(), overwrite: false }));
-    host.session().set_save_mode(SaveMode::OnWrite);
+    host.graphs().set_save_mode(SaveMode::OnWrite);
     let command = read("g", &["abcabd".into()]);
     let key = host.inner.key("g").unwrap();
     let context = host.inner.work_context(&key, &command).unwrap();
