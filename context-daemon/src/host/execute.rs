@@ -50,6 +50,7 @@ use context_api::{
         Event,
         EventSink,
     },
+    input,
     types::SaveReport,
     util::sync::lock,
 };
@@ -222,6 +223,10 @@ impl Inner {
         request: Request,
         opts: &ExecOptions,
     ) -> Result<Response, ApiError> {
+        let request = Request {
+            id: request.id,
+            command: input::normalize(request.command)?,
+        };
         let tenant = self.begin(caller)?;
         let _active = Active(self, tenant);
         let Some(graph) = request.command.graph().map(str::to_string) else {
@@ -230,7 +235,7 @@ impl Inner {
         let key = self.key(&graph)?;
         let id = request.id;
         let access = Access::of(&request.command);
-        let context = self.work_context(&key, &request.command)?;
+        let context = self.work_context(&key)?;
         let work = Work::for_command_with_context(&request.command, context);
         if let Command::Close { save, .. } = request.command {
             let saved = self.close(tenant, &key, save, id, opts)?;
@@ -360,7 +365,7 @@ impl Inner {
             graph: key.reference.clone(),
             save,
         };
-        let work = Work::for_command_with_context(&command, self.work_context(key, &command)?);
+        let work = Work::for_command_with_context(&command, self.work_context(key)?);
         let run = self.queue_write(
             tenant,
             key,

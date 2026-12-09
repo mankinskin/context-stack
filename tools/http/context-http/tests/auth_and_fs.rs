@@ -66,7 +66,7 @@ async fn token_required() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn file_inputs_are_refused() {
+async fn file_inputs_are_rejected() {
     let files = tempfile::tempdir().unwrap();
     let inside = files.path().join("a.txt");
     std::fs::write(&inside, "abcabc").unwrap();
@@ -77,7 +77,7 @@ async fn file_inputs_are_refused() {
         .await;
     assert_eq!(
         (status, error_kind(&refused)),
-        (StatusCode::FORBIDDEN, "forbidden")
+        (StatusCode::BAD_REQUEST, "invalid_input")
     );
     server.stop().await;
 }

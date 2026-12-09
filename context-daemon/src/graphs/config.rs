@@ -40,8 +40,10 @@ pub struct GraphsConfig {
     /// reporting the holder pid in a `Wait` event, instead of failing with
     /// `Locked` at once (`--wait`).
     pub lock_wait: Option<Duration>,
-    /// `Input::File` paths are allowed below this directory; `None` refuses
-    /// file inputs.
+    /// Graph references that are paths are allowed below this directory (see
+    /// `allow_graph_paths`). Inputs are never read from files by the daemon:
+    /// `read` and `create` take texts, and clients resolve files
+    /// (`context_api::input::resolve_files`).
     pub allow_fs: Option<PathBuf>,
     /// Hard vertex cap of render/export that `Gate::force` cannot lift.
     pub render_cap: Option<usize>,

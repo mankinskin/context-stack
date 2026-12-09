@@ -74,7 +74,7 @@ impl Models {
     ) -> f64 {
         let curve = self.curve(phase.kind);
         if let (Kind::Read, WorkSize::ReadInputs(sizes)) = (phase.kind, &phase.size) {
-            return sizes.iter().map(|size| curve.predict(size.units())).sum();
+            return sizes.iter().map(|size| curve.predict(*size)).sum();
         }
         curve.predict(phase.sample_size())
     }

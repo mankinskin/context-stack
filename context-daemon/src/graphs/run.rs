@@ -13,6 +13,7 @@ use context_api::{
         Event,
         EventSink,
     },
+    input,
     types::SavePolicy,
     util::sync::lock,
 };
@@ -92,8 +93,8 @@ impl Graphs {
                 save,
                 steps,
             } => {
-                let items = self.resolve_read_inputs(inputs, split, signals)?;
-                self.read(id, &graph, items, create, save, steps, observed, signals)
+                let sequences = input::split(inputs, split)?;
+                self.read(id, &graph, sequences, create, save, steps, observed, signals)
                     .map(CommandResult::Read)
             },
             Command::Create {
@@ -102,7 +103,7 @@ impl Graphs {
                 split,
                 overwrite,
             } => {
-                let items = self.resolve_read_inputs(inputs, split, signals)?;
+                let sequences = input::split(inputs, split)?;
                 let slot = self.create_with(&graph, overwrite, false)?;
                 if let Some(sink) = signals {
                     sink(&ReadSignal::Created);
@@ -113,7 +114,7 @@ impl Graphs {
                     id,
                     &graph,
                     created,
-                    items,
+                    sequences,
                     false,
                     SavePolicy::Now,
                     false,
@@ -191,27 +192,6 @@ impl Graphs {
             #[cfg(feature = "logs")]
             command => self.run_log_command(command),
         }
-    }
-
-    fn resolve_read_inputs(
-        &self,
-        inputs: Vec<context_api::types::Input>,
-        split: context_api::types::Split,
-        signals: Option<&SignalSink>,
-    ) -> Result<Vec<ops::read::Item>, ApiError> {
-        if let Some(sink) = signals {
-            sink(&ReadSignal::Resolving);
-        }
-        let (items, bytes) = ops::read::resolve_inputs_counted(
-            inputs,
-            split,
-            self.config.allow_fs.as_deref(),
-            signals,
-        )?;
-        if let Some(sink) = signals {
-            sink(&ReadSignal::Resolved { bytes });
-        }
-        Ok(items)
     }
 
     #[cfg(feature = "logs")]

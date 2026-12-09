@@ -82,8 +82,6 @@ fn actual_split_signals_refine_item_estimates_and_ignore_empty_samples() {
     let mut models = Models::default();
     let mut tracker = WorkTracker::new(work, now, models.clone());
     tracker.load_ready(None, now);
-    signal(&mut tracker, &ReadSignal::Resolving, now);
-    signal(&mut tracker, &ReadSignal::Resolved { bytes: 2 }, now);
     signal(
         &mut tracker,
         &ReadSignal::Items {
@@ -200,7 +198,7 @@ fn read_costs_sum_unsplit_inputs_before_reader_split_signals_arrive() {
     );
     // The fitted curve is .0001*x^2: two 100-char inputs cost 2 seconds,
     // rather than the 4 seconds predicted for one aggregated 200-char item.
-    assert!((models.predict_phase(&work.phases[1]) - 2.0).abs() < 1e-8);
+    assert!((models.predict_phase(&work.phases[0]) - 2.0).abs() < 1e-8);
 }
 #[test]
 fn read_phases_resolve_after_load_and_empty_reads_finish_cleanly() {
@@ -225,9 +223,6 @@ fn read_phases_resolve_after_load_and_empty_reads_finish_cleanly() {
     let mut tracker = WorkTracker::new(work, now, models);
     assert_eq!(tracker.current_phase(), Some(Phase::Loading));
     tracker.load_ready(None, now);
-    signal(&mut tracker, &ReadSignal::Resolving, now);
-    assert_eq!(tracker.current_phase(), Some(Phase::Resolving));
-    signal(&mut tracker, &ReadSignal::Resolved { bytes: 0 }, now);
     assert_eq!(tracker.current_phase(), Some(Phase::Reading));
     signal(&mut tracker, &ReadSignal::Items { items: Vec::new() }, now);
     assert_eq!(tracker.current_phase(), Some(Phase::Reading));

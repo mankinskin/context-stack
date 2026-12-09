@@ -72,7 +72,7 @@ JSON (all transports):
 
 | Command | Purpose |
 |---|---|
-| `new`, `create`, `read` | create an empty graph; create from inputs; read inputs (`text`, or `file` below `allow_fs`) with optional `split` (`lines`, `paragraphs`), `steps`, `save` policy |
+| `new`, `create`, `read` | create an empty graph; create from inputs; read inputs (`text`; clients turn files into texts with `input::resolve_files`, the daemon rejects `file`) with optional `split` (`lines`, `paragraphs`), `steps`, `save` policy |
 | `search` | find a query; views `summary` (the outcome), `path` (the search response), `parents` (direct parents of the matched vertex, with offsets) |
 | `vertex`, `inputs`, `info`, `validate` | inspect a vertex (by index or text): label, composition, parents and the inputs it is the whole of; the input log; the counts stored in the graph header; structural and retention checks |
 | `render` | `ascii`, `ascii_dag`, `dot`, `mermaid`, `json` of the graph or of the descendants of `root` (with `depth`), behind a size gate |

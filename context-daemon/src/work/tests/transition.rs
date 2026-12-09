@@ -141,23 +141,15 @@ fn loader_and_waiter_advance_once_only_the_loader_measures() {
 #[test]
 fn reader_transitions_use_slots_even_with_repeated_running_labels() {
     let mut work = read_plan(true, SavePolicy::Defer);
-    work.phases[2].phase = Phase::Running;
+    work.phases[1].phase = Phase::Running;
     let mut run = Run::new(work);
     train(&mut run.models, Kind::Read, 4.0, 10.0);
-    let resolving = ReadSignal::Resolving;
-    let resolved = ReadSignal::Resolved { bytes: 4 };
     let created = ReadSignal::Created;
     let items = ReadSignal::Items { items: vec![("one".into(), 4)] };
     let item = ReadSignal::Item { index: 0 };
-    run.event(0, Event::Read(&resolving));
-    run.event(1, Event::Read(&resolving));
-    let resolve = run.event(1, Event::Read(&resolved));
-    assert_eq!(
-        resolve,
-        Sample::new(Kind::Resolve, 4.0, Duration::from_secs(1)).into_iter().collect::<Vec<_>>(),
-    );
     assert_eq!(run.kind(), Some(Kind::ReadCreate));
-    assert!(run.event(2, Event::Read(&resolved)).is_empty());
+    assert!(run.event(2, Event::Read(&items)).is_empty());
+    assert_eq!(run.kind(), Some(Kind::ReadCreate));
     assert_eq!(run.event(3, Event::Read(&created))[0].kind, Kind::ReadCreate);
     assert_eq!(run.kind(), Some(Kind::Read));
     assert!(run.event(4, Event::Read(&created)).is_empty());
@@ -216,43 +208,19 @@ fn explicit_save_completes_once_after_readiness() {
 }
 
 #[test]
-fn resolve_credit_and_elapsed_time_do_not_increase_eta_at_fixed_total() {
-    let mut run = Run::new(read_plan(false, SavePolicy::Defer));
-    train(&mut run.models, Kind::Resolve, 20_000.0, 2.0);
-    run.event(0, Event::Read(&ReadSignal::Resolving));
-    let progress = |copied| ReadSignal::ResolutionProgress {
-        input: 0,
-        completed: 0,
-        size: 20_000,
-        copied,
-    };
-    run.event(1, Event::Read(&progress(5_000)));
-    let credited = run.remaining(1);
-    assert!(run.remaining(30) <= credited);
-    let before = run.remaining(30);
-    run.event(30, Event::Read(&progress(6_000)));
-    assert!(run.remaining(30) < before);
-    let before_duplicate = run.remaining(31);
-    run.event(31, Event::Read(&progress(5_000)));
-    assert_eq!(run.remaining(31), before_duplicate);
-}
-
-#[test]
 fn finish_without_saving_flushes_last_item_only_on_success() {
     for success in [true, false] {
         let work = read_plan(false, SavePolicy::Now);
         let start = Instant::now();
         let mut tracker = WorkTracker::new(work, start, Models::default());
-        signal(&mut tracker, &ReadSignal::Resolving, start);
         let at = start + Duration::from_secs(1);
-        signal(&mut tracker, &ReadSignal::Resolved { bytes: 4 }, at);
         signal(&mut tracker, &ReadSignal::Items { items: vec![("item".into(), 4)] }, at);
         signal(&mut tracker, &ReadSignal::Item { index: 0 }, at);
         let end = at + Duration::from_secs(1);
         signal(&mut tracker, &ReadSignal::Chars { done: 4 }, end);
         let samples = tracker.finish(end, success);
         let kinds: Vec<_> = samples.into_iter().map(|sample| sample.kind).collect();
-        assert_eq!(kinds, if success { vec![Kind::Resolve, Kind::Read] } else { vec![] });
+        assert_eq!(kinds, if success { vec![Kind::Read] } else { vec![] });
         assert!(tracker.finish(end, true).is_empty());
         assert_eq!(tracker.remaining(end), Duration::ZERO);
     }

@@ -2,7 +2,6 @@ mod events;
 mod leases;
 mod locks;
 mod plan;
-mod resolution;
 
 use std::{
     sync::{
@@ -117,7 +116,7 @@ fn errors_map_to_kinds() {
     let err = run(&session, Command::New { graph: "missing".into(), overwrite: false }).unwrap_err();
     assert_eq!(err.kind, ErrorKind::AlreadyExists);
     let err = run(&session, read("missing", vec![Input::File { path: "/etc/hostname".into() }])).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::Forbidden);
+    assert_eq!(err.kind, ErrorKind::InvalidInput);
 }
 
 #[test]

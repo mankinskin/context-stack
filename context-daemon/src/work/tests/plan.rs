@@ -1,9 +1,6 @@
 use std::time::Duration;
 
-use super::super::model::{
-    ReadInputSize,
-    WorkSize,
-};
+use super::super::model::WorkSize;
 use super::super::{
     Models,
     Phase,
@@ -144,10 +141,10 @@ fn all_commands_have_finite_work() {
     }
 }
 #[test]
-fn work_context_omits_warm_load_and_deferred_save_and_uses_file_bytes() {
+fn work_context_omits_warm_load_and_deferred_save_and_counts_chars() {
     let command = Command::Read {
         graph: "g".into(),
-        inputs: vec![Input::File { path: "f".into() }],
+        inputs: vec![Input::Text { text: "é".repeat(4_096), label: None }],
         split: Default::default(),
         create: false,
         save: context_api::types::SavePolicy::Defer,
@@ -158,22 +155,19 @@ fn work_context_omits_warm_load_and_deferred_save_and_uses_file_bytes() {
         WorkContext {
             graph_loaded: true,
             graph_bytes: Some(12_000),
-            file_input_sizes: vec![4_096],
             save_on_write: true,
         },
     );
-    assert_eq!(warm.phases.len(), 2);
+    assert_eq!(warm.phases.len(), 1);
     assert!(matches!(
-        &warm.phases[1].size,
-        WorkSize::ReadInputs(sizes)
-            if matches!(sizes.as_slice(), [ReadInputSize::FileByteUpperBound(4_096)])
+        &warm.phases[0].size,
+        WorkSize::ReadInputs(sizes) if sizes.as_slice() == [4_096.0]
     ));
     let cold = Work::for_command_with_context(
         &command,
         WorkContext {
             graph_loaded: false,
             graph_bytes: Some(12_000),
-            file_input_sizes: vec![4_096],
             save_on_write: true,
         },
     );
@@ -194,7 +188,6 @@ fn work_context_omits_warm_load_and_deferred_save_and_uses_file_bytes() {
         WorkContext {
             graph_loaded: true,
             graph_bytes: Some(12_000),
-            file_input_sizes: vec![4_096],
             save_on_write: false,
         },
     );

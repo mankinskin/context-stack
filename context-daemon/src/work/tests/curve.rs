@@ -23,7 +23,6 @@ fn every_default_prediction_is_positive_for_work_and_zero_for_no_work() {
     for kind in [
         Kind::Load,
         Kind::Save,
-        Kind::Resolve,
         Kind::Read,
         Kind::Search,
         Kind::Vertex,

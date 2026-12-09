@@ -89,7 +89,7 @@ derived by `context_api::daemon::paths`
 |---|---|---|---|
 | `keep_open` | false: open, run, close per command | true: graphs stay loaded | true: loaded graphs hold an exclusive file lock |
 | `save` | `OnWrite` | every write saves | the daemon's `--save` policy (default `on-read`) |
-| `allow_fs` | as configured | as configured | `None`: the daemon reads no files (clients send texts) |
+| `allow_fs` | as configured | as configured | `None`: graph paths below no directory; the daemon reads no input files either way (clients send texts) |
 | `render_cap` | as configured | as configured | `--render-cap` (default 2000) |
 
 Clients never run a `Graphs` themselves: there is no in-process mode.

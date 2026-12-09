@@ -44,7 +44,7 @@ async fn file_inputs_and_graph_paths_are_refused() {
         .execute(None, json!({ "command": "read", "graph": "g",
             "inputs": [{ "kind": "file", "path": file.display().to_string() }] }))
         .await;
-    assert_eq!((code, error_kind(&reply)), (403, "forbidden"), "{reply}");
+    assert_eq!((code, error_kind(&reply)), (400, "invalid_input"), "{reply}");
 
     let in_store = daemon.store.join("g.ctx").display().to_string();
     let elsewhere = daemon.dir.path().join("x.ctx").display().to_string();

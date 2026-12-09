@@ -24,6 +24,7 @@ pub mod daemon;
 pub mod display;
 pub mod error;
 pub mod event;
+pub mod input;
 pub mod progress;
 #[cfg(all(unix, feature = "test-api"))]
 pub mod testing;

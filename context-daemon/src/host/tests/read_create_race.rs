@@ -186,11 +186,11 @@ fn create_and_read_create_reconcile_graph_changes_ahead_in_the_queue() {
                 assert_eq!(
                     kinds,
                     if create {
-                        vec![Kind::Resolve, Kind::Create, Kind::Read, Kind::Save]
+                        vec![Kind::Create, Kind::Read, Kind::Save]
                     } else if initially_present {
-                        vec![Kind::Resolve, Kind::ReadCreate, Kind::Read, Kind::Save]
+                        vec![Kind::ReadCreate, Kind::Read, Kind::Save]
                     } else {
-                        vec![Kind::Resolve, Kind::Read, Kind::Save]
+                        vec![Kind::Read, Kind::Save]
                     }
                 );
                 let save = phases.iter().find(|p| p.kind == Kind::Save).unwrap();

@@ -119,7 +119,7 @@ async fn rest_routes() {
     let (status, refused) = server
         .execute(json!({ "command": "read", "graph": "g", "inputs": [{ "kind": "file", "path": "/etc/hostname" }] }))
         .await;
-    assert_eq!((status, error_kind(&refused)), (StatusCode::FORBIDDEN, "forbidden"));
+    assert_eq!((status, error_kind(&refused)), (StatusCode::BAD_REQUEST, "invalid_input"));
     let (status, invalid) = server.execute(json!({ "command": "frobnicate" })).await;
     assert_eq!((status, error_kind(&invalid)), (StatusCode::BAD_REQUEST, "invalid_input"));
     let response = server

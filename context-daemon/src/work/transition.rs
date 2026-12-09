@@ -6,8 +6,6 @@
 //! | Optional Load prefix | LoadReady | Next; sample only with a loader measurement |
 //! | Fixed | BeginFixed / CompleteFixed | Start once / next and sample once |
 //! | Close with Save next | CloseSaving | Start Save, no Close sample |
-//! | Resolve | Resolving / ResolutionProgress | Start once / credit bytes |
-//! | Resolve | Resolved | Next, sample, optionally revise planned save size |
 //! | Create or ReadCreate | Created | Next and sample |
 //! | Read | Items / Item / Chars | Discover / start item and sample previous / credit chars |
 //! | Read | Saving | Next (Save or end), sample final item |
@@ -27,7 +25,6 @@ use super::{
     Work,
     model::{
         PhaseWork,
-        WorkSize,
         seconds_to_duration,
     },
     reading::Reading,
@@ -39,7 +36,6 @@ pub(crate) struct Progress {
     active: Active,
     touched: bool,
     load_ready: bool,
-    save_bytes: Option<u64>,
 }
 
 #[derive(Debug, Default)]
@@ -48,15 +44,7 @@ enum Active {
     End,
     Finished,
     Fixed(Option<Instant>),
-    Resolving { started: Option<Instant>, observed: Option<Resolution> },
     Reading(Reading),
-}
-
-#[derive(Debug)]
-struct Resolution {
-    input: usize,
-    done: f64,
-    total: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -76,7 +64,7 @@ impl Fixed {
         match self {
             Self::Operation => !matches!(
                 kind,
-                Kind::Load | Kind::Resolve | Kind::Create | Kind::ReadCreate | Kind::Read
+                Kind::Load | Kind::Create | Kind::ReadCreate | Kind::Read
                     | Kind::Open | Kind::Close | Kind::Save | Kind::List
             ),
             Self::Open => kind == Kind::Open,
@@ -125,27 +113,6 @@ impl Progress {
             _ => None,
         }
     }
-
-    #[cfg(test)]
-    pub(crate) fn phase_size(
-        &self,
-        work: &Work,
-        index: usize,
-    ) -> Option<f64> {
-        let phase = work.phases.get(index)?;
-        Some(self.revised_save_size(phase).unwrap_or_else(|| phase.sample_size()))
-    }
-
-    fn revised_save_size(
-        &self,
-        phase: &PhaseWork,
-    ) -> Option<f64> {
-        if matches!(phase.size, WorkSize::NewGraphSave(_)) {
-            self.save_bytes.map(|bytes| super::new_graph::estimate(bytes as f64))
-        } else {
-            None
-        }
-    }
 }
 
 pub(crate) fn start(
@@ -162,7 +129,6 @@ fn activate(
 ) -> Active {
     match work.phases.get(index).map(|phase| phase.kind) {
         None => Active::End,
-        Some(Kind::Resolve) => Active::Resolving { started: None, observed: None },
         Some(Kind::Read) => Active::Reading(Reading::default()),
         Some(Kind::Load | Kind::Create | Kind::ReadCreate) => Active::Fixed(Some(now)),
         Some(_) => Active::Fixed(None),
@@ -258,45 +224,7 @@ fn apply_read(
         return (progress, None);
     };
     let index = progress.index;
-    if slots.resolve == Some(index) {
-        let Active::Resolving { started, observed } = &mut progress.active else {
-            return (progress, None);
-        };
-        match *signal {
-            ReadSignal::Resolving if started.is_none() => *started = Some(now),
-            ReadSignal::ResolutionProgress {
-                input,
-                completed,
-                size,
-                copied,
-            } if started.is_some()
-                && observed.as_ref().is_none_or(|amount| input >= amount.input) =>
-            {
-                let total = work.phases[index].resolution_total(input, completed, size);
-                let done = completed.saturating_add(copied.min(size)) as f64;
-                let prior_done = observed.as_ref().map_or(0.0, |amount| amount.done);
-                *observed = Some(Resolution {
-                    input,
-                    done: done.max(prior_done).min(total),
-                    total,
-                });
-            }
-            ReadSignal::Resolved { bytes } => {
-                if let Some(start) = *started {
-                    progress.save_bytes = slots.save
-                        .filter(|&save| matches!(work.phases[save].size, WorkSize::NewGraphSave(_)))
-                        .map(|_| bytes);
-                    let sample = Sample::new(
-                        Kind::Resolve,
-                        bytes as f64,
-                        now.saturating_duration_since(start),
-                    );
-                    return (advance(progress, work, now), sample);
-                }
-            }
-            _ => {}
-        }
-    } else if slots.create == Some(index)
+    if slots.create == Some(index)
         && matches!(signal, ReadSignal::Created)
         && let Active::Fixed(Some(started)) = progress.active
     {
@@ -339,7 +267,7 @@ pub(crate) fn remaining(
         return Duration::ZERO;
     };
     let active = active_remaining(current, progress, models, now);
-    let pending = pending_remaining(work, progress.index + 1, progress, models);
+    let pending = pending_remaining(work, progress.index + 1, models);
     seconds_to_duration(active + pending)
 }
 
@@ -348,17 +276,16 @@ impl Work {
         &self,
         models: &Models,
     ) -> Duration {
-        seconds_to_duration(pending_remaining(self, 0, &Progress::default(), models))
+        seconds_to_duration(pending_remaining(self, 0, models))
     }
 }
 
 fn pending_remaining(
     work: &Work,
     index: usize,
-    progress: &Progress,
     models: &Models,
 ) -> f64 {
-    work.phases.iter().skip(index).map(|phase| predict(phase, progress, models)).sum()
+    work.phases.iter().skip(index).map(|phase| models.predict_phase(phase)).sum()
 }
 
 pub(crate) fn loading_remaining(
@@ -374,28 +301,16 @@ pub(crate) fn loading_remaining(
         })
 }
 
-fn predict(
-    phase: &PhaseWork,
-    progress: &Progress,
-    models: &Models,
-) -> f64 {
-    progress.revised_save_size(phase).map_or_else(
-        || models.predict_phase(phase),
-        |size| models.curve(Kind::Save).predict(size),
-    )
-}
-
 fn active_remaining(
     current: &PhaseWork,
     progress: &Progress,
     models: &Models,
     now: Instant,
 ) -> f64 {
-    let predicted = || predict(current, progress, models);
+    let predicted = || models.predict_phase(current);
     match &progress.active {
         Active::Fixed(Some(started)) => fixed_remaining(predicted(), *started, now),
         Active::Fixed(None) => predicted(),
-        Active::Resolving { observed, .. } => resolve_remaining(current, observed.as_ref(), models),
         Active::Reading(reading) => reading.remaining(&models.curve(Kind::Read), now)
             .unwrap_or_else(predicted),
         Active::End | Active::Finished => 0.0,
@@ -408,17 +323,4 @@ fn fixed_remaining(
     now: Instant,
 ) -> f64 {
     (prediction - now.saturating_duration_since(started).as_secs_f64()).max(0.0)
-}
-
-fn resolve_remaining(
-    phase: &PhaseWork,
-    observed: Option<&Resolution>,
-    models: &Models,
-) -> f64 {
-    match observed {
-        Some(Resolution { done, total, .. }) if *total > *done =>
-            models.curve(Kind::Resolve).predict(*total) * ((total - done) / total),
-        Some(_) => 0.0,
-        None => models.predict_phase(phase),
-    }
 }

@@ -1,4 +1,3 @@
-use super::resolution::TickClock;
 use super::*;
 use crate::host::state::ModelKey;
 use crate::graphs::SaveMode;
@@ -8,6 +7,21 @@ use crate::work::{
     Work,
 };
 use std::sync::atomic::AtomicU64;
+
+struct TickClock {
+    start: Instant,
+    ticks: AtomicU64,
+}
+
+impl Clock for TickClock {
+    fn now(&self) -> Instant {
+        self.start + Duration::from_millis(self.ticks.fetch_add(1, Ordering::SeqCst))
+    }
+
+    fn unix_ms(&self) -> u64 {
+        1_800_000_000_000
+    }
+}
 
 fn host_with_tick_clock(config: GraphsConfig) -> Host {
     Host::with_clock(
@@ -82,7 +96,7 @@ fn auto_save_is_planned_and_trained_after_a_runtime_switch_to_on_write() {
     host.graphs().set_save_mode(SaveMode::OnWrite);
     let command = read("g", &["abcabd".into()]);
     let key = host.inner.key("g").unwrap();
-    let context = host.inner.work_context(&key, &command).unwrap();
+    let context = host.inner.work_context(&key).unwrap();
     let work = Work::for_command_with_context(&command, context);
     assert!(work.phases().iter().any(|phase| phase.kind == Kind::Save));
     let before = count(&host, &key.location.path, Kind::Save);

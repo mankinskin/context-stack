@@ -10,6 +10,7 @@ use super::{
 };
 use context_api::{
     error::ApiError,
+    input::Sequence,
     event::{
         Event,
         EventSink,
@@ -23,7 +24,7 @@ use context_api::{
 use crate::{
     ops::{
         self,
-        read::{Item, ReadSignal, SignalSink},
+        read::{ReadSignal, SignalSink},
     },
     host::read_progress::ReadProgress,
     store::OpenMode,
@@ -35,14 +36,14 @@ impl Graphs {
         &self,
         id: Option<u64>,
         graph: &str,
-        items: Vec<Item>,
+        sequences: Vec<Sequence>,
         create: bool,
         save: SavePolicy,
         steps: bool,
         observed: Option<&EventSink>,
         signals: Option<&SignalSink>,
     ) -> Result<ReadReport, ApiError> {
-        self.read_into(id, graph, None, items, create, save, steps, observed, signals)
+        self.read_into(id, graph, None, sequences, create, save, steps, observed, signals)
     }
 
     /// [`Self::read`] into `slot` if given (a slot this command created),
@@ -54,7 +55,7 @@ impl Graphs {
         id: Option<u64>,
         graph: &str,
         slot: Option<Arc<LoadedGraph>>,
-        items: Vec<Item>,
+        sequences: Vec<Sequence>,
         create: bool,
         save: SavePolicy,
         steps: bool,
@@ -92,7 +93,7 @@ impl Graphs {
             }
         };
         let mut meta = open.meta.clone();
-        let outcome = ops::read::read_items(&slot.graph, &mut meta, items, steps, &mut progress);
+        let outcome = ops::read::read_items(&slot.graph, &mut meta, sequences, steps, &mut progress);
         open.meta = meta;
         let (after, generation) = {
             let graph = slot.graph.read();

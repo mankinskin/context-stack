@@ -26,7 +26,6 @@ pub(super) fn parameters(kind: Kind) -> Defaults {
         Kind::Import => (4.2e-5, 0.65),
         Kind::Load => (4.0e-7, 0.95),
         Kind::Save => (2.2e-4, 0.31),
-        Kind::Resolve => (1.0e-6, 0.63),
         Kind::Read => (2.1e-4, 1.0),
         Kind::Search => (3.2e-4, 0.0),
         Kind::Vertex => (3.1e-4, 0.0),
@@ -50,7 +49,7 @@ pub(super) fn parameters(kind: Kind) -> Defaults {
     };
     let reference_workload_size = match kind {
         Kind::Read => 1_000_000.0,
-        Kind::Load | Kind::Save | Kind::Resolve | Kind::Export | Kind::Import | Kind::Create => 1_000_000.0,
+        Kind::Load | Kind::Save | Kind::Export | Kind::Import | Kind::Create => 1_000_000.0,
         Kind::Search | Kind::QueryLog | Kind::SearchLogs => 32.0,
         Kind::Render => 4.0,
         Kind::List => 100.0,

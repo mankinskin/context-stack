@@ -1,7 +1,6 @@
 //! Reading `files` inputs under `--allow-fs`.
 
 use std::{
-    fs,
     path::{
         Path,
         PathBuf,
@@ -9,12 +8,12 @@ use std::{
 };
 
 use context_api::{
-    ApiError,
     Command,
     ErrorKind,
     ErrorResponse,
     Outcome,
     Response,
+    input,
     types::Input,
 };
 
@@ -40,7 +39,7 @@ impl ContextServer {
             return Ok(command);
         }
         let allow_fs = self.config.allow_fs.clone();
-        tokio::task::spawn_blocking(move || read_files(command, allow_fs))
+        tokio::task::spawn_blocking(move || resolve(command, allow_fs))
             .await
             .unwrap_or_else(|err| {
                 Err(error_text(
@@ -70,10 +69,8 @@ impl ContextServer {
     }
 }
 
-/// Replace the `Input::File`s of a reading command by their text, labelled
-/// with the path. Files must lie below `allow_fs`; nothing is read from
-/// anywhere else.
-fn read_files(
+/// Replace the `Input::File`s of a reading command by their text.
+fn resolve(
     mut command: Command,
     allow_fs: Option<PathBuf>,
 ) -> Result<Command, ErrorResponse> {
@@ -82,42 +79,9 @@ fn read_files(
     else {
         return Ok(command);
     };
-    for input in inputs.iter_mut() {
-        if let Input::File { path } = input {
-            let text = read_file(path, allow_fs.as_deref())
-                .map_err(|err| ErrorResponse::from(&err))?;
-            *input = Input::Text {
-                text,
-                label: Some(std::mem::take(path)),
-            };
-        }
-    }
+    *inputs = input::resolve_files(std::mem::take(inputs), allow_fs.as_deref())
+        .map_err(|err| ErrorResponse::from(&err))?;
     Ok(command)
-}
-
-fn read_file(
-    path: &str,
-    allow_fs: Option<&Path>,
-) -> Result<String, ApiError> {
-    let Some(root) = allow_fs else {
-        return Err(ApiError::FileAccess(format!(
-            "file inputs are disabled; '{path}' was not read"
-        )));
-    };
-    let root = root.canonicalize()?;
-    let full = Path::new(path).canonicalize().map_err(|e| {
-        ApiError::InvalidInput(format!("cannot read '{path}': {e}"))
-    })?;
-    if !full.starts_with(&root) {
-        return Err(ApiError::FileAccess(format!(
-            "'{path}' is outside the allowed directory {}",
-            root.display()
-        )));
-    }
-    let bytes = fs::read(&full)?;
-    String::from_utf8(bytes).map_err(|_| {
-        ApiError::InvalidInput(format!("'{path}' is not valid UTF-8"))
-    })
 }
 
 pub(super) fn text_inputs(texts: Vec<String>) -> impl Iterator<Item = Input> {

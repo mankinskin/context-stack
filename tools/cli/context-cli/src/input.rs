@@ -4,14 +4,21 @@
 
 use std::{
     fs,
-    io::Read,
+    io::{
+        ErrorKind,
+        Read,
+    },
     path::{
         Path,
         PathBuf,
     },
 };
 
-use context_api::types::Input;
+use context_api::{
+    ApiError,
+    input,
+    types::Input,
+};
 use globset::{
     Glob,
     GlobMatcher,
@@ -82,11 +89,20 @@ pub fn resolve(
                     ));
                 }
                 stdin_used = true;
-                let mut bytes = Vec::new();
-                stdin.read_to_end(&mut bytes).map_err(|e| {
-                    CliError::io(format!("cannot read {STDIN_LABEL}: {e}"))
+                let mut text = String::new();
+                stdin.read_to_string(&mut text).map_err(|e| {
+                    if e.kind() == ErrorKind::InvalidData {
+                        CliError::io(format!(
+                            "'{STDIN_LABEL}' is not valid UTF-8"
+                        ))
+                    } else {
+                        CliError::io(format!("cannot read {STDIN_LABEL}: {e}"))
+                    }
                 })?;
-                inputs.push(text_input(STDIN_LABEL, bytes)?);
+                inputs.push(Input::Text {
+                    text,
+                    label: Some(STDIN_LABEL.to_string()),
+                });
             },
             Source::File(path) => {
                 let meta = fs::metadata(path).map_err(|e| {
@@ -129,21 +145,11 @@ pub fn total_bytes(inputs: &[Input]) -> usize {
 }
 
 fn read_file(path: &Path) -> Result<Input, CliError> {
-    let bytes = fs::read(path).map_err(|e| {
-        CliError::io(format!("cannot read '{}': {e}", path.display()))
-    })?;
-    text_input(&path.display().to_string(), bytes)
-}
-
-fn text_input(
-    label: &str,
-    bytes: Vec<u8>,
-) -> Result<Input, CliError> {
-    let text = String::from_utf8(bytes)
-        .map_err(|_| CliError::io(format!("'{label}' is not valid UTF-8")))?;
-    Ok(Input::Text {
-        text,
-        label: Some(label.to_string()),
+    input::read_text(path, &path.display().to_string()).map_err(|err| {
+        match err {
+            ApiError::InvalidInput(message) => CliError::io(message),
+            other => CliError::io(other.to_string()),
+        }
     })
 }
 

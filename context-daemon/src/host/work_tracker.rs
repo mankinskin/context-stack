@@ -133,14 +133,6 @@ impl WorkTracker {
     }
 
     #[cfg(test)]
-    pub(crate) fn phase_size(
-        &self,
-        index: usize,
-    ) -> Option<f64> {
-        self.progress.phase_size(&self.work, index)
-    }
-
-    #[cfg(test)]
     pub(crate) fn current_phase(&self) -> Option<crate::work::Phase> {
         self.progress.current(&self.work).map(|phase| phase.phase)
     }

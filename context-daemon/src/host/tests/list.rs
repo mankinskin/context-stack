@@ -91,38 +91,3 @@ fn load_control_trains_only_when_it_actually_loads() {
     host.load(super::Caller::Anonymous, "g", &super::ExecOptions::default()).unwrap();
     assert_eq!(host.inner.lock().models[&crate::host::state::ModelKey::Graph(path.clone())].sample_count(Kind::Load), 1);
 }
-
-#[test]
-fn rejected_file_inputs_fail_with_the_reader_authorization_error() {
-    use context_api::{
-        error::ErrorKind,
-        types::{
-            Input,
-            SavePolicy,
-            Split,
-        },
-    };
-
-    let dir = tempfile::tempdir().unwrap();
-    let mut config = crate::graphs::GraphsConfig::new(dir.path());
-    config.allow_fs = Some(dir.path().to_path_buf());
-    let host = super::Host::new(config, super::HostConfig::this_process());
-    let response = host.execute(
-        super::Caller::Anonymous,
-        Request::new(Command::Read {
-            graph: "g".into(),
-            inputs: vec![Input::File {
-                path: dir.path().join("missing.txt").display().to_string(),
-            }],
-            split: Split::None,
-            create: false,
-            save: SavePolicy::Now,
-            steps: false,
-        }),
-        &super::ExecOptions::default(),
-    );
-    assert_eq!(
-        response.into_result().unwrap_err().kind,
-        ErrorKind::InvalidInput
-    );
-}

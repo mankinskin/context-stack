@@ -14,7 +14,6 @@ use super::defaults;
 pub(crate) enum Kind {
     Load,
     Save,
-    Resolve,
     Read,
     Search,
     Vertex,
@@ -44,7 +43,6 @@ pub(crate) enum Kind {
 pub(crate) enum Phase {
     Loading,
     Running,
-    Resolving,
     Reading,
     Saving,
 }
@@ -52,37 +50,19 @@ pub(crate) enum Phase {
 #[derive(Debug, Clone)]
 pub(crate) enum WorkSize {
     Exact(f64),
-    ReadInputs(Vec<ReadInputSize>),
-    /// Suffix sums of admission-time input byte estimates, ending in zero.
-    ResolveInputs(Vec<f64>),
-    /// Input bytes for estimating the final file of a newly created graph.
+    /// Chars of every sequence, exact since the host normalizes at admission.
+    ReadInputs(Vec<f64>),
+    /// Input size for estimating the final file of a newly created graph.
     NewGraphSave(f64),
     /// Fallback when an existing graph's file size is unavailable.
     DefaultPrior(f64),
-}
-
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum ReadInputSize {
-    Chars(f64),
-    /// File bytes are an upper bound on UTF-8 character count.
-    FileByteUpperBound(u64),
-}
-
-impl ReadInputSize {
-    pub(crate) fn units(&self) -> f64 {
-        match self {
-            Self::Chars(chars) => *chars,
-            Self::FileByteUpperBound(bytes) => *bytes as f64,
-        }
-    }
 }
 
 impl WorkSize {
     fn units(&self, prior: f64) -> f64 {
         match self {
             Self::Exact(value) => value.max(0.0),
-            Self::ReadInputs(values) => values.iter().map(ReadInputSize::units).sum(),
-            Self::ResolveInputs(suffix) => suffix.first().copied().unwrap_or(0.0),
+            Self::ReadInputs(values) => values.iter().sum(),
             Self::NewGraphSave(bytes) => super::new_graph::estimate(*bytes),
             Self::DefaultPrior(count) => prior * count,
         }
@@ -101,17 +81,6 @@ impl PhaseWork {
     pub(crate) fn sample_size(&self) -> f64 {
         self.size.units(defaults::parameters(self.kind).reference)
     }
-
-    pub(crate) fn resolution_total(&self, input: usize, completed: u64, size: u64) -> f64 {
-        let remaining = match &self.size {
-            WorkSize::ResolveInputs(suffix) => suffix
-                .get(input.saturating_add(1))
-                .copied()
-                .unwrap_or(0.0),
-            _ => 0.0,
-        };
-        completed as f64 + size as f64 + remaining
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -123,7 +92,6 @@ pub(crate) struct Work {
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ReaderSlots {
-    pub(super) resolve: Option<usize>,
     pub(super) create: Option<usize>,
     pub(super) read: usize,
     pub(super) save: Option<usize>,
@@ -131,14 +99,13 @@ pub(super) struct ReaderSlots {
 
 impl ReaderSlots {
     pub(super) fn new(
-        resolve: usize,
+        prefix: usize,
         create: bool,
         save: bool,
     ) -> Self {
-        let read = resolve + 1 + usize::from(create);
+        let read = prefix + usize::from(create);
         Self {
-            resolve: Some(resolve),
-            create: create.then_some(resolve + 1),
+            create: create.then_some(prefix),
             read,
             save: save.then_some(read + 1),
         }
@@ -149,7 +116,6 @@ impl ReaderSlots {
 pub(crate) struct WorkContext {
     pub(crate) graph_loaded: bool,
     pub(crate) graph_bytes: Option<u64>,
-    pub(crate) file_input_sizes: Vec<u64>,
     pub(crate) save_on_write: bool,
 }
 
@@ -187,7 +153,6 @@ impl Work {
             load_bytes: None,
             reader: if kind == Kind::Read {
                 Some(ReaderSlots {
-                    resolve: None,
                     create: None,
                     read: 0,
                     save: None,
@@ -243,7 +208,6 @@ impl Work {
             WorkContext {
                 graph_loaded: false,
                 graph_bytes: Some(file_bytes),
-                file_input_sizes: Vec::new(),
                 save_on_write: true,
             },
         )
@@ -267,20 +231,15 @@ impl Work {
         let mut push = |phase, kind, size| phases.push(PhaseWork { phase, kind, size });
         match command {
             Command::Read { inputs, save, create, .. } => {
-                let resolution = resolution_size(inputs, &context.file_input_sizes);
-                let input_bytes = resolution.units(0.0);
-                push(Phase::Resolving, Kind::Resolve, resolution);
+                let reading = input_size(inputs);
+                let input_bytes = reading.units(0.0);
                 let creates = *create && !context.graph_loaded && context.graph_bytes.is_none();
                 let saves = save_wanted(*save, context.save_on_write);
                 reader = Some(ReaderSlots::new(prefix, creates, saves));
                 if creates {
                     push(Phase::Running, Kind::ReadCreate, WorkSize::Exact(1.0));
                 }
-                push(
-                    Phase::Reading,
-                    Kind::Read,
-                    input_size(inputs, &context.file_input_sizes),
-                );
+                push(Phase::Reading, Kind::Read, reading);
                 if saves {
                     let size = if *create {
                         super::new_graph::save_size(
@@ -294,15 +253,10 @@ impl Work {
             }
             Command::Create { inputs, .. } => {
                 reader = Some(ReaderSlots::new(prefix, true, true));
-                let resolution = resolution_size(inputs, &context.file_input_sizes);
-                let input_bytes = resolution.units(0.0);
-                push(Phase::Resolving, Kind::Resolve, resolution);
+                let reading = input_size(inputs);
+                let input_bytes = reading.units(0.0);
                 push(Phase::Running, Kind::Create, WorkSize::Exact(1.0));
-                push(
-                    Phase::Reading,
-                    Kind::Read,
-                    input_size(inputs, &context.file_input_sizes),
-                );
+                push(Phase::Reading, Kind::Read, reading);
                 push(
                     Phase::Saving,
                     Kind::Save,
@@ -440,33 +394,17 @@ pub(super) fn load_phase(bytes: u64) -> PhaseWork {
     }
 }
 
-fn input_size(inputs: &[Input], file_sizes: &[u64]) -> WorkSize {
-    let mut files = file_sizes.iter();
-    let sizes = inputs
-        .iter()
-        .map(|input| match input {
-            Input::Text { text, .. } => ReadInputSize::Chars(text.chars().count() as f64),
-            Input::File { .. } => ReadInputSize::FileByteUpperBound(
-                *files.next().expect("each file input has a checked size"),
-            ),
-        })
-        .collect();
-    assert_eq!(files.next(), None, "file size hints match file inputs");
-    WorkSize::ReadInputs(sizes)
-}
-
-fn resolution_size(inputs: &[Input], file_sizes: &[u64]) -> WorkSize {
-    let mut files = file_sizes.iter();
-    let mut suffix: Vec<f64> = inputs.iter().map(|input| match input {
-        Input::Text { text, .. } => text.len() as f64,
-        Input::File { .. } => *files.next().expect("each file input has a checked size") as f64,
-    }).collect();
-    assert_eq!(files.next(), None, "file size hints match file inputs");
-    suffix.push(0.0);
-    for i in (0..inputs.len()).rev() {
-        suffix[i] += suffix[i + 1];
-    }
-    WorkSize::ResolveInputs(suffix)
+fn input_size(inputs: &[Input]) -> WorkSize {
+    WorkSize::ReadInputs(
+        inputs
+            .iter()
+            .map(|input| match input {
+                Input::Text { text, .. } => text.chars().count() as f64,
+                // Rejected at admission; nothing to read.
+                Input::File { .. } => 0.0,
+            })
+            .collect(),
+    )
 }
 
 pub(super) fn graph_size(bytes: Option<u64>) -> WorkSize {

@@ -6,6 +6,7 @@ use context_api::{
     Command,
     CommandResult,
     ErrorKind,
+    ErrorResponse,
 };
 
 use crate::common::*;
@@ -168,10 +169,11 @@ fn empty_inputs_are_skipped() {
 }
 
 #[test]
-fn file_inputs_need_allow_fs() {
+fn file_inputs_are_rejected_by_the_daemon() {
     let env = Env::new();
     let file = env.dir.path().join("in.txt");
     std::fs::write(&file, "abcab").unwrap();
+    let session = env.session(|config| config.allow_fs = Some(env.dir.path().to_path_buf()));
     let input = Input::File {
         path: file.to_string_lossy().into(),
     };
@@ -179,7 +181,7 @@ fn file_inputs_need_allow_fs() {
     if let Command::Read { create, .. } = &mut command {
         *create = true;
     }
-    assert_eq!(exec_err(&env.session, command).kind, ErrorKind::Forbidden);
+    assert_eq!(exec_err(&session, command).kind, ErrorKind::InvalidInput);
 }
 
 #[test]
@@ -191,10 +193,16 @@ fn file_inputs_below_allow_fs_are_read_and_others_refused() {
     std::fs::write(&inside, "abcab").unwrap();
     let outside = env.dir.path().join("out.txt");
     std::fs::write(&outside, "xyz").unwrap();
-    let session = env.session(|config| config.allow_fs = Some(allowed.clone()));
+    let session = env.session(|_| {});
+    let resolve = |path: &std::path::Path| {
+        context_api::input::resolve_files(
+            vec![Input::File { path: path.to_string_lossy().into() }],
+            Some(&allowed),
+        )
+    };
 
     let path = inside.to_string_lossy().to_string();
-    let report = read(&session, "g", vec![Input::File { path: path.clone() }], true);
+    let report = read(&session, "g", resolve(&inside).unwrap(), true);
     assert_eq!(report.inputs.len(), 1);
     assert_eq!(report.inputs[0].label, path);
     assert_eq!(report.inputs[0].chars, 5);
@@ -202,14 +210,11 @@ fn file_inputs_below_allow_fs_are_read_and_others_refused() {
     assert_eq!(log[0].label, path);
     assert_eq!(label(&session, "g", log[0].token), "abcab");
 
-    for refused in [
-        outside.to_string_lossy().to_string(),
-        allowed.join("../out.txt").to_string_lossy().to_string(),
-    ] {
-        let error = exec_err(&session, read_command("g", vec![Input::File { path: refused.clone() }]));
-        assert_eq!(error.kind, ErrorKind::Forbidden, "{refused}: {error:?}");
+    for refused in [outside.clone(), allowed.join("../out.txt")] {
+        let error = resolve(&refused).unwrap_err();
+        assert_eq!(ErrorResponse::from(&error).kind, ErrorKind::Forbidden, "{refused:?}");
     }
-    assert_eq!(info(&session, "g").input_count, 1, "refused reads change nothing");
+    assert_eq!(info(&session, "g").input_count, 1, "refused files read nothing");
 }
 
 fn split_texts(

@@ -40,9 +40,10 @@ impl Work {
         let Some(slots) = self.reader else {
             return self.clone();
         };
-        let Some(resolve) = slots.resolve.and_then(|index| self.phases.get(index)) else {
+        let reading = &self.phases[slots.read];
+        if !matches!(reading.size, WorkSize::ReadInputs(_)) {
             return self.clone();
-        };
+        }
         let mut phases = Vec::new();
         if !graph_loaded
             && let Some(bytes) = graph_bytes
@@ -51,7 +52,6 @@ impl Work {
         }
         let creates = !graph_loaded && graph_bytes.is_none();
         let reader = ReaderSlots::new(phases.len(), creates, slots.save.is_some());
-        phases.push(resolve.clone());
         if creates {
             phases.push(PhaseWork {
                 phase: Phase::Running,
@@ -59,10 +59,10 @@ impl Work {
                 size: WorkSize::Exact(1.0),
             });
         }
-        phases.push(self.phases[slots.read].clone());
+        phases.push(reading.clone());
         if let Some(save) = slots.save {
             let mut saving = self.phases[save].clone();
-            saving.size = save_size(graph_loaded, graph_bytes, resolve.sample_size());
+            saving.size = save_size(graph_loaded, graph_bytes, reading.sample_size());
             phases.push(saving);
         }
         Self {

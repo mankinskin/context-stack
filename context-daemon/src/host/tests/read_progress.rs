@@ -1,13 +1,5 @@
 use super::*;
 
-#[test]
-fn resolution_progress_is_never_a_legacy_event() {
-    let mut adapter = crate::host::read_progress::ReadProgress::new("g".into(), Some(7));
-    assert!(adapter.update(&crate::ops::read::ReadSignal::ResolutionProgress {
-        input: 1, completed: 10, size: 20, copied: 5,
-    }).is_none());
-}
-
 fn input(label: &str, text: &str) -> Input {
     Input::Text {
         label: Some(label.into()),

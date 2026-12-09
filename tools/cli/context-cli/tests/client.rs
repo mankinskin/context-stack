@@ -194,7 +194,7 @@ fn client_files_are_local() {
     let files = tempfile::tempdir().unwrap();
     let file = files.path().join("notes.txt");
     fs::write(&file, "the brown fox").unwrap();
-    // The server refuses file inputs (no --allow-fs) ...
+    // The server never reads files ...
     let remote = RemoteBackend::new(server.url.clone(), Some(server.token().into()));
     let response = remote.execute(Request::new(Command::Read {
         graph: "g".into(),
@@ -207,7 +207,7 @@ fn client_files_are_local() {
         steps: false,
     }));
     match response.outcome {
-        Outcome::Error(error) => assert_eq!(error.kind, ErrorKind::Forbidden),
+        Outcome::Error(error) => assert_eq!(error.kind, ErrorKind::InvalidInput),
         other => panic!("{other:?}"),
     }
     // ... but the CLI reads the file itself and sends its text.
