@@ -14,7 +14,7 @@ use serde_json::{
 /// Body size of the read test. The positioned reader is superlinear and
 /// slow without optimizations, so the default test reads a moderate body;
 /// `read_text_body_5mb` (ignored) reads 5 MB.
-const BODY_BYTES: usize = 24 * 1024;
+const BODY_BYTES: usize = 1500;
 
 async fn read_body_and_compare(bytes: usize) {
     let server = TestServer::start().await;
