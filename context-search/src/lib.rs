@@ -12,6 +12,12 @@ pub mod cursor;
 /// Positioned search errors.
 pub mod error;
 pub use error::SearchError;
+/// Classification of positioned search results.
+pub mod lookup;
+pub use lookup::{
+    lookup,
+    Lookup,
+};
 
 // Positioned ancestor search (plan 2.3–2.5). Module layout and names mirror
 // `legacy`; only navigation (positions instead of rows) differs.
