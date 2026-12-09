@@ -16,7 +16,7 @@ use tracing_subscriber::{
     layer::SubscriberExt,
 };
 
-use super::{
+use context_telemetry::tracing_utils::{
     config::TracingConfig,
     debug_to_json::{
         self,

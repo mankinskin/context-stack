@@ -16,9 +16,9 @@ logs = ["context-api/logs", "jaq-core", "jaq-std", "jaq-interpret", "jaq-syn", "
 [dependencies]
 context-api = { path = "../context-api", default-features = false }
 context-trace = { path = "../context-trace", default-features = false, features = ["serde", "interchange"] }
+context-telemetry = { path = "../context-telemetry" }
 context-search = { path = "../context-search", default-features = false }
 context-read = { path = "../context-read", default-features = false }
-context-telemetry = { path = "../context-telemetry" }
 ascii-dag = "0.9"
 
 serde = { version = "1", features = ["derive"] }

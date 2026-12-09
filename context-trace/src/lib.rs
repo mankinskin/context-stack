@@ -14,6 +14,16 @@ pub mod logging;
 #[doc(hidden)]
 pub use tracing as __tracing;
 
+// Moved to `context-telemetry`; re-exported at the old paths.
+pub use context_telemetry::{
+    compact,
+    debug_full,
+    fn_signature,
+    impl_display_via_compact,
+    pretty_log,
+    span_with_sig,
+}; // until E3
+
 // Re-export proc macros
 pub use context_trace_macros::{
     TypedDebug,

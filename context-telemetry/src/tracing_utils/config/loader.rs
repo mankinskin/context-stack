@@ -1,7 +1,7 @@
 //! Configuration file loading and environment variable parsing
 
 use super::types::FormatConfig;
-use crate::logging::tracing_utils::path::{
+use crate::tracing_utils::path::{
     get_target_dir,
     get_workspace_root,
 };

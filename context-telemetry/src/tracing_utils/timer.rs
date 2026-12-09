@@ -7,12 +7,12 @@ use tracing_subscriber::fmt::{
 };
 
 /// Compact timer that shows milliseconds since start
-pub(super) struct CompactTimer {
+pub struct CompactTimer {
     start: StdSystemTime,
 }
 
 impl CompactTimer {
-    pub(super) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             start: StdSystemTime::now(),
         }

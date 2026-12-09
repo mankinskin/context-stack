@@ -6,7 +6,7 @@ use std::fmt;
 ///
 /// # Example
 /// ```
-/// use context_trace::logging::format_utils::pretty;
+/// use context_telemetry::format_utils::pretty;
 ///
 /// let data = vec![1, 2, 3];
 /// tracing::debug!(data = %pretty(&data), "Processing");
@@ -42,7 +42,7 @@ impl<T: fmt::Debug + ?Sized> fmt::Debug for PrettyDebug<'_, T> {
 ///
 /// # Example
 /// ```no_run
-/// use context_trace::pretty_log;
+/// use context_telemetry::pretty_log;
 ///
 /// let tokens = vec![1, 2, 3];
 /// pretty_log!(debug, tokens, "Processing tokens");
@@ -50,11 +50,11 @@ impl<T: fmt::Debug + ?Sized> fmt::Debug for PrettyDebug<'_, T> {
 #[macro_export]
 macro_rules! pretty_log {
     ($level:ident, $value:expr, $msg:literal) => {{
-        use $crate::logging::format_utils::pretty;
+        use $crate::format_utils::pretty;
         tracing::$level!(value = %pretty(&$value), $msg);
     }};
     ($level:ident, $($field:ident = $value:expr),+ $(,)?, $msg:literal) => {{
-        use $crate::logging::format_utils::pretty;
+        use $crate::format_utils::pretty;
         tracing::$level!(
             $($field = %pretty(&$value)),+,
             $msg

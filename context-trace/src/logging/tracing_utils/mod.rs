@@ -6,42 +6,25 @@
 //!
 
 // Internal modules
-pub mod capture;
-mod config;
-mod debug_to_json;
-mod field_visitor;
-mod formatter;
 pub mod graph_ref;
-mod panic;
-mod path;
-mod span_fields;
-mod special_fields;
-mod syntax;
 mod test_tracing;
-mod timer;
-mod writers;
 
 // Re-export public API
-pub use capture::{
+pub use context_telemetry::tracing_utils::{
     CaptureDispatch,
-    build_capture_dispatch,
-};
-pub use config::TracingConfig;
-pub use debug_to_json::{
-    SignatureStore,
-    new_signature_store,
-};
-pub use span_fields::SpanFieldFormatter;
-pub use special_fields::{
     CorrelationFields,
-    SpecialFieldExtractor,
-    current_correlation_fields,
-};
-pub use test_tracing::TestTracing;
-pub use writers::{
     FlushingWriter,
     PrettyJsonWriter,
-};
+    SignatureStore,
+    SpanFieldFormatter,
+    SpecialFieldExtractor,
+    TracingConfig,
+    build_capture_dispatch,
+    capture,
+    current_correlation_fields,
+    new_signature_store,
+}; // until E3
+pub use test_tracing::TestTracing;
 
 /// Convenience macro to initialize tracing for a test
 ///
@@ -153,81 +136,4 @@ macro_rules! init_test_tracing {
         $crate::__tracing::info!(test_name = %test_name, "test started");
         _tracing
     }};
-}
-
-/// Macro to create a tracing span with the function signature captured at compile time.
-///
-/// This macro wraps the standard `tracing::span!` macro and adds a `fn_sig` field
-/// containing the function signature string.
-///
-/// # Usage
-///
-/// ```rust,ignore
-/// use context_trace::span_with_sig;
-///
-/// fn my_function(x: i32, y: &str) -> Result<bool, Error> {
-///     let _span = span_with_sig!(tracing::Level::INFO, "my_function");
-///     // function body
-/// }
-/// ```
-///
-/// This will create a span with a field `fn_sig` containing the function signature.
-#[macro_export]
-macro_rules! span_with_sig {
-    ($level:expr, $name:expr, $($fields:tt)*) => {{
-        // Capture the function signature by stringifying the surrounding context
-        // This is a compile-time operation
-        let fn_sig = concat!(
-            module_path!(),
-            "::",
-            $name,
-            " @ ",
-            file!(),
-            ":",
-            line!()
-        );
-        tracing::span!($level, $name, fn_sig = %fn_sig, $($fields)*)
-    }};
-    ($level:expr, $name:expr) => {{
-        let fn_sig = concat!(
-            module_path!(),
-            "::",
-            $name,
-            " @ ",
-            file!(),
-            ":",
-            line!()
-        );
-        tracing::span!($level, $name, fn_sig = %fn_sig)
-    }};
-}
-
-/// Macro to wrap `#[instrument]` and automatically add function signature.
-///
-/// This macro generates the function signature string and adds it to the span fields.
-///
-/// # Usage
-///
-/// Instead of:
-/// ```rust,ignore
-/// #[instrument]
-/// fn my_function(x: i32, y: &str) -> bool { }
-/// ```
-///
-/// Use:
-/// ```rust,ignore
-/// #[instrument(fields(fn_sig = %fn_signature!("fn my_function(x: i32, y: &str) -> bool")))]
-/// fn my_function(x: i32, y: &str) -> bool { }
-/// ```
-///
-/// Or more simply, provide it as a string:
-/// ```rust,ignore
-/// #[instrument(fields(fn_sig = "fn my_function(x: i32, y: &str) -> bool"))]
-/// fn my_function(x: i32, y: &str) -> bool { }
-/// ```
-#[macro_export]
-macro_rules! fn_signature {
-    ($sig:expr) => {
-        $sig
-    };
 }

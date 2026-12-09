@@ -3,12 +3,15 @@
 #[cfg(feature = "ts")]
 extern crate self as context_telemetry;
 
+pub mod compact_format;
 pub mod fields;
+pub mod format_utils;
 mod layer;
 mod signal;
 mod sink;
 mod spawn;
 pub mod test;
+pub mod tracing_utils;
 
 #[doc(hidden)]
 pub use signal::field_value as __field_value;
@@ -40,3 +43,4 @@ pub use sink::{
     record_current,
 };
 pub use spawn::spawn_in;
+pub use tracing_utils::build_capture_dispatch;

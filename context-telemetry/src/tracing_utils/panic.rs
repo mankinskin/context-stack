@@ -9,7 +9,7 @@ use std::{
 static PANIC_HOOK_INIT: Once = Once::new();
 
 /// Install a panic hook that logs panic information before unwinding
-pub(super) fn install_panic_hook(config: PanicConfig) {
+pub fn install_panic_hook(config: PanicConfig) {
     PANIC_HOOK_INIT.call_once(|| {
         let default_hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |panic_info| {

@@ -7,7 +7,7 @@
 //! # Usage
 //!
 //! ```rust,ignore
-//! use context_trace::logging::compact_format::Compact;
+//! use context_telemetry::compact_format::Compact;
 //!
 //! let path = RootedRangePath { /* ... */ };
 //!
@@ -132,7 +132,7 @@ macro_rules! impl_display_via_compact {
     ($ty:ty) => {
         impl std::fmt::Display for $ty {
             fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                use $crate::logging::compact_format::CompactFormat;
+                use $crate::compact_format::CompactFormat;
                 self.fmt_indented(f, 0)
             }
         }
@@ -140,7 +140,7 @@ macro_rules! impl_display_via_compact {
     ($ty:ty where $($bounds:tt)*) => {
         impl<$($bounds)*> std::fmt::Display for $ty {
             fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                use $crate::logging::compact_format::CompactFormat;
+                use $crate::compact_format::CompactFormat;
                 self.fmt_indented(f, 0)
             }
         }
@@ -151,13 +151,13 @@ macro_rules! impl_display_via_compact {
 #[macro_export]
 macro_rules! compact {
     ($val:expr) => {
-        $crate::logging::compact_format::Compact(&$val)
+        $crate::compact_format::Compact(&$val)
     };
 }
 
 #[macro_export]
 macro_rules! debug_full {
     ($val:expr) => {
-        $crate::logging::compact_format::DebugFull(&$val)
+        $crate::compact_format::DebugFull(&$val)
     };
 }

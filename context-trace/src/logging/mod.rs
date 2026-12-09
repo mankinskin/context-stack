@@ -1,11 +1,11 @@
 /// Utilities for test logging and tracing with automatic cleanup
 pub mod tracing_utils;
 
-/// Formatting utilities for pretty-printing debug output in logs
-pub mod format_utils;
-
-/// Compact formatting for tracing logs
-pub mod compact_format;
+// Moved to `context-telemetry`; re-exported at the old paths.
+pub use context_telemetry::{
+    compact_format,
+    format_utils,
+}; // until E3
 
 /// Typed debug wrapper that includes full type paths
 pub mod typed_debug;
