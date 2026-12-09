@@ -10,10 +10,19 @@ use std::{
 pub fn lock_holder(path: &Path) -> Option<u32> {
     #[cfg(target_os = "linux")]
     {
-        use std::os::unix::fs::MetadataExt;
+        use std::{
+            io::Read,
+            os::unix::fs::MetadataExt,
+        };
         let metadata = fs::metadata(path).ok()?;
-        let locks = fs::read_to_string("/proc/locks").ok()?;
-        proc_locks_holder(&locks, metadata.dev(), metadata.ino())
+        // `/proc/locks` is produced page by page; locks released between two
+        // `read` calls shift the list and can skip a held entry, so read with
+        // a large buffer and look again before giving up.
+        (0..3).find_map(|_| {
+            let mut locks = String::with_capacity(1 << 16);
+            fs::File::open("/proc/locks").ok()?.read_to_string(&mut locks).ok()?;
+            proc_locks_holder(&locks, metadata.dev(), metadata.ino())
+        })
     }
     #[cfg(not(target_os = "linux"))]
     {
