@@ -28,6 +28,9 @@
 
 ## 3. Reader signals (4.1)
 
+> Superseded by `context_read::ReadEvent` and request-local progress
+> ([20261209_PLAN_THIN_DAEMON](../20261209_PLAN_THIN_DAEMON/02_READER.md) §2, 04 §4).
+
 `ops/read.rs` (in `context-daemon` after 2.2) reports to a callback instead
 of building `Event`s:
 

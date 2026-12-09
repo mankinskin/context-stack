@@ -1,0 +1,165 @@
+# 04 — Daemon: inputs, terms, thin ops, request progress, queries
+
+## 1. Inputs in `context-api` (A3)
+
+`context-api/src/input/mod.rs` (new; `util/split.rs` moves to
+`input/split.rs`, `pub use` at the old path until E3):
+
+```rust
+/// One sequence for the reader: a label for the input log and its text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sequence {
+    pub label: String,
+    pub text: String,
+}
+
+/// Client side: replace every `Input::File` by its text, labelled with the
+/// path. Files must lie below `root` (canonicalized); `None` refuses all.
+pub fn resolve_files(inputs: Vec<Input>, root: Option<&Path>) -> Result<Vec<Input>, ApiError>;
+
+/// Split text inputs into sequences (`name:line` labels as today).
+/// `Input::File` is `InvalidInput`: files are resolved by clients.
+pub fn split(inputs: Vec<Input>, split: Split) -> Result<Vec<Sequence>, ApiError>;
+```
+
+| Change | Where |
+|--------|-------|
+| `resolve_files` takes over the path check (`check_file`) and UTF-8 check | from `context-daemon/src/ops/read.rs` l. 157–186; used by `tools/mcp/context-mcp/src/server/files.rs` (`read_files`, `read_file`) and `tools/cli/context-cli/src/input.rs` (`read_file`, `text_input`; directory walk and glob stay in the CLI) |
+| The host splits once at admission and builds `Work` from the sequences (exact chars per sequence); execution gets the sequences, not the inputs | `host/work_context.rs` (`input_file_sizes` removed), `host/admission.rs`, `host/execute.rs`; `graphs/run.rs` (`resolve_read_inputs` removed); direct users of `Graphs::execute` (tests, acceptance) split with the same function |
+| Removed: file reading, splitting and resolution progress in the daemon | `ops/read.rs` (`resolve_inputs*`, `check_file`, `file_input_size`, `split_into`), `ops/read/resolution.rs`, `ops/read/resolution_tests.rs` |
+| Removed from the work model: `Kind::Resolve`, `Active::Resolving`, `ReadSignal::{Resolving, ResolutionProgress, Resolved}`, `ReadInputSize::FileByteUpperBound`, the save-size revision on `Resolved` (sizes are exact at admission) | `work/{model,transition,defaults}.rs`; tests `work/tests/{resolution,live_resolution}.rs`, `host/tests/resolution.rs`, `session/tests/resolution.rs` removed; `work/tests/new_graph.rs` adapted |
+
+Tests:
+- `context-api/src/input/tests.rs`: `split` labels for `None`, `Lines`,
+  `Paragraphs` (moved from `ops/read.rs` `splitting`), CRLF lines, an
+  empty `None` input stays one empty sequence; `resolve_files` refuses
+  without a root, outside the root and non-UTF-8 (moved `file_access`).
+- `host/tests/inputs.rs`: a read with an `Input::File` is `InvalidInput`
+  and leaves the graph unchanged; a read's `Work` lists the exact chars of
+  its sequences at admission.
+
+## 2. Terms and ownership (A2, rename only)
+
+| Today | New | Where |
+|-------|-----|-------|
+| module `context_daemon::session` | `context_daemon::graphs` | `context-daemon/src/session/**` → `graphs/**` |
+| `Session` | `Graphs` | `graphs/mod.rs`; users: `host/**`, `tools/http/context-http/src/state/mod.rs` l. 44, 274 (`session()` → `graphs()`), tests, `tests/acceptance/**` |
+| `SessionConfig` | `GraphsConfig` | `graphs/config.rs` |
+| `GraphSlot` | `LoadedGraph` | `graphs/mod.rs` l. 64, `graphs/slots.rs` → `graphs/loaded.rs` |
+| `Writer<'a>` | `WriteAccess<'a>` | `graphs/mod.rs` l. 105 |
+| `host::state::Graph` | `GraphAccess` | `host/state.rs` l. 180 |
+| `State::graphs` | `State::access` | `host/**` |
+| `Tenant` | `TenantSession` | `host/state.rs` l. 40 |
+| `host/tenants.rs`, `State::tenants` | `host/sessions.rs`, `State::sessions` | `host/**` |
+| `Inner::session` | `Inner::graphs` | `host/mod.rs`, `host/**` |
+
+- Wire names stay (`tenant`, `TenantId`, `Control::Hello`,
+  `too_many_tenants`).
+- Docs: `context-daemon/README.md`, `src/lib.rs` diagram, `host/mod.rs`
+  (§5 terms), `graphs/mod.rs` (fix the "commits per step" sentence: the
+  reader adds atoms and commits finished sequences), root README map.
+- After the step the coordinator updates the repository memories that
+  name `Session::execute`.
+
+Verification: moved-lines check; test names equal modulo
+`session::`→`graphs::`; `rg '\bSession\b|GraphSlot|\bTenant\b' context-daemon/src tools`
+has no code hits.
+
+## 3. Thin `ops` (C1)
+
+Final `context-daemon/src/ops/read.rs` (mapping only, ~80 lines):
+
+```rust
+pub(crate) fn read(
+    graph: &PositionedGraphRef,
+    meta: &mut GraphMeta,
+    sequences: Vec<Sequence>,
+    progress: &impl Observer<ReadEvent>,
+    steps: bool,
+) -> ReadOutcome {
+    let recorder = steps.then(Recorder::<ReadEvent>::default);
+    let texts: Vec<&str> = sequences.iter().map(|s| s.text.as_str()).collect();
+    let tokens = Reader::new(graph)
+        .with_observer(Tee(progress, &recorder))
+        .read_set(&texts);
+    reports(graph, meta, sequences, tokens, recorder)   // InputRecord, ReadInputReport, skipped
+}
+```
+
+- `search.rs`: `context_search::lookup` + mapping to `SearchOutcome`;
+  views through `context-render`.
+- `info.rs`: mapping (validation already calls `context-trace`).
+- render/export/import: calls into `context-render` / `context-format`.
+- `ReadSignal`, `SignalSink`, `Emitter`, the `signals`/`observed`
+  parameters of `graphs/{run,read,exec}.rs` are removed; the request's
+  observer is passed once, in a `RequestContext { progress, steps }`
+  struct.
+- Guard (`context-daemon/tests/guard.rs`): `src/` contains none of
+  `read_observed`, `read_traced`, `read_steps`, `find_ancestor`,
+  `insert_match`, `split_each`, `to_interchange`, `from_interchange`,
+  `ascii_dag`; `Cargo.toml` has no `ascii_dag`. Fails on today's code.
+
+## 4. Request-local progress (C2)
+
+`context-daemon/src/host/progress.rs` (new):
+
+```rust
+/// The progress of one running request, shared by `Running` and the
+/// request's observer. Lock order: host state, then a request.
+#[derive(Clone)]
+pub(super) struct RequestProgress {
+    tracker: Arc<Mutex<WorkTracker>>,
+    clock: Arc<dyn Clock>,
+}
+
+impl RequestProgress {
+    pub(super) fn new(work: Work, models: Arc<Models>, clock: Arc<dyn Clock>) -> Self;
+    /// Request lock only; returns the new phase if it changed (E1 emits it).
+    pub(super) fn apply(&self, event: Event) -> Option<Phase>;
+    pub(super) fn remaining(&self) -> Duration;
+    pub(super) fn finish(&self, success: bool) -> Vec<Sample>;
+}
+
+impl Observer<ReadEvent> for RequestProgress {
+    fn observe(&self, event: &ReadEvent) {
+        self.apply(Event::Reader(event.clone()));
+    }
+}
+```
+
+| Change | Where |
+|--------|-------|
+| `Running::work_tracker` → `Running::progress: RequestProgress` | `host/state.rs`, users in `host/**` |
+| Signal path without the host mutex; no `changed.notify_all()` per signal (waiters poll `HostTiming::poll`; E1 adds the timer) | `host/execute.rs` `observer` (l. 166) removed |
+| `State::models: HashMap<ModelKey, Arc<Models>>`; admission clones the `Arc`; training uses `Arc::make_mut` | `host/{state,admission,guards,lifecycle,list}.rs` |
+| `work/reading.rs` consumes `ReadEvent` (`Set` → items, `Sequence` → item start, `Step` → chars of the item, `Done` → item end); `ReadSignal::{Items, Item, Chars}` removed; `Created` and `Saving` become `Event` variants | `work/{transition,reading}.rs`, `work/tests/**` |
+| Debug lock-order check: a thread-local flag set while a request lock is held; `Inner::lock()` asserts it is clear (like `assert_not_in_sink`) | `host/progress.rs`, `host/state.rs` |
+
+Tests (`host/tests/progress.rs`):
+- `signals_do_not_take_the_host_lock`: the test holds `inner.lock()`; a
+  `ReadEvent::Step` sent to a running read's `RequestProgress` from
+  another thread returns within 100 ms. Fails today (blocks).
+- `taking_the_host_lock_inside_a_request_lock_panics` (debug only,
+  `#[should_panic]`).
+- `admission_shares_the_models_snapshot`: two admitted requests hold
+  `Arc::ptr_eq` models until one trains.
+- Existing training, estimate and queue tests stay green.
+
+## 5. Queries during reads (C3)
+
+Already allowed (queries take the graph's read lock per call, the read
+holds only its write slot). Consistent because the reader's stage is
+private until a sequence ends.
+
+Tests:
+- `context-daemon/src/host/tests/concurrent.rs`
+  `queries_during_a_read_see_a_valid_graph`: tenant A reads 300 lines of
+  the corpus (`Split::Lines`, < 1 s); tenant B loops `Command::Validate`
+  and `Command::Search` for line 1 until A ends. Every report has no
+  errors and no retention violations; once line 1 is found as a vertex,
+  every later search finds it again.
+- `context-read/src/tests/reader.rs`
+  `the_committed_graph_changes_only_at_done`: single-threaded, an observer
+  records `graph.read().generation()` at every event; between two events
+  it changes only at `Done` or at a `Step` of kind `StepKind::Unknown`
+  (a new atom).

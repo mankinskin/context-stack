@@ -41,6 +41,10 @@ Phase 1 (moves, no behaviour change)
 - **4.2 rework:** before 4.2 is accepted, its uncommitted work is
   reworked by [04_WORK_REWORK.md](04_WORK_REWORK.md) (R0–R9); R7 replaces
   4.3 with an extended scope (removes `Rates`/`Cost` from the daemon).
+- **4.4 and Phase 5 moved (2026-12-09)** to
+  [20261209_PLAN_THIN_DAEMON](../20261209_PLAN_THIN_DAEMON/05_PROGRESS_EVENT.md)
+  (steps D4, E1–E4), sequenced after the thin-daemon steps; the rows
+  below remain as the original specification.
 - **Phase 5** introduces the `progress` event (D19: chars for `reading`,
   bytes for `loading`/`saving`) and moves the clients to it.
 

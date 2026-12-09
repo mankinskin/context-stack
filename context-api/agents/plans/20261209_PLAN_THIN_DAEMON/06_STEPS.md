@@ -1,0 +1,80 @@
+# 06 — Steps, verification, delegation
+
+## 1. Steps
+
+Models as requested: **GPT 6.2 Sol** for complex, cross-cutting or
+concurrency work; **Claude Sonnet 5.5** for medium, bounded changes with
+tests; **GPT 6 Luna** for small or mechanical work (there is no GPT 6.2
+Luna; GPT 6 Luna did R1, R2, R6 and R8).
+
+| Step | Change | Files | Tests (each fails without the change) | After | Model |
+|------|--------|-------|----------------------------------------|-------|-------|
+| A1 | Crate `context-telemetry`: `observe.rs`, `macros.rs` (`observe!`), `fields.rs`, `init.rs` (`LogConfig`, `filter_text`, `init`) (01 §2–§4, no move yet) | root `Cargo.toml` (members, default members), `context-telemetry/**` | 01 §6 unit tests | — | Sonnet 5.5 |
+| A2 | Rename to the terms of 04 §2 | `context-daemon/src/{session→graphs,host}/**`, `context-daemon/{README.md,tests/**}`, `tools/http/context-http/src/state/mod.rs`, users | move checks (§2) | — | GPT 6 Luna |
+| D1 | Move the generic logging files from `context-trace` (01 §4) | `context-trace/src/logging/**`, `context-trace/Cargo.toml`, `context-telemetry/**` | move checks; `cargo test -p context-trace -p context-search -p context-insert -p context-read` green | A1 | Sonnet 5.5 |
+| A3 | Inputs in `context-api`; the daemon splits once and reads no files; resolution phase removed (04 §1) | `context-api/src/{input/**,util/split.rs,lib.rs}`, `tools/{cli/context-cli/src/input.rs,mcp/context-mcp/src/server/files.rs}`, `context-daemon/src/{ops/read*,graphs/run.rs,host/{work_context,admission,execute}.rs,work/**}`, removed tests | 04 §1 | A2 | Sonnet 5.5 |
+| B1 | `Reader`, `read_set`, `ReadEvent`; `read_observed`/`read_traced` removed (02) | `context-read/{Cargo.toml,README.md,src/**,tests/reader_behavior.rs,benches/**}` (the daemon's call is adapted minimally until C1) | 02 §3 | A1 | Sonnet 5.5 |
+| B2 | `context_search::lookup` (03 §1) | `context-search/src/{lib.rs,lookup.rs,tests/lookup.rs}`, `context-daemon/src/ops/search.rs` | 03 §1 | A2 | GPT 6 Luna |
+| B3 | Crates `context-render`, `context-format` (03 §2–§4) | root `Cargo.toml`, `context-render/**`, `context-format/**`, `context-daemon/src/{ascii_graph.rs,base64.rs,ops/**,store/file.rs}`, guard in `tools/cli/context-cli/tests/guard.rs`, READMEs | move checks; guard | A3, B2 | Sonnet 5.5 |
+| C1 | Thin `ops`: one `read_set` call, `RequestContext`, no signal parameters, guard (04 §3) | `context-daemon/src/{ops,graphs}/**`, `host/execute.rs`, `context-daemon/tests/guard.rs` | guard fails on today's code; read reports and event snapshots unchanged | A3, B1, B3 | Sonnet 5.5 |
+| C2 | `RequestProgress`; no host mutex on the signal path; `Arc<Models>`; `ReadEvent` in `work/reading.rs`; lock-order assertion (04 §4) | `context-daemon/src/{host,work}/**` | 04 §4 | C1 | GPT 6.2 Sol |
+| C3 | Queries during reads: tests and docs (04 §5) | `context-daemon/src/host/tests/concurrent.rs`, `context-read/src/tests/reader.rs`, `context-daemon/src/graphs/mod.rs` (doc) | 04 §5 (they document behaviour; a mutation that holds the graph's write lock for the whole read must fail the first) | C1 | GPT 6 Luna |
+| D2 | `context_telemetry::init` in every binary (01 §4) | `tools/{http/context-http,mcp/context-mcp,cli/context-cli}/src/main.rs`, `context-telemetry/tests/guard.rs` | guard: no `tracing_subscriber::fmt()` outside `context-telemetry` | D1 | GPT 6 Luna |
+| D3 | Spans and events after 01 §3, §5; no `println!` in libraries | files of 01 §5, `context-daemon/tests/telemetry.rs` | 01 §6 coverage test and guard | C2, D2 | Sonnet 5.5 |
+| D4 | Measurement events and debug JSON layer (05 §1, was 4.4) | `context-daemon/src/host/progress.rs`, `context-telemetry/src/init.rs`, `context-api/src/daemon/paths/**` | 05 §1 | D3 | GPT 6 Luna |
+| E1 | `progress` event: phase changes and timer (05 §2, was 5.1) | `context-api/src/event.rs`, `context-daemon/src/{host,work}/**`, `packages/context-types` | 05 §2 | D4 | GPT 6.2 Sol |
+| E2 | Clients on `ProgressView` (05 §3, was 5.2) | `context-api/src/{progress,display,daemon/connect/reach}/**`, `tools/cli/context-cli/src/progress/**`, `tools/mcp/context-mcp/src/server/progress.rs` | 05 §3 | E1 | Sonnet 5.5 |
+| E3 | Removals (05 §4, was 5.3) | `context-api/src/{progress,event,daemon/control,util}/**`, `context-api/tests/data/`, `context-daemon/**`, users | grep test of the removed names | E2 | GPT 6 Luna |
+| E4 | Docs, live check, status (05 §5, was 5.4) | docs, both plans, INDEX files | — (live check by the coordinator) | E3 | GPT 6 Luna |
+| F1 | Slow tests: `deeply_nested_reads_do_not_overflow` (2.7 s), the CLI `backend::tests` binary (22 s): smaller inputs with the same property | `context-daemon/src/graphs/tests/**`, `tools/cli/context-cli/src/backend/tests*` | each still fails when its behaviour is broken (mutation check) | C1 | GPT 6 Luna |
+
+Parallel groups (disjoint files): A1 ∥ A2; D1 ∥ A3; B1 ∥ B2; C2 ∥ C3 ∥ F1.
+All other steps are sequential in the order of the table.
+
+## 2. Verification
+
+- **Gate per step:** `cargo test -p context-api -p context-daemon -p
+  context-cli -p context-mcp -p context-http` plus `-p` of every other
+  crate the step touches (`context-telemetry`, `context-read`,
+  `context-search`, `context-render`, `context-format`, `context-trace`),
+  and `cargo build --all-targets`. Never `--workspace`.
+- **Time budget:** `RUST_TEST_TIME_UNIT=500,2000
+  RUST_TEST_TIME_INTEGRATION=2000,5000 cargo test -p <crate> -- -Z
+  unstable-options --ensure-time` for the touched crates; after F1 no
+  exception remains.
+- **Moves (A2, B3, D1):** test names equal modulo the path; moved lines
+  equal as a multiset of trimmed lines (ignoring `use`/`mod` lines and
+  visibility); no assertion changes; otherwise split the step.
+- **Behaviour steps:** every new test fails on the code before the step
+  (agent reports the mutation or the parent commit it ran on).
+- **Rules:** files ≤ 500 lines including tests; vertical formatting (one
+  item per line in nested `use`, one parameter per line in multi-parameter
+  signatures); never `cargo fmt`; one implementation per concern (README
+  §7).
+- **Reviews:** a code-review agent after every step; a security review
+  after A3 (file access moves to `context_api::input::resolve_files`) and
+  E1 (events to tenants). Findings are fixed with a regression test.
+- **Live checks:** after C2 (a large read with concurrent `search` and
+  `status` from a second client; status estimates stay responsive) and
+  at E4 (redesign 03 §3, "after 5.2").
+
+## 3. Delegation
+
+- One background agent per step on the model of §1, started only when the
+  steps it follows are accepted. Parallel groups start together.
+- **Prompt:** the step row, the plan section it names, README §3 and §7,
+  the gate and time-budget commands, the rules of §2, and the stop
+  condition: "gate green, step tests fail without the change, one commit
+  with only your paths (`git add <paths>`) and the Copilot co-author
+  trailer, nothing pushed; report commit, tests added, mutation results,
+  test counts and timings". Agents do not start the next step.
+- **Coordinator:** reviews each commit, runs the code-review agent (and
+  the security review where §2 says so), fixes or delegates findings,
+  writes the row in §4, updates repository memories after A2 (names of
+  `Session`/`Graphs`) and after C1 (daemon scope), and only then starts
+  the next step.
+
+## 4. Results
+
+| Step | Commits | Reviews and timings |
+|------|---------|---------------------|

@@ -1,7 +1,7 @@
 # Plan: daemon crate, pure clients and one progress model
 
-**Date:** 2026-12-07 · **Status:** 📝 planned; all decisions taken, ready to start with
-Phase 1 (§6) ·
+**Date:** 2026-12-07 · **Status:** ✅ Phases 1–3 and 4.1–4.3 done; step 4.4 and Phase 5 moved to
+[20261209_PLAN_THIN_DAEMON/05_PROGRESS_EVENT.md](../20261209_PLAN_THIN_DAEMON/05_PROGRESS_EVENT.md) ·
 **Replaces:** the open tasks of
 [20261204_PLAN_DAEMON_FOLLOWUPS](../20261204_PLAN_DAEMON_FOLLOWUPS.md)
 (M1–M3, DOC) and the progress model of
