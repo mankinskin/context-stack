@@ -5,10 +5,7 @@ use std::{
     time::Instant,
 };
 
-use crate::work::{
-    Work,
-    WorkTracker,
-};
+use crate::work::Work;
 
 use super::{
     ExecOptions,
@@ -35,6 +32,7 @@ use super::{
         Step,
         Waiter,
     },
+    work_tracker::WorkTracker,
 };
 use context_api::{
     control::{
@@ -156,10 +154,9 @@ impl Inner {
                         _ => {},
                     }
                 }
-                let mut request_work = work.clone().unwrap_or_else(|| {
+                let request_work = work.clone().unwrap_or_else(|| {
                     Work::single(crate::work::Phase::Running, crate::work::Kind::Open, 1.0)
-                });
-                request_work.reconcile_load(graph.loaded);
+                }).reconcile_load(graph.loaded);
                 graph.running.push(Running {
                     id,
                     tenant,
@@ -383,8 +380,7 @@ impl Inner {
                 });
             }
         }
-        let mut ticket = graph.queue.remove(index).expect("index is valid");
-        ticket.work.reconcile_load(graph.loaded);
+        let ticket = graph.queue.remove(index).expect("index is valid");
         let tracker = match (&ticket.cost, ticket.plan) {
             (Cost::Chars(_), Some(plan)) => Some(ProgressTracker::new(now).with_plan(plan)),
             (Cost::Chars(_) | Cost::Unknown, None) if access == Access::Write => {
@@ -404,7 +400,7 @@ impl Inner {
             access,
             started: now,
             tracker,
-            work_tracker: WorkTracker::new(ticket.work, now, models),
+            work_tracker: WorkTracker::new(ticket.work.reconcile_load(graph.loaded), now, models),
             saving_at: None,
             replaced,
         });

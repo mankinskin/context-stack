@@ -3,8 +3,9 @@ use super::super::{
     Models,
     Work,
     WorkContext,
-    WorkTracker,
 };
+use super::signal;
+use crate::host::work_tracker::WorkTracker;
 use crate::ops::read::ReadSignal;
 use context_api::{
     command::Command,
@@ -126,13 +127,14 @@ fn resolved_actual_file_bytes_refine_only_new_graph_save_work() {
                 ..WorkContext::default()
             },
         );
-        let mut models = Models::default();
         let now = Instant::now();
-        let mut tracker = WorkTracker::new(work, now, models.clone());
-        let initial = save_size(tracker.work());
-        tracker.signal(&ReadSignal::Resolving, now, &mut models);
-        tracker.signal(&ReadSignal::Resolved { bytes: 200 }, now, &mut models);
-        let resolved = save_size(tracker.work());
+        let save = work.phases.len() - 1;
+        let initial = save_size(&work);
+        let mut tracker = WorkTracker::new(work, now, Models::default());
+        tracker.load_ready(None, now);
+        signal(&mut tracker, &ReadSignal::Resolving, now);
+        signal(&mut tracker, &ReadSignal::Resolved { bytes: 200 }, now);
+        let resolved = tracker.phase_size(save).unwrap();
         if existing {
             assert_eq!(resolved, initial);
         } else {

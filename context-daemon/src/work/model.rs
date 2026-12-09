@@ -2,10 +2,16 @@ use std::time::Duration;
 
 use context_api::{
     command::Command,
-    types::{Input, SavePolicy},
+    types::{
+        Input,
+        SavePolicy,
+    },
 };
 
-use super::{CostCurve, defaults};
+use super::{
+    Models,
+    defaults,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Kind {
@@ -88,6 +94,7 @@ impl WorkSize {
 
 #[derive(Debug, Clone)]
 pub(crate) struct PhaseWork {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) phase: Phase,
     pub(crate) kind: Kind,
     pub(crate) size: WorkSize,
@@ -112,8 +119,33 @@ impl PhaseWork {
 
 #[derive(Debug, Clone)]
 pub(crate) struct Work {
-    pub(crate) phases: Vec<PhaseWork>,
-    load_bytes: Option<u64>,
+    pub(super) phases: Vec<PhaseWork>,
+    pub(super) load_bytes: Option<u64>,
+    pub(super) reader: Option<ReaderSlots>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ReaderSlots {
+    pub(super) resolve: Option<usize>,
+    pub(super) create: Option<usize>,
+    pub(super) read: usize,
+    pub(super) save: Option<usize>,
+}
+
+impl ReaderSlots {
+    pub(super) fn new(
+        resolve: usize,
+        create: bool,
+        save: bool,
+    ) -> Self {
+        let read = resolve + 1 + usize::from(create);
+        Self {
+            resolve: Some(resolve),
+            create: create.then_some(resolve + 1),
+            read,
+            save: save.then_some(read + 1),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -122,51 +154,6 @@ pub(crate) struct WorkContext {
     pub(crate) graph_bytes: Option<u64>,
     pub(crate) file_input_sizes: Vec<u64>,
     pub(crate) save_on_write: bool,
-}
-
-#[derive(Debug, Clone, Default)]
-pub(crate) struct Models {
-    curves: std::collections::HashMap<Kind, CostCurve>,
-}
-
-impl Models {
-    #[cfg(test)]
-    pub(crate) fn sample_count(&self, kind: Kind) -> usize {
-        self.curves.get(&kind).map_or(0, CostCurve::sample_count)
-    }
-
-    pub(crate) fn curve(&self, kind: Kind) -> CostCurve {
-        self.curves
-            .get(&kind)
-            .cloned()
-            .unwrap_or_else(|| defaults::parameters(kind).curve())
-    }
-
-    pub(crate) fn observe(&mut self, kind: Kind, size: f64, seconds: f64) {
-        self.curves
-            .entry(kind)
-            .or_insert_with(|| defaults::parameters(kind).curve())
-            .observe(size, seconds);
-    }
-
-    fn estimate_phase(&self, phase: &PhaseWork) -> Duration {
-        seconds_to_duration(self.predict_phase(phase))
-    }
-
-    pub(crate) fn predict_phase(&self, phase: &PhaseWork) -> f64 {
-        let prior = defaults::parameters(phase.kind).reference;
-        if phase.kind == Kind::Read {
-            if let WorkSize::ReadInputs(sizes) = &phase.size {
-                let curve = self.curve(Kind::Read);
-                return sizes
-                    .iter()
-                    .map(|size| curve.predict(size.units()))
-                    .sum();
-            }
-        }
-        let units = phase.size.units(prior);
-        self.curve(phase.kind).predict(units)
-    }
 }
 
 pub(crate) fn needs_loaded_graph(command: &Command) -> bool {
@@ -184,7 +171,16 @@ pub(crate) fn needs_loaded_graph(command: &Command) -> bool {
 }
 
 impl Work {
-    pub(crate) fn single(phase: Phase, kind: Kind, size: f64) -> Self {
+    #[cfg(test)]
+    pub(crate) fn phases(&self) -> &[PhaseWork] {
+        &self.phases
+    }
+
+    pub(crate) fn single(
+        phase: Phase,
+        kind: Kind,
+        size: f64,
+    ) -> Self {
         Self {
             phases: vec![PhaseWork {
                 phase,
@@ -192,10 +188,23 @@ impl Work {
                 size: WorkSize::Exact(size),
             }],
             load_bytes: None,
+            reader: if kind == Kind::Read {
+                Some(ReaderSlots {
+                    resolve: None,
+                    create: None,
+                    read: 0,
+                    save: None,
+                })
+            } else {
+                None
+            },
         }
     }
 
-    pub(crate) fn lease(graph_loaded: bool, graph_bytes: u64) -> Self {
+    pub(crate) fn lease(
+        graph_loaded: bool,
+        graph_bytes: u64,
+    ) -> Self {
         let mut phases = Vec::with_capacity(if graph_loaded { 1 } else { 2 });
         if !graph_loaded {
             phases.extend(Self::load(false, graph_bytes).phases);
@@ -205,20 +214,27 @@ impl Work {
             kind: Kind::Open,
             size: WorkSize::Exact(1.0),
         });
-        Self { phases, load_bytes: Some(graph_bytes) }
+        Self {
+            phases,
+            load_bytes: Some(graph_bytes),
+            reader: None,
+        }
     }
 
-    pub(crate) fn load(graph_loaded: bool, graph_bytes: u64) -> Self {
+    pub(crate) fn load(
+        graph_loaded: bool,
+        graph_bytes: u64,
+    ) -> Self {
         let phases = if graph_loaded {
             Vec::new()
         } else {
-            vec![PhaseWork {
-                phase: Phase::Loading,
-                kind: Kind::Load,
-                size: WorkSize::Exact(graph_bytes as f64),
-            }]
+            vec![load_phase(graph_bytes)]
         };
-        Self { phases, load_bytes: Some(graph_bytes) }
+        Self {
+            phases,
+            load_bytes: Some(graph_bytes),
+            reader: None,
+        }
     }
 
     pub(crate) fn for_command(command: &Command, file_bytes: u64) -> Self {
@@ -233,27 +249,31 @@ impl Work {
         )
     }
 
-    pub(crate) fn for_command_with_context(command: &Command, context: WorkContext) -> Self {
+    pub(crate) fn for_command_with_context(
+        command: &Command,
+        context: WorkContext,
+    ) -> Self {
         let mut phases = Vec::new();
         let needs_load = needs_loaded_graph(command);
         if needs_load
             && !context.graph_loaded
             && let Some(bytes) = context.graph_bytes
         {
-            phases.push(PhaseWork {
-                phase: Phase::Loading,
-                kind: Kind::Load,
-                size: WorkSize::Exact(bytes as f64),
-            });
+            phases.push(load_phase(bytes));
         }
 
+        let prefix = phases.len();
+        let mut reader = None;
         let mut push = |phase, kind, size| phases.push(PhaseWork { phase, kind, size });
         match command {
             Command::Read { inputs, save, create, .. } => {
                 let resolution = resolution_size(inputs, &context.file_input_sizes);
                 let input_bytes = resolution.units(0.0);
                 push(Phase::Resolving, Kind::Resolve, resolution);
-                if *create && context.graph_bytes.is_none() {
+                let creates = *create && !context.graph_loaded && context.graph_bytes.is_none();
+                let saves = save_wanted(*save, context.save_on_write);
+                reader = Some(ReaderSlots::new(prefix, creates, saves));
+                if creates {
                     push(Phase::Running, Kind::ReadCreate, WorkSize::Exact(1.0));
                 }
                 push(
@@ -261,7 +281,7 @@ impl Work {
                     Kind::Read,
                     input_size(inputs, &context.file_input_sizes),
                 );
-                if save_wanted(*save, context.save_on_write) {
+                if saves {
                     let size = if *create {
                         super::new_graph::save_size(
                             context.graph_loaded, context.graph_bytes, input_bytes,
@@ -273,6 +293,7 @@ impl Work {
                 }
             }
             Command::Create { inputs, .. } => {
+                reader = Some(ReaderSlots::new(prefix, true, true));
                 let resolution = resolution_size(inputs, &context.file_input_sizes);
                 let input_bytes = resolution.units(0.0);
                 push(Phase::Resolving, Kind::Resolve, resolution);
@@ -364,58 +385,56 @@ impl Work {
         Self {
             phases,
             load_bytes: if needs_load { context.graph_bytes } else { None },
+            reader,
         }
     }
 
-    pub(crate) fn reconcile_load(&mut self, graph_loaded: bool) {
+    pub(crate) fn reconcile_load(
+        mut self,
+        graph_loaded: bool,
+    ) -> Self {
         let Some(bytes) = self.load_bytes else {
-            return;
+            return self;
         };
-        let has_load = self.phases.first().is_some_and(|phase| phase.phase == Phase::Loading);
+        let has_load = self.has_load();
         match (graph_loaded, has_load) {
-            (true, true) => { self.phases.remove(0); }
-            (false, false) => self.phases.insert(0, PhaseWork {
-                phase: Phase::Loading,
-                kind: Kind::Load,
-                size: WorkSize::Exact(bytes as f64),
-            }),
+            (true, true) => {
+                self.phases.remove(0);
+            }
+            (false, false) => self.phases.insert(0, load_phase(bytes)),
             _ => {}
         }
+        if graph_loaded == has_load {
+            self.reader = self.reader.map(|slots| {
+                ReaderSlots::new(
+                    usize::from(!graph_loaded),
+                    slots.create.is_some(),
+                    slots.save.is_some(),
+                )
+            });
+        }
+        self
     }
 
-    pub(crate) fn reconcile_read_create(&mut self, graph_loaded: bool, graph_bytes: Option<u64>) {
-        self.phases
-            .retain(|phase| phase.phase != Phase::Loading && phase.kind != Kind::ReadCreate);
-        self.load_bytes = graph_bytes;
-        if !graph_loaded && let Some(bytes) = graph_bytes {
-            self.phases.insert(
-                0,
-                PhaseWork {
-                    phase: Phase::Loading,
-                    kind: Kind::Load,
-                    size: WorkSize::Exact(bytes as f64),
-                },
-            );
-        }
-        if !graph_loaded && graph_bytes.is_none()
-            && let Some(reading) = self.phases.iter().position(|phase| phase.kind == Kind::Read)
-        {
-            self.phases.insert(
-                reading,
-                PhaseWork {
-                    phase: Phase::Running,
-                    kind: Kind::ReadCreate,
-                    size: WorkSize::Exact(1.0),
-                },
-            );
-        }
-        self.reconcile_create_save(graph_loaded, graph_bytes);
+    pub(super) fn has_load(&self) -> bool {
+        self.phases.first().is_some_and(|phase| phase.kind == Kind::Load)
     }
 
-    pub(crate) fn estimate(&self, models: &Models) -> Duration {
+    pub(crate) fn estimate(
+        &self,
+        models: &Models,
+    ) -> Duration {
         self.phases.iter().fold(Duration::ZERO, |total, phase| {
-            total.saturating_add(models.estimate_phase(phase))
+            total.saturating_add(seconds_to_duration(models.predict_phase(phase)))
         })
+    }
+}
+
+pub(super) fn load_phase(bytes: u64) -> PhaseWork {
+    PhaseWork {
+        phase: Phase::Loading,
+        kind: Kind::Load,
+        size: WorkSize::Exact(bytes as f64),
     }
 }
 

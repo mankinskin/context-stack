@@ -3,19 +3,31 @@
 mod curve;
 mod defaults;
 mod model;
+mod models;
 mod new_graph;
-mod tracker;
+mod reading;
+mod transition;
 
 pub(crate) use curve::CostCurve;
 pub(crate) use model::{
     Kind,
-    Models,
     Phase,
     Work,
     WorkContext,
     needs_loaded_graph,
 };
-pub(crate) use tracker::WorkTracker;
+pub(crate) use models::{
+    Models,
+    Sample,
+};
+pub(crate) use transition::{
+    Event,
+    Fixed,
+    Progress,
+    apply,
+    remaining,
+    start,
+};
 
 #[cfg(test)]
 mod tests;

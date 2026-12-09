@@ -1,10 +1,13 @@
 use std::time::Instant;
 
-use super::Inner;
+use super::{
+    Inner,
+    work_tracker::WorkTracker,
+};
 use crate::work::{
-    Kind,
+    Event,
+    Fixed,
     Work,
-    WorkTracker,
 };
 use context_api::command::{
     CommandResult,
@@ -18,17 +21,19 @@ impl Inner {
         let work = Work::for_command(&request.command, 0);
         let started = self.clock.now();
         let mut tracker = self.list_work_tracker(work, started);
+        tracker.update(Event::BeginFixed(Fixed::List), started);
         let response = self.session.execute(request);
         if let Outcome::Ok(CommandResult::Graphs { graphs }) = &response.outcome {
+            let now = self.clock.now();
+            tracker.update(Event::CompleteFixed {
+                phase: Fixed::List,
+                size: Some(graphs.len().max(1) as f64),
+                elapsed: now.saturating_duration_since(started),
+            }, now);
             let store = self.session.store().dir().to_path_buf();
             let mut state = self.lock();
             let models = state.models.entry(store).or_default();
-            tracker.record_phase(
-                Kind::List,
-                graphs.len().max(1) as f64,
-                self.clock.now().saturating_duration_since(started),
-            );
-            tracker.finish(self.clock.now(), models, true);
+            models.train(tracker.finish(now, true));
         }
         response
     }

@@ -23,6 +23,10 @@ use context_api::{
     },
     types::SaveReport,
 };
+use crate::work::{
+    Kind,
+    Sample,
+};
 
 impl Host {
     /// End tenants and leases that expired, and unload graphs without
@@ -204,11 +208,7 @@ impl Inner {
                     .models
                     .entry(key.location.path.clone())
                     .or_default()
-                    .observe(
-                        crate::work::Kind::Save,
-                        saved.bytes as f64,
-                        elapsed.as_secs_f64(),
-                    );
+                    .train(Sample::new(Kind::Save, saved.bytes as f64, elapsed));
             }
             if let Some(graph) = state.graphs.get_mut(&key.location.path) {
                 graph.unloading = false;

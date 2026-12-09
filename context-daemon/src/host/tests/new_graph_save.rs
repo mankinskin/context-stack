@@ -1,6 +1,13 @@
-use super::super::cost::{Access, Cost};
+use super::super::cost::{
+    Access,
+    Cost,
+};
 use super::*;
-use crate::work::{Kind, Phase, Work};
+use crate::work::{
+    Kind,
+    Phase,
+    Work,
+};
 
 #[test]
 fn file_growth_while_queued_refines_new_graph_save_estimate() {
@@ -38,12 +45,11 @@ fn file_growth_while_queued_refines_new_graph_save_estimate() {
             }
         };
         let key = host.inner.key("g").unwrap();
-        let estimate = |work: &Work| {
-            work.phases
+        let save_index = |work: &Work| {
+            work.phases()
                 .iter()
-                .find(|p| p.kind == Kind::Save)
+                .position(|p| p.kind == Kind::Save)
                 .unwrap()
-                .sample_size()
         };
         let id = host
             .inner
@@ -86,7 +92,7 @@ fn file_growth_while_queued_refines_new_graph_save_estimate() {
                     .iter()
                     .find(|ticket| ticket.request == Some(4))
                     .unwrap();
-                estimate(&ticket.work)
+                ticket.work.phases()[save_index(&ticket.work)].sample_size()
             };
             std::fs::write(&path, "x".repeat(200)).unwrap();
             drop(blocker);
@@ -98,7 +104,8 @@ fn file_growth_while_queued_refines_new_graph_save_estimate() {
                     .iter()
                     .find(|run| run.request == Some(4))
                     .unwrap();
-                estimate(running.work_tracker.work())
+                let tracker = &running.work_tracker;
+                tracker.phase_size(save_index(tracker.work())).unwrap()
             };
             assert!((actual / initial - 202.0 / 102.0).abs() < 1e-10);
             stepper.finish();

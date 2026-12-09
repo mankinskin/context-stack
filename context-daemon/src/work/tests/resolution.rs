@@ -14,8 +14,12 @@ use super::super::{
     Phase,
     Work,
     WorkContext,
-    WorkTracker,
 };
+use super::{
+    signal,
+    train,
+};
+use crate::host::work_tracker::WorkTracker;
 use crate::ops::read::ReadSignal;
 
 fn command(create: bool, inputs: Vec<Input>) -> Command {
@@ -69,22 +73,22 @@ fn resolution_is_byte_sized_and_precedes_actual_create_and_read() {
         }
 
         let mut models = Models::default();
-        models.observe(Kind::Resolve, 14.0, 14.0);
-        models.observe(Kind::Read, 1.0, 1.0);
+        train(&mut models, Kind::Resolve, 14.0, 14.0);
+        train(&mut models, Kind::Read, 1.0, 1.0);
         let start = Instant::now();
         let mut tracker = WorkTracker::new(work, start, models.clone());
-        tracker.signal(&ReadSignal::Resolving, start, &mut models);
+        signal(&mut tracker, &ReadSignal::Resolving, start);
         let later = start + Duration::from_secs(30);
         let pending = tracker.remaining(later);
         assert_eq!(tracker.remaining(later + Duration::from_secs(50)), pending);
         assert!(pending >= Duration::from_secs(12));
-        tracker.signal(&ReadSignal::Resolved { bytes: 16 }, later, &mut models);
+        signal(&mut tracker, &ReadSignal::Resolved { bytes: 16 }, later);
         if create {
             assert_eq!(tracker.current_phase(), Some(Phase::Running));
-            tracker.signal(
+            signal(
+                &mut tracker,
                 &ReadSignal::Created,
                 later + Duration::from_secs(3),
-                &mut models,
             );
         }
         let read_start = later + Duration::from_secs(3);
@@ -94,51 +98,51 @@ fn resolution_is_byte_sized_and_precedes_actual_create_and_read() {
             tracker.remaining(read_start + Duration::from_secs(20)),
             before_items
         );
-        tracker.signal(
+        signal(
+            &mut tracker,
             &ReadSignal::Items {
                 items: vec![("a".into(), 2), ("empty".into(), 0), ("b".into(), 3)],
             },
             read_start,
-            &mut models,
         );
         let actual = tracker.remaining(read_start);
         assert_eq!(
             tracker.remaining(read_start + Duration::from_secs(20)),
             actual
         );
-        tracker.signal(
+        signal(
+            &mut tracker,
             &ReadSignal::Item { index: 0 },
             read_start + Duration::from_secs(20),
-            &mut models,
         );
         assert_eq!(
             tracker.remaining(read_start + Duration::from_secs(21)),
             actual - Duration::from_secs(1)
         );
-        tracker.signal(
+        signal(
+            &mut tracker,
             &ReadSignal::Chars { done: 2 },
             read_start + Duration::from_secs(22),
-            &mut models,
         );
-        tracker.signal(
+        signal(
+            &mut tracker,
             &ReadSignal::Item { index: 2 },
             read_start + Duration::from_secs(22),
-            &mut models,
         );
-        tracker.signal(
+        signal(
+            &mut tracker,
             &ReadSignal::Chars { done: 5 },
             read_start + Duration::from_secs(25),
-            &mut models,
         );
         if create {
-            tracker.signal(
+            signal(
+                &mut tracker,
                 &ReadSignal::Saving,
                 read_start + Duration::from_secs(25),
-                &mut models,
             );
         }
         let mut learned = Models::default();
-        tracker.finish(read_start + Duration::from_secs(25), &mut learned, true);
+        learned.train(tracker.finish(read_start + Duration::from_secs(25), true));
         assert_eq!(learned.sample_count(Kind::Resolve), 1);
         assert_eq!(learned.sample_count(Kind::Create), usize::from(create));
         assert_eq!(learned.sample_count(Kind::Read), 2);
@@ -175,23 +179,23 @@ fn empty_and_failed_resolutions_never_train() {
             let start = Instant::now();
             let mut models = Models::default();
             let mut tracker = WorkTracker::new(work.clone(), start, models.clone());
-            tracker.signal(&ReadSignal::Resolving, start, &mut models);
-            tracker.signal(
+            signal(&mut tracker, &ReadSignal::Resolving, start);
+            signal(
+                &mut tracker,
                 &ReadSignal::Resolved { bytes: 0 },
                 start + Duration::from_secs(1),
-                &mut models,
             );
             if create {
-                tracker.signal(
+                signal(
+                    &mut tracker,
                     &ReadSignal::Created,
                     start + Duration::from_secs(2),
-                    &mut models,
                 );
             }
-            tracker.signal(
+            signal(
+                &mut tracker,
                 &ReadSignal::Items { items: vec![] },
                 start + Duration::from_secs(2),
-                &mut models,
             );
             assert!(
                 tracker
@@ -199,23 +203,23 @@ fn empty_and_failed_resolutions_never_train() {
                     .as_secs_f64()
                     .is_finite()
             );
-            tracker.finish(start + Duration::from_secs(3), &mut models, true);
+            models.train(tracker.finish(start + Duration::from_secs(3), true));
             assert_eq!(models.sample_count(Kind::Resolve), 0);
             assert_eq!(models.sample_count(Kind::Read), 0);
 
             let mut failed = WorkTracker::new(work, start, models.clone());
-            failed.signal(&ReadSignal::Resolving, start, &mut models);
-            failed.signal(
+            signal(&mut failed, &ReadSignal::Resolving, start);
+            signal(
+                &mut failed,
                 &ReadSignal::ResolutionProgress { input: 0, completed: 0, size: 10, copied: 5 },
                 start + Duration::from_millis(500),
-                &mut models,
             );
-            failed.signal(
+            signal(
+                &mut failed,
                 &ReadSignal::Resolved { bytes: 10 },
                 start + Duration::from_secs(1),
-                &mut models,
             );
-            failed.finish(start + Duration::from_secs(2), &mut models, false);
+            models.train(failed.finish(start + Duration::from_secs(2), false));
             assert_eq!(models.sample_count(Kind::Resolve), 0);
         }
     }
@@ -233,16 +237,16 @@ fn read_create_reconciliation_handles_cold_warm_and_missing_graphs() {
     };
     let mut work = Work::for_command_with_context(&read, WorkContext::default());
     let kinds = |work: &Work| work.phases.iter().map(|phase| phase.kind).collect::<Vec<_>>();
-    work.reconcile_read_create(false, Some(1_234));
+    work = work.reconcile_read_create(false, Some(1_234));
     assert_eq!(kinds(&work), [Kind::Load, Kind::Resolve, Kind::Read, Kind::Save]);
     assert_eq!(work.phases[0].sample_size(), 1_234.0);
     assert_eq!(work.phases[3].sample_size(), 1_234.0);
-    work.reconcile_read_create(true, Some(1_234));
+    work = work.reconcile_read_create(true, Some(1_234));
     assert_eq!(kinds(&work), [Kind::Resolve, Kind::Read, Kind::Save]);
-    work.reconcile_read_create(true, None);
+    work = work.reconcile_read_create(true, None);
     assert_eq!(kinds(&work), [Kind::Resolve, Kind::Read, Kind::Save]);
-    work.reconcile_read_create(false, None);
+    work = work.reconcile_read_create(false, None);
     assert_eq!(kinds(&work), [Kind::Resolve, Kind::ReadCreate, Kind::Read, Kind::Save]);
-    work.reconcile_read_create(false, None);
+    work = work.reconcile_read_create(false, None);
     assert_eq!(kinds(&work), [Kind::Resolve, Kind::ReadCreate, Kind::Read, Kind::Save]);
 }

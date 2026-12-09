@@ -21,6 +21,10 @@ use context_api::{
     error::ApiError,
     util::sync::lock,
 };
+use crate::work::{
+    Event,
+    Fixed,
+};
 
 /// A host call admitted while not draining; dropping it lets a drain
 /// go on.
@@ -249,7 +253,7 @@ impl Inner {
                 }
                 let rates = rates.entry(guard.path.clone()).or_default();
                 let graph_models = models.entry(guard.path.clone()).or_default();
-                run.work_tracker.finish(now, graph_models, guard.success);
+                let mut measured_save = guard.saved;
                 if guard.success
                     && let Some((chars, saved)) = guard.read
                 {
@@ -258,28 +262,21 @@ impl Inner {
                         rates.read = Some(chars as f64 / reading.as_secs_f64());
                     }
                     if let (Some(at), Some(bytes)) = (run.saving_at, saved) {
-                        let saving = now.saturating_duration_since(at);
-                        if saving > Duration::ZERO {
-                            rates.save = Some(bytes as f64 / saving.as_secs_f64());
-                            graph_models.observe(
-                                crate::work::Kind::Save,
-                                bytes as f64,
-                                saving.as_secs_f64(),
-                            );
-                        }
+                        measured_save = Some((now.saturating_duration_since(at), bytes));
                     }
                 }
                 if guard.success
-                    && let Some((saving, bytes)) = guard.saved
+                    && let Some((saving, bytes)) = measured_save
                     && saving > Duration::ZERO
                 {
                     rates.save = Some(bytes as f64 / saving.as_secs_f64());
-                    graph_models.observe(
-                        crate::work::Kind::Save,
-                        bytes as f64,
-                        saving.as_secs_f64(),
-                    );
+                    run.work_tracker.update(Event::CompleteFixed {
+                        phase: Fixed::Save,
+                        size: Some(bytes as f64),
+                        elapsed: saving,
+                    }, now);
                 }
+                graph_models.train(run.work_tracker.finish(now, guard.success));
             }
         }
         if let Some(tenant) = guard.tenant.and_then(|tenant| tenants.get_mut(&tenant)) {

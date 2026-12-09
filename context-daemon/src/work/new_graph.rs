@@ -1,4 +1,13 @@
-use super::model::{Kind, Work, WorkSize, graph_size};
+use super::model::{
+    Kind,
+    Phase,
+    PhaseWork,
+    ReaderSlots,
+    Work,
+    WorkSize,
+    graph_size,
+    load_phase,
+};
 
 // Provisional bootstrap: split-none fixture graphs with 147–9,408 request
 // bytes gave 17.2038 saved bytes per input byte; holdout errors reached 282%.
@@ -12,7 +21,11 @@ pub(super) fn estimate(input_bytes: f64) -> f64 {
         .min(u64::MAX as f64)
 }
 
-pub(super) fn save_size(loaded: bool, graph_bytes: Option<u64>, input_bytes: f64) -> WorkSize {
+pub(super) fn save_size(
+    loaded: bool,
+    graph_bytes: Option<u64>,
+    input_bytes: f64,
+) -> WorkSize {
     if graph_bytes.is_some() || loaded {
         graph_size(graph_bytes)
     } else {
@@ -21,32 +34,43 @@ pub(super) fn save_size(loaded: bool, graph_bytes: Option<u64>, input_bytes: f64
 }
 
 impl Work {
-    pub(crate) fn reconcile_create_save(&mut self, loaded: bool, graph_bytes: Option<u64>) {
-        let Some(input_bytes) = self
-            .phases
-            .iter()
-            .find(|phase| phase.kind == Kind::Resolve)
-            .map(|phase| phase.sample_size())
-        else {
-            return;
+    pub(crate) fn reconcile_read_create(
+        &self,
+        graph_loaded: bool,
+        graph_bytes: Option<u64>,
+    ) -> Self {
+        let Some(slots) = self.reader else {
+            return self.clone();
         };
-        if let Some(saving) = self
-            .phases
-            .iter_mut()
-            .find(|phase| phase.kind == Kind::Save)
+        let Some(resolve) = slots.resolve.and_then(|index| self.phases.get(index)) else {
+            return self.clone();
+        };
+        let mut phases = Vec::new();
+        if !graph_loaded
+            && let Some(bytes) = graph_bytes
         {
-            saving.size = save_size(loaded, graph_bytes, input_bytes);
+            phases.push(load_phase(bytes));
         }
-    }
-
-    pub(crate) fn resolved_save(&mut self, bytes: u64) {
-        if let Some(saving) = self
-            .phases
-            .iter_mut()
-            .find(|phase| phase.kind == Kind::Save)
-            && let WorkSize::NewGraphSave(input_bytes) = &mut saving.size
-        {
-            *input_bytes = bytes as f64;
+        let creates = !graph_loaded && graph_bytes.is_none();
+        let reader = ReaderSlots::new(phases.len(), creates, slots.save.is_some());
+        phases.push(resolve.clone());
+        if creates {
+            phases.push(PhaseWork {
+                phase: Phase::Running,
+                kind: Kind::ReadCreate,
+                size: WorkSize::Exact(1.0),
+            });
+        }
+        phases.push(self.phases[slots.read].clone());
+        if let Some(save) = slots.save {
+            let mut saving = self.phases[save].clone();
+            saving.size = save_size(graph_loaded, graph_bytes, resolve.sample_size());
+            phases.push(saving);
+        }
+        Self {
+            phases,
+            load_bytes: graph_bytes,
+            reader: Some(reader),
         }
     }
 }

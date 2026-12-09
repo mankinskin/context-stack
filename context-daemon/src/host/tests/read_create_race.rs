@@ -102,7 +102,7 @@ fn create_and_read_create_reconcile_graph_changes_ahead_in_the_queue() {
         };
         let new_work = Work::for_command_with_context(&read, WorkContext::default());
         let new_size = new_work
-            .phases
+            .phases()
             .iter()
             .find(|p| p.kind == Kind::Save)
             .unwrap()
@@ -146,20 +146,20 @@ fn create_and_read_create_reconcile_graph_changes_ahead_in_the_queue() {
                     .find(|ticket| ticket.request == Some(3))
                     .unwrap();
                 assert_eq!(
-                    ticket.work.phases.iter().any(|p| p.kind == Kind::Load),
+                    ticket.work.phases().iter().any(|p| p.kind == Kind::Load),
                     initially_present && !create
                 );
                 assert_eq!(
                     ticket
                         .work
-                        .phases
+                        .phases()
                         .iter()
                         .any(|p| p.kind == Kind::ReadCreate),
                     !initially_present && !create
                 );
                 let save = ticket
                     .work
-                    .phases
+                    .phases()
                     .iter()
                     .find(|p| p.kind == Kind::Save)
                     .unwrap();
@@ -178,7 +178,7 @@ fn create_and_read_create_reconcile_graph_changes_ahead_in_the_queue() {
                     .iter()
                     .find(|running| running.request == Some(3))
                     .unwrap();
-                let phases = &running.work_tracker.work().phases;
+                let phases = running.work_tracker.work().phases();
                 assert!(!phases.iter().any(|p| p.kind == Kind::Load));
                 assert_eq!(
                     phases.iter().filter(|p| p.kind == Kind::ReadCreate).count(),

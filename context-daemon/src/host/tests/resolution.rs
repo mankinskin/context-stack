@@ -106,7 +106,7 @@ fn read_create_records_graph_creation_only_when_needed() {
     let key = host.inner.key("new").unwrap();
     let before = host.inner.work_context(&key, &command()).unwrap();
     let work = crate::work::Work::for_command_with_context(&command(), before);
-    assert!(work.phases.iter().any(|phase| phase.kind == Kind::ReadCreate));
+    assert!(work.phases().iter().any(|phase| phase.kind == Kind::ReadCreate));
     let run = || host.execute(Caller::Anonymous, Request::new(command()), &ExecOptions::default());
     assert!(run().is_ok());
     assert!(run().is_ok());

@@ -85,6 +85,7 @@ mod new_graph_save;
 mod read_create_metadata;
 mod resolution;
 mod tenants;
+mod work_tracker;
 
 /// Upper bound of every synchronization in these tests.
 const TIMEOUT: Duration = Duration::from_secs(30);

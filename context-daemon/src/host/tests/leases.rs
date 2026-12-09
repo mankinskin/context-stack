@@ -212,7 +212,18 @@ fn lease_ttls_count_from_the_grant() {
 
 #[test]
 fn cold_lease_tracker_estimates_loading_before_open() {
-    use crate::work::{Kind, Models, Phase, Work, WorkTracker};
+    use crate::{
+        host::work_tracker::WorkTracker,
+        work::{
+            Event,
+            Fixed,
+            Kind,
+            Models,
+            Phase,
+            Sample,
+            Work,
+        },
+    };
 
     let f = fixture();
     f.create("g");
@@ -222,18 +233,19 @@ fn cold_lease_tracker_estimates_loading_before_open() {
     let key = f.host.inner.key("g").unwrap();
     let now = f.host.inner.clock.now();
     let mut models = Models::default();
-    models.observe(Kind::Load, key.file_size() as f64, 5.0);
-    models.observe(Kind::Open, 1.0, 2.0);
+    models.train(Sample::new(Kind::Load, key.file_size() as f64, Duration::from_secs(5)));
+    models.train(Sample::new(Kind::Open, 1.0, Duration::from_secs(2)));
 
     let mut tracker = WorkTracker::new(Work::lease(false, key.file_size()), now, models);
     assert_eq!(tracker.current_phase(), Some(Phase::Loading));
     assert_eq!(tracker.remaining(now), Duration::from_secs(7));
-    tracker.enter_phase(Phase::Running, now);
+    tracker.load_ready(None, now);
+    tracker.update(Event::BeginFixed(Fixed::Open), now);
     assert_eq!(tracker.current_phase(), Some(Phase::Running));
     assert_eq!(tracker.remaining(now), Duration::from_secs(2));
 
     let mut warm_models = Models::default();
-    warm_models.observe(Kind::Open, 1.0, 2.0);
+    warm_models.train(Sample::new(Kind::Open, 1.0, Duration::from_secs(2)));
     let warm = WorkTracker::new(Work::lease(true, key.file_size()), now, warm_models);
     assert_eq!(warm.current_phase(), Some(Phase::Running));
     assert_eq!(warm.remaining(now), Duration::from_secs(2));

@@ -2,7 +2,17 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::work::{Kind, Models, Work, WorkContext, WorkTracker};
+use crate::{
+    host::work_tracker::WorkTracker,
+    work::{
+        Event,
+        Kind,
+        Models,
+        Sample,
+        Work,
+        WorkContext,
+    },
+};
 use context_api::command::Command;
 use context_api::types::SavePolicy;
 
@@ -44,10 +54,10 @@ fn actual_split_progress_refines_tracker_for_mixed_sources() {
         },
     );
     let mut models = Models::default();
-    models.observe(Kind::Resolve, 100_000.0, 100.0);
+    models.train(Sample::new(Kind::Resolve, 100_000.0, Duration::from_secs(100)));
     let start = Instant::now();
-    let mut tracker = WorkTracker::new(work, start, models.clone());
-    tracker.signal(&ReadSignal::Resolving, start, &mut models);
+    let mut tracker = WorkTracker::new(work, start, models);
+    tracker.update(Event::Read(&ReadSignal::Resolving), start);
     let initial = tracker.remaining(start);
     let signals = Arc::new(Mutex::new(Vec::new()));
     let captured = signals.clone();
@@ -95,7 +105,7 @@ fn actual_split_progress_refines_tracker_for_mixed_sources() {
             saw_file_size = true;
             saw_file_read_before_split |= *copied == file_text.len() as u64 / 2;
         }
-        tracker.signal(signal, start + Duration::from_secs(n as u64), &mut models);
+        tracker.update(Event::Read(signal), start + Duration::from_secs(n as u64));
         if *input == 0 && *copied >= 65_535 && first_actual_progress.is_none() {
             first_actual_progress = Some(tracker.remaining(start + Duration::from_secs(n as u64)));
         }

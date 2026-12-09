@@ -24,6 +24,7 @@ use super::{
         Rates,
     },
     wait::Pending,
+    work_tracker::WorkTracker,
 };
 use context_api::{
     control::{
@@ -42,7 +43,6 @@ use crate::store::GraphLocation;
 use crate::work::{
     Models,
     Work,
-    WorkTracker,
 };
 
 pub(super) struct Tenant {

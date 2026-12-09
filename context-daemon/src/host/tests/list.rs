@@ -2,6 +2,7 @@ use crate::work::{
     Kind,
     Models,
     Phase,
+    Sample,
     Work,
 };
 use context_api::command::{
@@ -25,7 +26,7 @@ fn list_models_are_used_and_persisted_across_requests() {
     assert_eq!(host.inner.list_models().sample_count(Kind::List), 1);
 
     let mut sentinel = Models::default();
-    sentinel.observe(Kind::List, 1.0, 0.000_001);
+    sentinel.train(Sample::new(Kind::List, 1.0, std::time::Duration::from_micros(1)));
     host.inner.set_list_models(sentinel);
     let started = host.inner.clock.now();
     let tracker = host.inner.list_work_tracker(

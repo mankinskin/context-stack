@@ -1,4 +1,8 @@
 use super::*;
+use crate::work::{
+    Kind,
+    Sample,
+};
 
 /// §8 D2: two shared holders query concurrently while a read runs.
 #[test]
@@ -39,6 +43,11 @@ fn shared_holders_query_while_a_read_runs() {
 fn queued_reads_wait_with_estimates_of_the_running_read() {
     let f = fixture();
     f.run(Caller::Anonymous, Command::New { graph: "g".into(), overwrite: false }).unwrap();
+    // Match the fake reader's rate in the model captured at admission.
+    let path = f.host.inner.key("g").unwrap().location.path;
+    f.host.inner.lock().models.entry(path).or_default().train(
+        Sample::new(Kind::Read, 200.0, Duration::from_secs(5)),
+    );
     let (a, a_reg) = f.tenant("a");
     let (b, _) = f.tenant("b");
     let (c, _) = f.tenant("c");

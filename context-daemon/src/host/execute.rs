@@ -64,8 +64,8 @@ use crate::ops::read::{
     SignalSink,
 };
 use crate::work::{
-    Kind,
-    Phase,
+    Event as WorkEvent,
+    Fixed,
     Work,
     needs_loaded_graph,
 };
@@ -101,6 +101,9 @@ impl Inner {
         opts: &ExecOptions,
     ) -> Result<(), ApiError> {
         if !key.location.path.is_file() {
+            self.with_running(key, run, |running| {
+                running.work_tracker.load_ready(None, self.clock.now());
+            });
             return Ok(());
         }
         let path = key.location.path.clone();
@@ -143,19 +146,27 @@ impl Inner {
             |_| {},
         )?;
         if !loader {
+            self.with_running(key, run, |running| {
+                running.work_tracker.load_ready(None, self.clock.now());
+            });
             return Ok(());
         }
         let start = self.clock.now();
         let result = self.session.load(&key.reference);
-        let seconds = self.clock.now().saturating_duration_since(start).as_secs_f64();
+        let now = self.clock.now();
+        let elapsed = now.saturating_duration_since(start);
+        let samples = if result.is_ok() {
+            self.with_running(key, run, |running| {
+                running.work_tracker.load_ready(Some((file_size, elapsed)), now)
+            }).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let mut state = self.lock();
-        if result.is_ok() && seconds > 0.0 && file_size > 0 {
-            state.rates.entry(path.clone()).or_default().load = file_size as f64 / seconds;
-            state.models.entry(path.clone()).or_default().observe(
-                Kind::Load,
-                file_size as f64,
-                seconds,
-            );
+        if result.is_ok() && !elapsed.is_zero() && file_size > 0 {
+            state.rates.entry(path.clone()).or_default().load =
+                file_size as f64 / elapsed.as_secs_f64();
+            state.models.entry(path.clone()).or_default().train(samples);
         }
         if let Some(graph) = state.graphs.get_mut(&path) {
             graph.loading = None;
@@ -177,16 +188,12 @@ impl Inner {
     ) -> SignalSink {
         let inner = self.clone();
         let key = key.clone();
-        let path = key.location.path.clone();
         let progress = Mutex::new(ReadProgress::new(key.location.name.clone(), request));
         Arc::new(move |signal: &ReadSignal| {
             let now = inner.clock.now();
             {
-                inner.lock().models.entry(path.clone()).or_default();
                 inner.with_running(&key, run, |running| {
-                    running
-                        .work_tracker
-                        .signal(signal, now, &mut crate::work::Models::default());
+                    running.work_tracker.update(WorkEvent::Read(signal), now);
                     if matches!(signal, ReadSignal::Saving) {
                         running.saving_at.get_or_insert(now);
                     }
@@ -270,7 +277,7 @@ impl Inner {
                 tenant,
                 &key,
                 LeaseAction::Implicit,
-                Some(work.clone()),
+                Some(work),
                 id,
                 opts,
             )?;
@@ -279,29 +286,14 @@ impl Inner {
                 self.ensure_loaded(tenant, &key, run, id, opts)?;
             }
             self.with_running(&key, run, |running| {
-                running
-                    .work_tracker
-                    .enter_phase(Phase::Running, self.clock.now());
+                running.work_tracker.update(WorkEvent::BeginFixed(Fixed::Operation), self.clock.now());
             });
             let operation_started = self.clock.now();
             let response = self.session.execute(request);
             guard.success = response.is_ok();
             guard.loaded = Some(self.session.is_open(&key.location));
-            if guard.success
-                && let Some(phase) = work
-                    .phases
-                    .iter()
-                    .find(|phase| phase.phase == Phase::Running)
-            {
-                self.with_running(&key, run, |running| {
-                    running.work_tracker.record_phase(
-                        phase.kind,
-                        phase.sample_size(),
-                        self.clock
-                            .now()
-                            .saturating_duration_since(operation_started),
-                    );
-                });
+            if guard.success {
+                self.complete_operation(&key, run, operation_started);
             }
             return Ok(response);
         }
@@ -311,7 +303,7 @@ impl Inner {
             &key,
             access,
             cost,
-            work.clone(),
+            work,
             plan,
             None,
             id,
@@ -342,11 +334,14 @@ impl Inner {
         if needs_load {
             self.ensure_loaded(tenant, &key, run, id, opts)?;
         }
-        if matches!(&request.command, Command::Save { .. }) {
+        let fixed = match &request.command {
+            Command::Create { .. } | Command::Read { .. } => None,
+            Command::Save { .. } => Some(Fixed::Save),
+            _ => Some(Fixed::Operation),
+        };
+        if let Some(phase) = fixed {
             self.with_running(&key, run, |running| {
-                running
-                    .work_tracker
-                    .enter_phase(Phase::Saving, self.clock.now());
+                running.work_tracker.update(WorkEvent::BeginFixed(phase), self.clock.now());
             });
         }
         let delete = matches!(request.command, Command::Delete { .. });
@@ -354,24 +349,8 @@ impl Inner {
         let operation_started = self.clock.now();
         let response = self.session.execute_signals(request, observer);
         guard.success = response.is_ok();
-        if guard.success {
-            if let Some(phase) = work
-                .phases
-                .iter()
-                .find(|phase| phase.phase == Phase::Running)
-            {
-                if !matches!(phase.kind, Kind::Create | Kind::ReadCreate) {
-                    self.with_running(&key, run, |running| {
-                        running.work_tracker.record_phase(
-                            phase.kind,
-                            phase.sample_size(),
-                            self.clock
-                                .now()
-                                .saturating_duration_since(operation_started),
-                        );
-                    });
-                }
-            }
+        if guard.success && matches!(fixed, Some(Fixed::Operation)) {
+            self.complete_operation(&key, run, operation_started);
         }
         if let Outcome::Ok(CommandResult::Saved(report)) = &response.outcome {
             guard.saved = Some((
@@ -389,6 +368,23 @@ impl Inner {
         guard.removed = delete && response.is_ok();
         Ok(response)
     }
+
+    fn complete_operation(
+        &self,
+        key: &GraphKey,
+        run: u64,
+        started: std::time::Instant,
+    ) {
+        let now = self.clock.now();
+        self.with_running(key, run, |running| {
+            running.work_tracker.update(WorkEvent::CompleteFixed {
+                phase: Fixed::Operation,
+                size: None,
+                elapsed: now.saturating_duration_since(started),
+            }, now);
+        });
+    }
+
     pub(super) fn close(
         &self,
         tenant: Option<TenantId>,
@@ -414,13 +410,10 @@ impl Inner {
             opts,
         )?;
         let mut guard = RunGuard::new(self, key, run, tenant);
-        if save {
-            self.with_running(key, run, |running| {
-                running
-                    .work_tracker
-                    .enter_phase(Phase::Saving, self.clock.now());
-            });
-        }
+        let begin = if save { WorkEvent::CloseSaving } else { WorkEvent::BeginFixed(Fixed::Close) };
+        self.with_running(key, run, |running| {
+            running.work_tracker.update(begin, self.clock.now());
+        });
         let start = self.clock.now();
         let result = self.session.unload(&key.reference, save);
         let elapsed = self.clock.now().saturating_duration_since(start);
@@ -431,9 +424,11 @@ impl Inner {
             guard.saved = saved.as_ref().map(|saved| (elapsed, saved.bytes));
             if !save {
                 self.with_running(key, run, |running| {
-                    running
-                        .work_tracker
-                        .record_phase(Kind::Close, 1.0, elapsed);
+                    running.work_tracker.update(WorkEvent::CompleteFixed {
+                        phase: Fixed::Close,
+                        size: None,
+                        elapsed,
+                    }, self.clock.now());
                 });
             }
         }

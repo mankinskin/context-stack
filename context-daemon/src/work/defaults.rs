@@ -6,9 +6,6 @@ use super::{
 /// Rough bootstrap parameters from phase measurements; see the step 4.2
 /// results for boundaries, units, holdouts, and limitations. The unknown-size
 /// priors are still unmeasured.
-/// The live per-item tracker stayed within 82% relative error while at least
-/// one second remained, and within one second absolute near completion; this
-/// is a fixture bound, not a guarantee for future reads.
 pub(super) struct Defaults {
     pub(super) c: f64,
     pub(super) p: f64,

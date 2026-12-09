@@ -25,8 +25,8 @@ use super::{
     wait::assert_not_in_sink,
 };
 use crate::work::{
-    Kind,
-    Phase,
+    Event as WorkEvent,
+    Fixed,
     Work,
 };
 use context_api::{
@@ -238,19 +238,18 @@ impl Inner {
         self.ensure_loaded(Some(tenant), &key, run, None, opts)?;
         guard.loaded = Some(self.session.is_open(&key.location));
         self.with_running(&key, run, |running| {
-            running
-                .work_tracker
-                .enter_phase(Phase::Running, self.clock.now());
+            running.work_tracker.update(WorkEvent::BeginFixed(Fixed::Open), self.clock.now());
         });
         let opened_at = self.clock.now();
         let (ttl_ms, capped) = self.grant(tenant, &key, ttl_ms)?;
         guard.success = true;
         self.with_running(&key, run, |running| {
-            running.work_tracker.record_phase(
-                Kind::Open,
-                1.0,
-                self.clock.now().saturating_duration_since(opened_at),
-            );
+            let now = self.clock.now();
+            running.work_tracker.update(WorkEvent::CompleteFixed {
+                phase: Fixed::Open,
+                size: None,
+                elapsed: now.saturating_duration_since(opened_at),
+            }, now);
         });
         guard.rollback = false;
         Ok(ControlReply::Lease {

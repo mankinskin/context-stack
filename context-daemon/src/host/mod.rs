@@ -60,6 +60,7 @@ mod state;
 mod status;
 mod tenants;
 mod work_context;
+pub(crate) mod work_tracker;
 #[cfg(test)]
 mod tests;
 mod wait;

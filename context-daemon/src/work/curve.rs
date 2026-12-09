@@ -9,7 +9,6 @@ pub(crate) struct CostCurve {
     pub(crate) p: f64,
     samples: VecDeque<(f64, f64)>,
     bounds: (f64, f64),
-    fit_span: Option<f64>,
 }
 
 impl CostCurve {
@@ -21,13 +20,7 @@ impl CostCurve {
             p: p.clamp(bounds.0, bounds.1),
             samples: VecDeque::new(),
             bounds,
-            fit_span: None,
         }
-    }
-
-    pub(crate) fn with_fit_span(mut self, span: f64) -> Self {
-        self.fit_span = Some(span.max(1.0));
-        self
     }
 
     pub(crate) fn predict(&self, size: f64) -> f64 {
@@ -38,9 +31,13 @@ impl CostCurve {
     }
 
     /// Add a positive sample, refitting by least squares in log space.
-    pub(crate) fn observe(&mut self, size: f64, seconds: f64) {
+    pub(crate) fn fitted(
+        mut self,
+        size: f64,
+        seconds: f64,
+    ) -> Self {
         if !size.is_finite() || size <= 0.0 || !seconds.is_finite() || seconds <= 0.0 {
-            return;
+            return self;
         }
         self.samples.push_back((size, seconds));
         if self.samples.len() > MAX_SAMPLES {
@@ -59,13 +56,11 @@ impl CostCurve {
                     .map(|(x, t)| t / n / x.powf(self.p))
                     .sum();
             }
-            return;
+            return self;
         }
-        let last_size = self.samples.back().map(|(x, _)| *x).unwrap_or(size);
         let points: Vec<_> = self
             .samples
             .iter()
-            .filter(|(x, _)| self.fit_span.is_none_or(|span| *x * span >= last_size))
             .map(|(x, t)| (x.ln(), t.ln()))
             .collect();
         let n = points.len() as f64;
@@ -86,8 +81,10 @@ impl CostCurve {
                 fitted
             };
         }
+        self
     }
 
+    #[cfg(test)]
     pub(super) fn sample_count(&self) -> usize {
         self.samples.len()
     }
