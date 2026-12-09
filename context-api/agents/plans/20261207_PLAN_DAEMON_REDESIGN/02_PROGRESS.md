@@ -41,75 +41,31 @@ Until 5.1 the daemon turns these into today's `read_progress` events, so
 clients keep working between the phases. The reader reports chars only
 (D19): `reading` is measured in chars, `loading`/`saving` in file bytes.
 
-## 4. Cost models (4.2–4.4, `context-daemon/src/work/`)
+## 4. Work estimates (4.2–4.4, `context-daemon/src/work/`)
 
-```rust
-enum Phase { Loading, Reading, Running, Saving }
-enum Kind { Load, Save, Read, Search, Vertex, Render, Info, Inputs, List, New, Delete, … }
-
-struct CostCurve {         // t ≈ c·xᵖ over a size measure x, fitted from samples
-    c: f64, p: f64,        // defaults per Kind until fitted
-    samples: …,            // bounded, newest first
-}
-struct Models {            // per graph: one CostCurve per Kind
-    curves: HashMap<Kind, CostCurve>,
-}
-struct Work { phases: Vec<(Phase, Kind, Size)> }   // built at admission
-```
-
-- **One fitter for every kind** (D9): least squares of `ln t` over `ln x`,
-  `p` clamped to `[1, 3.5]` for reads and `[0, 3.5]` otherwise; the
-  code of today's exponent fit (`progress/tracker.rs` `exponent`) moves
-  here and is generalized. With a constant size measure the fit reduces to
-  a moving average of `t`.
-- **Size measure per kind:**
-
-  | Kind | Phase | x |
-  |------|-------|---|
-  | Load, Save | loading, saving | graph file bytes |
-  | Resolve | resolving (internal only) | UTF-8 input bytes, including file bytes |
-  | Read | reading | chars of the item (the curve restarts per item, D8); the request's items are summed |
-  | Search | running | query chars (graph size is constant per graph) |
-  | Vertex, Render, Info, Inputs, List | running | the requested size (`limit`, depth, …) where the command has one, else 1 |
-  | New, Delete, Open, Close, Create, ReadCreate | running/saving | 1 (moving average) |
-
-- **Live refinement of a read:** during an item, the current item's
-  remaining time comes from the item's own checkpoints (today's
-  log-spaced checkpoints and extrapolation limit of 5×), and the curve of
-  the graph is updated when the item ends.
-- **Pre-item resolution:** `Read` resolves and splits after any load;
-  `Create` resolves and splits before graph creation. The internal resolving
-  phase ends when resolution succeeds, and creation ends when the slot is
-  created. Input byte sizes provide the initial resolution estimate; actual
-  resolved bytes and elapsed time train it only on successful requests.
-  `Create` and missing-graph `ReadCreate` have separate models: the latter
-  also saves an empty graph during creation.
-  A new graph's final save size starts with a rough estimate from request
-  bytes and is refined with actual resolved bytes. Existing graphs use the
-  known file size; a `Create` overwrite instead estimates its replacement.
-  Until an item starts, no elapsed time is deducted from reader work; after
-  `Items`, the reader's actual item sizes replace the admission estimates.
-  Refine the rough initial resolution estimate using signals from actual
-  resolution, without duplicating the splitting algorithm.
-  Empty inputs do not train a size-based curve. These internal boundaries
-  produce no new public events before 5.1.
-- **Defaults:** constants in `work/defaults.rs` per kind. Measured
-  bootstraps, their boundaries and limitations, and remaining unmeasured
-  values are documented in 03 §5; later replace them with functions derived
-  from records and the algorithms' complexity (README §6).
-- **`WorkTracker`**, one per admitted request: phases, current phase with
-  start time and amount done, `remaining(now)`.
-- **Blocked estimates (4.3):** behind a writer = the writer's
-  `remaining(now)` + the full work estimates of the requests ahead; behind
-  an exclusive lease = the holder's running work, else the lease's
-  expiry; behind a close = the close's remaining work; behind a load =
-  the load's remaining time. Never `None`. `status` (`QueueEntry.eta_ms`),
-  `GraphBusy.eta_ms` and the `Busy` error read the same trackers.
-- **Debug records (4.4, `cfg(debug_assertions)` only):** after every phase
-  the daemon appends `{time, graph, kind, x, seconds, c, p}` as one JSON
-  line to `measurements.jsonl` in the store's daemon directory
-  (`DaemonPaths`, mode `0600`); estimates never read it. Release builds
-  write nothing.
+- `Work` is the planned sequence of phases for a request; `Progress` is a
+  value with a phase index and state for the current phase.
+  `start(&Work, now) -> Progress` initializes it. The pure transition
+  `apply(&Work, Progress, &Models, Event, now) -> (Progress, Vec<Sample>)`
+  returns updated progress and any completed samples;
+  `remaining(&Work, &Progress, &Models, now) -> Duration` estimates the
+  current and later phases.
+- `Event` transitions are `LoadReady`, `BeginFixed`, `CompleteFixed`,
+  `CloseSaving`, `Read(signal)` and `Finish`. Read signals report resolving,
+  resolution progress, resolved bytes, created graphs, discovered items,
+  item starts, character progress and saving.
+- Estimates decrease with time and credited progress; they rise only when
+  new evidence changes the work, such as actual file growth, discovered item
+  sizes or a revised new-graph save size. Reading uses the shared read curve
+  and item progress; checkpoints do not fit curves.
+- `Models` holds curves by work kind and is keyed by `ModelKey::Graph(path)`
+  or `ModelKey::Store`. Requests buffer samples rather than fitting a
+  request-local model; `Models::train` alone updates stored curves.
+  Successful requests train from their returned samples, while failed
+  requests discard them. There is no checkpoint curve fitting.
+- Defaults in `work/defaults.rs` are rough bootstraps (03 §5), refined by
+  successful samples. A save phase is planned from the request's save policy
+  and the live `Session::saves_on_write()` mode.
 
 ## 5. The `progress` event (5.1)
 
