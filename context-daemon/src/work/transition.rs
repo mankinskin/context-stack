@@ -114,6 +114,18 @@ impl Progress {
         work.phases.get(self.index)
     }
 
+    pub(crate) fn fixed_started(
+        &self,
+        work: &Work,
+        kind: Kind,
+    ) -> Option<Instant> {
+        match self.active {
+            Active::Fixed(started) if self.current(work).is_some_and(|phase| phase.kind == kind) =>
+                started,
+            _ => None,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn phase_size(
         &self,
@@ -326,22 +338,68 @@ pub(crate) fn remaining(
     let Some(current) = progress.current(work) else {
         return Duration::ZERO;
     };
-    let predict = |phase: &PhaseWork| {
-        progress.revised_save_size(phase).map_or_else(
-            || models.predict_phase(phase),
-            |size| models.curve(Kind::Save).predict(size),
-        )
-    };
-    let active = match &progress.active {
-        Active::Fixed(Some(started)) => fixed_remaining(predict(current), *started, now),
-        Active::Fixed(None) => predict(current),
+    let active = active_remaining(current, progress, models, now);
+    let pending = pending_remaining(work, progress.index + 1, progress, models);
+    seconds_to_duration(active + pending)
+}
+
+impl Work {
+    pub(crate) fn estimate(
+        &self,
+        models: &Models,
+    ) -> Duration {
+        seconds_to_duration(pending_remaining(self, 0, &Progress::default(), models))
+    }
+}
+
+fn pending_remaining(
+    work: &Work,
+    index: usize,
+    progress: &Progress,
+    models: &Models,
+) -> f64 {
+    work.phases.iter().skip(index).map(|phase| predict(phase, progress, models)).sum()
+}
+
+pub(crate) fn loading_remaining(
+    work: &Work,
+    progress: &Progress,
+    models: &Models,
+    now: Instant,
+) -> Duration {
+    progress.current(work)
+        .filter(|phase| phase.kind == Kind::Load)
+        .map_or(Duration::ZERO, |phase| {
+            seconds_to_duration(active_remaining(phase, progress, models, now))
+        })
+}
+
+fn predict(
+    phase: &PhaseWork,
+    progress: &Progress,
+    models: &Models,
+) -> f64 {
+    progress.revised_save_size(phase).map_or_else(
+        || models.predict_phase(phase),
+        |size| models.curve(Kind::Save).predict(size),
+    )
+}
+
+fn active_remaining(
+    current: &PhaseWork,
+    progress: &Progress,
+    models: &Models,
+    now: Instant,
+) -> f64 {
+    let predicted = || predict(current, progress, models);
+    match &progress.active {
+        Active::Fixed(Some(started)) => fixed_remaining(predicted(), *started, now),
+        Active::Fixed(None) => predicted(),
         Active::Resolving { observed, .. } => resolve_remaining(current, observed.as_ref(), models),
         Active::Reading(reading) => reading.remaining(&models.curve(Kind::Read), now)
-            .unwrap_or_else(|| predict(current)),
-        Active::End | Active::Finished => return Duration::ZERO,
-    };
-    let pending = work.phases.iter().skip(progress.index + 1).map(predict).sum::<f64>();
-    seconds_to_duration(active + pending)
+            .unwrap_or_else(predicted),
+        Active::End | Active::Finished => 0.0,
+    }
 }
 
 fn fixed_remaining(

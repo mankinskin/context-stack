@@ -17,12 +17,8 @@ use std::{
 use super::{
     Inner,
     TenantId,
+    access::Access,
     clock::HostTiming,
-    cost::{
-        Access,
-        Cost,
-        Rates,
-    },
     wait::Pending,
     work_tracker::WorkTracker,
 };
@@ -33,10 +29,6 @@ use context_api::{
         WaitHolder,
     },
     event::EventSink,
-    progress::{
-        ProgressTracker,
-        ReadPlan,
-    },
 };
 
 use crate::store::GraphLocation;
@@ -150,9 +142,7 @@ pub(super) struct Ticket {
     pub(super) tenant: Option<TenantId>,
     pub(super) request: Option<u64>,
     pub(super) access: Access,
-    pub(super) cost: Cost,
     pub(super) work: Work,
-    pub(super) plan: Option<ReadPlan>,
     /// The lease an `Upgrade` grants.
     pub(super) lease: Option<Lease>,
     /// [`Graph::epoch`] at enqueueing.
@@ -167,33 +157,10 @@ pub(super) struct Running {
     pub(super) tenant: Option<TenantId>,
     pub(super) request: Option<u64>,
     pub(super) access: Access,
-    pub(super) started: Instant,
-    pub(super) tracker: Option<ProgressTracker>,
     pub(super) work_tracker: WorkTracker,
-    pub(super) saving_at: Option<Instant>,
     /// The caller's lease before this request pinned or upgraded it
     /// (restored if the request is rolled back).
     pub(super) replaced: Option<Lease>,
-}
-
-impl Running {
-    /// Remaining time and the live read rate (chars per second).
-    pub(super) fn estimate(
-        &mut self,
-        now: Instant,
-        _rates: &Rates,
-        _file_size: u64,
-    ) -> (Option<Duration>, Option<f64>) {
-        let mut live = None;
-        if let Some(tracker) = &mut self.tracker {
-            let snapshot = tracker.snapshot(now);
-            let seconds = snapshot.elapsed.as_secs_f64();
-            if snapshot.done > 0 && seconds > 0.0 {
-                live = Some(snapshot.done as f64 / seconds);
-            }
-        }
-        (Some(self.work_tracker.remaining(now)), live)
-    }
 }
 
 /// The resolved graph a request is about.
@@ -218,14 +185,15 @@ pub(super) struct Graph {
     /// Id of the running write or exclusive operation (in `running`).
     pub(super) writer: Option<u64>,
     pub(super) queue: VecDeque<Ticket>,
-    /// Run id of the request loading the graph, and since when.
-    pub(super) loading: Option<(u64, Instant)>,
+    /// Run id of the request loading the graph.
+    pub(super) loading: Option<u64>,
     /// Ticket id of a draining or running close.
     pub(super) closing: Option<u64>,
     /// Raised when a close commits (unloads): tickets queued before get
     /// `Closed`.
     pub(super) epoch: u64,
-    pub(super) unloading: bool,
+    /// The reaper's unload, if any.
+    pub(super) unloading: Option<WorkTracker>,
     pub(super) last_used: Instant,
 }
 
@@ -244,7 +212,7 @@ impl Graph {
             loading: None,
             closing: None,
             epoch: 0,
-            unloading: false,
+            unloading: None,
             last_used: now,
         }
     }
@@ -260,7 +228,7 @@ impl Graph {
             && self.queue.is_empty()
             && self.loading.is_none()
             && self.closing.is_none()
-            && !self.unloading
+            && self.unloading.is_none()
     }
 
     pub(super) fn run_mut(
@@ -268,6 +236,17 @@ impl Graph {
         id: u64,
     ) -> Option<&mut Running> {
         self.running.iter_mut().find(|run| run.id == id)
+    }
+
+    pub(super) fn run(
+        &self,
+        id: u64,
+    ) -> Option<&Running> {
+        self.running.iter().find(|run| run.id == id)
+    }
+
+    pub(super) fn writer(&self) -> Option<&Running> {
+        self.writer.and_then(|id| self.run(id))
     }
 
     /// The tenant other than `me` holding an exclusive lease.
@@ -281,56 +260,58 @@ impl Graph {
             .map(|(tenant, lease)| (*tenant, lease.clone()))
     }
 
-    /// Remaining time of the running write (zero without one) and its live
-    /// read rate.
-    pub(super) fn writer_estimate(
-        &mut self,
+    /// Requests drain in parallel; the last one determines the wait.
+    fn last_to_finish(
+        &self,
         now: Instant,
-        rates: &Rates,
-        file_size: u64,
-    ) -> (Option<Duration>, Option<f64>) {
-        match self.writer {
-            None => (Some(Duration::ZERO), None),
-            Some(id) => self
-                .run_mut(id)
-                .map_or((None, None), |run| run.estimate(now, rates, file_size)),
+        mut matches: impl FnMut(&Running) -> bool,
+    ) -> Option<(&Running, Duration)> {
+        self.running.iter()
+            .filter(|run| matches(run))
+            .map(|run| (run, run.work_tracker.remaining(now)))
+            .max_by_key(|&(_, eta)| eta)
+    }
+
+    pub(super) fn drain_for(
+        &self,
+        access: Access,
+        tenant: Option<TenantId>,
+        now: Instant,
+    ) -> Option<(&Running, Duration)> {
+        if !access.exclusive() {
+            return None;
         }
+        self.last_to_finish(now, |run| {
+            access != Access::Upgrade || run.tenant.is_none() || run.tenant != tenant
+        })
     }
 
     /// How long the exclusive lease of `holder` may still block others.
-    pub(super) fn lease_estimate(
-        &mut self,
+    pub(super) fn lease_blocker(
+        &self,
         holder: TenantId,
         lease: &Lease,
         now: Instant,
         timing: &HostTiming,
-        rates: &Rates,
-        file_size: u64,
-    ) -> Option<Duration> {
-        if self.running.iter().any(|run| run.tenant == Some(holder)) {
-            let writes = self
-                .writer
-                .and_then(|id| self.running.iter().find(|run| run.id == id))
-                .is_some_and(|run| run.tenant == Some(holder));
-            return if writes { self.writer_estimate(now, rates, file_size).0 } else { None };
-        }
-        lease.expires_in(now, timing)
+    ) -> (Option<u64>, Option<Duration>) {
+        self.last_to_finish(now, |run| run.tenant == Some(holder))
+            .map_or_else(|| (None, lease.expires_in(now, timing)), |(run, eta)| (run.request, Some(eta)))
     }
 
-    /// Remaining time of a close: the running write, then the save.
+    /// A close either runs or waits for all running requests to drain.
     pub(super) fn close_estimate(
-        &mut self,
+        &self,
         now: Instant,
-        rates: &Rates,
-        file_size: u64,
+        models: &Models,
     ) -> Option<Duration> {
-        let closing_runs = self
-            .writer
-            .and_then(|id| self.running.iter().find(|run| run.id == id))
-            .is_some_and(|run| run.access == Access::Close);
-        let before = if closing_runs { Some(Duration::ZERO) } else { self.writer_estimate(now, rates, file_size).0 };
-        let save = Cost::Save.estimate(rates, None, file_size);
-        before.zip(save).map(|(a, b)| a + b)
+        if let Some(run) = self.writer().filter(|run| run.access == Access::Close) {
+            return Some(run.work_tracker.remaining(now));
+        }
+        let closing = self.closing?;
+        let ticket = self.queue.iter().find(|ticket| ticket.id == closing)?;
+        let drain = self.drain_for(Access::Close, ticket.tenant, now)
+            .map_or(Duration::ZERO, |(_, eta)| eta);
+        Some(drain.saturating_add(ticket.work.estimate(models)))
     }
 
     /// Tenant and request of the draining or running close.
@@ -376,7 +357,6 @@ pub(super) struct State {
     pub(super) tenants: HashMap<TenantId, Tenant>,
     pub(super) secrets: HashMap<String, TenantId>,
     pub(super) graphs: HashMap<PathBuf, Graph>,
-    pub(super) rates: HashMap<PathBuf, Rates>,
     pub(super) models: HashMap<ModelKey, Models>,
     /// A shutdown stops admitting requests: new calls get
     /// `DaemonUnavailable`, while those in `calls` finish.
@@ -426,16 +406,4 @@ pub(super) fn holder_of(
 
 pub(super) fn millis(duration: Duration) -> u64 {
     duration.as_millis() as u64
-}
-
-/// The id of a running request of `tenant` on the graph.
-pub(super) fn running_request(
-    graph: &Graph,
-    tenant: TenantId,
-) -> Option<u64> {
-    graph
-        .running
-        .iter()
-        .find(|run| run.tenant == Some(tenant))
-        .and_then(|run| run.request)
 }

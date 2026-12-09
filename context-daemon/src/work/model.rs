@@ -8,10 +8,7 @@ use context_api::{
     },
 };
 
-use super::{
-    Models,
-    defaults,
-};
+use super::defaults;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Kind {
@@ -237,7 +234,10 @@ impl Work {
         }
     }
 
-    pub(crate) fn for_command(command: &Command, file_bytes: u64) -> Self {
+    pub(crate) fn for_command(
+        command: &Command,
+        file_bytes: u64,
+    ) -> Self {
         Self::for_command_with_context(
             command,
             WorkContext {
@@ -420,13 +420,15 @@ impl Work {
         self.phases.first().is_some_and(|phase| phase.kind == Kind::Load)
     }
 
-    pub(crate) fn estimate(
-        &self,
-        models: &Models,
-    ) -> Duration {
-        self.phases.iter().fold(Duration::ZERO, |total, phase| {
-            total.saturating_add(seconds_to_duration(models.predict_phase(phase)))
-        })
+    pub(crate) fn with_load(
+        mut self,
+        bytes: u64,
+    ) -> Self {
+        self.load_bytes = Some(bytes);
+        if self.has_load() {
+            self.phases[0] = load_phase(bytes);
+        }
+        self.reconcile_load(false)
     }
 }
 

@@ -1,4 +1,4 @@
-use super::super::cost::{Access, Cost};
+use super::super::access::Access;
 use super::*;
 use crate::work::{Kind, Phase, Work, WorkContext};
 use std::sync::atomic::AtomicU64;
@@ -62,9 +62,7 @@ fn create_and_read_create_reconcile_graph_changes_ahead_in_the_queue() {
                 None,
                 &key,
                 Access::Write,
-                Cost::Zero,
                 Work::single(Phase::Running, Kind::New, 1.0),
-                None,
                 None,
                 None,
                 &ExecOptions::default(),

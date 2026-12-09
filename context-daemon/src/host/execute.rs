@@ -1,11 +1,8 @@
 //! Running graph commands: loading, observing reads, closing.
 
-use std::{
-    sync::{
-        Arc,
-        Mutex,
-    },
-    time::Duration,
+use std::sync::{
+    Arc,
+    Mutex,
 };
 
 use super::{
@@ -14,11 +11,8 @@ use super::{
     Host,
     Inner,
     TenantId,
+    access::Access,
     admission::LeaseAction,
-    cost::{
-        Access,
-        Cost,
-    },
     guards::{
         Active,
         RunGuard,
@@ -112,7 +106,6 @@ impl Inner {
         let loader = self.wait_until(
             &mut waiter,
             |state, now, _| {
-                let rates = state.rates.get(&path).copied().unwrap_or_default();
                 let State {
                     tenants, graphs, ..
                 } = state;
@@ -123,22 +116,20 @@ impl Inner {
                     return Step::Done(false);
                 }
                 match graph.loading {
-                    Some((loader, since)) => {
-                        let holder = graph
-                            .running
-                            .iter()
-                            .find(|r| r.id == loader)
-                            .map(|r| holder_of(tenants, r.tenant, r.request));
-                        let total = Duration::from_secs_f64(file_size as f64 / rates.load);
+                    Some(loader) => {
+                        let loading = graph.run(loader).expect("the loader is running");
+                        let holder = holder_of(tenants, loading.tenant, loading.request);
                         Step::Wait(Pending {
                             reason: WaitReason::Loading,
-                            holder,
+                            holder: Some(holder),
                             position: 0,
-                            eta: Some(total.saturating_sub(now.saturating_duration_since(since))),
+                            eta: Some(loading.work_tracker.loading_remaining(now)),
                         })
                     },
                     None => {
-                        graph.loading = Some((run, now));
+                        graph.run_mut(run).expect("the loader is admitted")
+                            .work_tracker.begin_load(file_size, now);
+                        graph.loading = Some(run);
                         Step::Done(true)
                     },
                 }
@@ -155,21 +146,17 @@ impl Inner {
         let result = self.session.load(&key.reference);
         let now = self.clock.now();
         let elapsed = now.saturating_duration_since(start);
-        if result.is_ok() {
-            self.with_running(key, run, |running| {
-                running.work_tracker.load_ready(Some((file_size, elapsed)), now);
-            });
-        }
         let mut state = self.lock();
-        if result.is_ok() && !elapsed.is_zero() && file_size > 0 {
-            state.rates.entry(path.clone()).or_default().load =
-                file_size as f64 / elapsed.as_secs_f64();
-        }
         if let Some(graph) = state.graphs.get_mut(&path) {
             graph.loading = None;
             graph.loaded |= result.is_ok();
         }
         drop(state);
+        if result.is_ok() {
+            self.with_running(key, run, |running| {
+                running.work_tracker.load_ready(Some((file_size, elapsed)), now);
+            });
+        }
         self.changed.notify_all();
         result
     }
@@ -188,28 +175,14 @@ impl Inner {
         let progress = Mutex::new(ReadProgress::new(key.location.name.clone(), request));
         Arc::new(move |signal: &ReadSignal| {
             let now = inner.clock.now();
-            {
-                inner.with_running(&key, run, |running| {
-                    running.work_tracker.update(WorkEvent::Read(signal), now);
-                    if matches!(signal, ReadSignal::Saving) {
-                        running.saving_at.get_or_insert(now);
-                    }
-                });
+            inner.with_running(&key, run, |running| {
+                running.work_tracker.update(WorkEvent::Read(signal), now);
+            });
+            let event = lock(&progress).update(signal);
+            if let Some(event) = event {
+                inner.deliver(tenant, on_event.as_ref(), &event);
             }
-            let Some(event) = lock(&progress).update(signal) else {
-                inner.changed.notify_all();
-                return;
-            };
-            let event = &event;
-            inner.deliver(tenant, on_event.as_ref(), event);
-            if let Event::ReadProgress { .. } = event {
-                inner.with_running(&key, run, |running| {
-                    if let Some(tracker) = &mut running.tracker {
-                        tracker.update(event, now);
-                    }
-                });
-                inner.changed.notify_all();
-            }
+            inner.changed.notify_all();
         })
     }
 
@@ -220,22 +193,20 @@ impl Inner {
         key: &GraphKey,
         run: u64,
     ) {
-        let file_size = key.file_size();
         let event = {
-            let mut state = self.lock();
+            let state = self.lock();
             let now = self.clock.now();
-            let rates = state.rates.get(&key.location.path).copied().unwrap_or_default();
             let State {
                 tenants, graphs, ..
-            } = &mut *state;
-            let Some(graph) = graphs.get_mut(&key.location.path) else { return };
-            let Some(running) = graph.run_mut(run) else { return };
-            let (eta, _) = running.estimate(now, &rates, file_size);
+            } = &*state;
+            let Some(running) = graphs.get(&key.location.path).and_then(|graph| graph.run(run)) else {
+                return;
+            };
             let tenant = running.tenant;
             let event = Event::GraphBusy {
                 graph: key.location.name.clone(),
                 holder: holder_of(tenants, tenant, running.request),
-                eta_ms: eta.map(millis),
+                eta_ms: Some(millis(running.work_tracker.remaining(now))),
             };
             (event, tenant)
         };
@@ -294,14 +265,11 @@ impl Inner {
             }
             return Ok(response);
         }
-        let (cost, plan) = Cost::of(&request.command);
         let run = self.queue_write(
             tenant,
             &key,
             access,
-            cost,
             work,
-            plan,
             None,
             id,
             opts,
@@ -349,19 +317,17 @@ impl Inner {
         if guard.success && matches!(fixed, Some(Fixed::Operation)) {
             self.complete_operation(&key, run, operation_started);
         }
-        if let Outcome::Ok(CommandResult::Saved(report)) = &response.outcome {
-            guard.saved = Some((
-                self.clock
-                    .now()
-                    .saturating_duration_since(operation_started),
-                report.bytes,
-            ));
+        let saved = match &response.outcome {
+            Outcome::Ok(CommandResult::Saved(report)) => Some(report.bytes),
+            Outcome::Ok(CommandResult::Read(report)) => report.saved.as_ref().map(|saved| saved.bytes),
+            _ => None,
+        };
+        if let Some(bytes) = saved {
+            self.with_running(&key, run, |running| {
+                running.work_tracker.complete_save(bytes, self.clock.now());
+            });
         }
         guard.loaded = Some(self.session.is_open(&key.location));
-        if let Outcome::Ok(CommandResult::Read(report)) = &response.outcome {
-            let chars = report.inputs.iter().map(|input| input.chars).sum();
-            guard.read = Some((chars, report.saved.as_ref().map(|saved| saved.bytes)));
-        }
         guard.removed = delete && response.is_ok();
         Ok(response)
     }
@@ -399,9 +365,7 @@ impl Inner {
             tenant,
             key,
             Access::Close,
-            Cost::Save,
             work,
-            None,
             None,
             request,
             opts,
@@ -413,21 +377,22 @@ impl Inner {
         });
         let start = self.clock.now();
         let result = self.session.unload(&key.reference, save);
-        let elapsed = self.clock.now().saturating_duration_since(start);
+        let now = self.clock.now();
         guard.loaded = Some(self.session.is_open(&key.location));
         if let Ok(saved) = &result {
             guard.success = true;
             guard.removed = true;
-            guard.saved = saved.as_ref().map(|saved| (elapsed, saved.bytes));
-            if !save {
-                self.with_running(key, run, |running| {
+            self.with_running(key, run, |running| {
+                if let Some(saved) = saved {
+                    running.work_tracker.complete_save(saved.bytes, now);
+                } else if !save {
                     running.work_tracker.update(WorkEvent::CompleteFixed {
                         phase: Fixed::Close,
                         size: None,
-                        elapsed,
-                    }, self.clock.now());
-                });
-            }
+                        elapsed: now.saturating_duration_since(start),
+                    }, now);
+                }
+            });
         }
         result
     }

@@ -55,9 +55,8 @@ impl Inner {
                             })
                         })
                         .collect();
-                    let running = graph.writer.and_then(|writer| {
-                        let run = graph.running.iter().find(|run| run.id == writer)?;
-                        Some(holder_of(tenants, run.tenant, run.request))
+                    let running = graph.writer().map(|run| {
+                        holder_of(tenants, run.tenant, run.request)
                     });
                     let queue = graph
                         .queue

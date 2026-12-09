@@ -1,4 +1,4 @@
-use super::super::cost::{Access, Cost};
+use super::super::access::Access;
 use super::*;
 use crate::work::{Kind, Phase, Work};
 
@@ -38,9 +38,7 @@ fn read_create_propagates_admission_metadata_errors_and_releases_the_run() {
             None,
             &key,
             Access::Write,
-            Cost::Zero,
             Work::single(Phase::Running, Kind::New, 1.0),
-            None,
             None,
             None,
             &ExecOptions::default(),

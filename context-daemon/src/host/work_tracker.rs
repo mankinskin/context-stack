@@ -5,11 +5,14 @@ use std::time::{
 
 use crate::work::{
     Event,
+    Fixed,
+    Kind,
     Models,
     Progress,
     Sample,
     Work,
     apply,
+    loading_remaining,
     remaining,
     start,
 };
@@ -66,6 +69,15 @@ impl WorkTracker {
         self.update(Event::LoadReady { measured }, now);
     }
 
+    pub(super) fn begin_load(
+        &mut self,
+        bytes: u64,
+        now: Instant,
+    ) {
+        self.work = self.work.clone().with_load(bytes);
+        self.progress = start(&self.work, now);
+    }
+
     pub(super) fn reconcile_read_create(
         &mut self,
         loaded: bool,
@@ -92,6 +104,27 @@ impl WorkTracker {
         now: Instant,
     ) -> Duration {
         remaining(&self.work, &self.progress, &self.models, now)
+    }
+
+    pub(super) fn loading_remaining(
+        &self,
+        now: Instant,
+    ) -> Duration {
+        loading_remaining(&self.work, &self.progress, &self.models, now)
+    }
+
+    pub(super) fn complete_save(
+        &mut self,
+        bytes: u64,
+        now: Instant,
+    ) {
+        if let Some(started) = self.progress.fixed_started(&self.work, Kind::Save) {
+            self.update(Event::CompleteFixed {
+                phase: Fixed::Save,
+                size: Some(bytes as f64),
+                elapsed: now.saturating_duration_since(started),
+            }, now);
+        }
     }
 
     #[cfg(test)]

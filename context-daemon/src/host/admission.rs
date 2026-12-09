@@ -2,7 +2,10 @@
 
 use std::{
     path::PathBuf,
-    time::Instant,
+    time::{
+        Duration,
+        Instant,
+    },
 };
 
 use crate::work::Work;
@@ -11,10 +14,7 @@ use super::{
     ExecOptions,
     Inner,
     TenantId,
-    cost::{
-        Access,
-        Cost,
-    },
+    access::Access,
     guards::Admission,
     state::{
         Graph,
@@ -26,7 +26,6 @@ use super::{
         Ticket,
         holder_of,
         millis,
-        running_request,
     },
     wait::{
         Pending,
@@ -41,10 +40,6 @@ use context_api::{
         WaitReason,
     },
     error::ApiError,
-    progress::{
-        ProgressTracker,
-        ReadPlan,
-    },
 };
 
 /// What a query admission does with the caller's lease.
@@ -67,14 +62,12 @@ impl Inner {
         opts: &ExecOptions,
     ) -> Result<u64, ApiError> {
         let path = key.location.path.clone();
-        let file_size = key.file_size();
         let mut waiter = Waiter::new(self, key, tenant, request, opts);
         let admission = Admission::new(self, key, tenant, None, matches!(action, LeaseAction::Pin(_)));
         let mut action = Some(action);
         self.wait_until(
             &mut waiter,
             |state, now, patient| {
-                let rates = state.rates.get(&path).copied().unwrap_or_default();
                 let models = state.models.get(&ModelKey::graph(&path)).cloned().unwrap_or_default();
                 let id = state.next_id();
                 let State {
@@ -87,20 +80,20 @@ impl Inner {
                 if graph.closing.is_some() {
                     return Step::Fail(ApiError::Closed {
                         graph: graph.name().to_string(),
-                        eta_ms: graph.close_estimate(now, &rates, file_size).map(millis),
+                        eta_ms: graph.close_estimate(now, &models).map(millis),
                     });
                 }
-                if graph.unloading {
+                if let Some(unload) = &graph.unloading {
                     return Step::Wait(Pending {
                         reason: WaitReason::Closing,
                         holder: None,
                         position: 0,
-                        eta: Cost::Save.estimate(&rates, None, file_size),
+                        eta: Some(unload.remaining(now)),
                     });
                 }
                 if let Some((holder, lease)) = graph.exclusive_holder(tenant) {
-                    let eta = graph.lease_estimate(holder, &lease, now, timing, &rates, file_size);
-                    let holder = holder_of(tenants, Some(holder), running_request(graph, holder));
+                    let (request, eta) = graph.lease_blocker(holder, &lease, now, timing);
+                    let holder = holder_of(tenants, Some(holder), request);
                     if !patient {
                         return Step::Fail(ApiError::Busy {
                             graph: graph.name().to_string(),
@@ -118,24 +111,28 @@ impl Inner {
                 }
                 // An exclusive operation of another caller runs or drains.
                 let exclusive_run = graph
-                    .writer
-                    .and_then(|id| graph.running.iter().find(|run| run.id == id))
+                    .writer()
                     .filter(|run| run.access.exclusive())
-                    .map(|run| (run.tenant, run.request));
+                    .map(|run| (run.tenant, run.request, run.work_tracker.remaining(now)));
                 let draining = graph
                     .queue
                     .iter()
                     .find(|ticket| graph.exclusive_holder(ticket.tenant).is_none())
                     .filter(|ticket| graph.writer.is_none() && ticket.access.exclusive())
-                    .map(|ticket| (ticket.tenant, ticket.request));
-                if let Some((other, request)) = exclusive_run.or(draining)
+                    .map(|ticket| {
+                        let drain = graph.drain_for(ticket.access, ticket.tenant, now)
+                            .map_or(Duration::ZERO, |(_, eta)| eta);
+                        let eta = drain.saturating_add(ticket.work.estimate(&models));
+                        (ticket.tenant, ticket.request, eta)
+                    });
+                if let Some((other, request, eta)) = exclusive_run.or(draining)
                     && (other.is_none() || other != tenant)
                 {
                     return Step::Wait(Pending {
                         reason: WaitReason::ExclusiveLease,
                         holder: Some(holder_of(tenants, other, request)),
                         position: 0,
-                        eta: None,
+                        eta: Some(eta),
                     });
                 }
                 let mut replaced = None;
@@ -163,10 +160,7 @@ impl Inner {
                     tenant,
                     request,
                     access: Access::Query,
-                    started: now,
-                    tracker: None,
                     work_tracker: WorkTracker::new(request_work, now, models),
-                    saving_at: None,
                     replaced,
                 });
                 admission.grant(id);
@@ -185,15 +179,12 @@ impl Inner {
         tenant: Option<TenantId>,
         key: &GraphKey,
         access: Access,
-        cost: Cost,
         work: Work,
-        plan: Option<ReadPlan>,
         lease: Option<Lease>,
         request: Option<u64>,
         opts: &ExecOptions,
     ) -> Result<u64, ApiError> {
         let path = key.location.path.clone();
-        let file_size = key.file_size();
         let rollback = lease.is_some();
         let ticket = {
             let mut state = self.lock();
@@ -217,12 +208,12 @@ impl Inner {
             }
             let id = state.next_id();
             let since = self.clock.unix_ms();
-            let rates = state.rates.get(&path).copied().unwrap_or_default();
+            let models = state.models.get(&ModelKey::graph(&path)).cloned().unwrap_or_default();
             let graph = state.graphs.entry(path.clone()).or_insert_with(|| Graph::new(key, now));
             if graph.closing.is_some() {
                 return Err(ApiError::Closed {
                     graph: graph.name().to_string(),
-                    eta_ms: graph.close_estimate(now, &rates, file_size).map(millis),
+                    eta_ms: graph.close_estimate(now, &models).map(millis),
                 });
             }
             graph.queue.push_back(Ticket {
@@ -230,9 +221,7 @@ impl Inner {
                 tenant,
                 request,
                 access,
-                cost,
                 work,
-                plan,
                 lease,
                 epoch: graph.epoch,
                 since,
@@ -245,7 +234,7 @@ impl Inner {
         self.wait_until(
             &mut waiter,
             |state, now, patient| {
-                let step = self.ticket_step(state, &path, ticket, now, patient, file_size);
+                let step = self.ticket_step(state, &path, ticket, now, patient);
                 if let Step::Done(run) = &step {
                     admission.grant(*run);
                 }
@@ -267,9 +256,7 @@ impl Inner {
         ticket: u64,
         now: Instant,
         patient: bool,
-        file_size: u64,
     ) -> Step<u64> {
-        let rates = state.rates.get(path).copied().unwrap_or_default();
         let models = state.models.get(&ModelKey::graph(path)).cloned().unwrap_or_default();
         let id = state.next_id();
         let State {
@@ -292,13 +279,13 @@ impl Inner {
         if epoch != graph.epoch && !holds_close {
             return Step::Fail(ApiError::Closed {
                 graph: graph.name().to_string(),
-                eta_ms: graph.close_estimate(now, &rates, file_size).map(millis),
+                eta_ms: graph.close_estimate(now, &models).map(millis),
             });
         }
         if graph.closing.is_some() && !holds_close {
             // It fails if the close commits, and goes on if the close fails.
             let holder = graph.closer().map(|(tenant, request)| holder_of(tenants, tenant, request));
-            let eta = graph.close_estimate(now, &rates, file_size);
+            let eta = graph.close_estimate(now, &models);
             return self.pending(graph, index, Pending {
                 reason: WaitReason::Closing,
                 holder,
@@ -306,17 +293,17 @@ impl Inner {
                 eta,
             });
         }
-        if graph.unloading {
+        if let Some(unload) = &graph.unloading {
             return self.pending(graph, index, Pending {
                 reason: WaitReason::Closing,
                 holder: None,
                 position: 0,
-                eta: Cost::Save.estimate(&rates, None, file_size),
+                eta: Some(unload.remaining(now)),
             });
         }
         if let Some((holder, lease)) = graph.exclusive_holder(me) {
-            let eta = graph.lease_estimate(holder, &lease, now, timing, &rates, file_size);
-            let holder = holder_of(tenants, Some(holder), running_request(graph, holder));
+            let (request, eta) = graph.lease_blocker(holder, &lease, now, timing);
+            let holder = holder_of(tenants, Some(holder), request);
             if !patient {
                 return Step::Fail(ApiError::Busy {
                     graph: graph.name().to_string(),
@@ -337,18 +324,17 @@ impl Inner {
         let ahead: Vec<usize> = (0..index)
             .filter(|&i| graph.exclusive_holder(graph.queue[i].tenant).is_none())
             .collect();
-        if graph.writer.is_some() || !ahead.is_empty() {
-            let (writer_eta, _) = graph.writer_estimate(now, &rates, file_size);
+        let writer = graph.writer();
+        if writer.is_some() || !ahead.is_empty() {
+            let writer_eta = writer.map_or(Duration::ZERO, |run| run.work_tracker.remaining(now));
             let eta = ahead.iter().fold(writer_eta, |eta, &i| {
-                eta.zip(Some(graph.queue[i].work.estimate(&models)))
-                    .map(|(a, b)| a + b)
+                let ticket = &graph.queue[i];
+                let drain = graph.drain_for(ticket.access, ticket.tenant, now)
+                    .map_or(Duration::ZERO, |(_, eta)| eta);
+                eta.max(drain).saturating_add(ticket.work.estimate(&models))
             });
-            let holder = match graph.writer {
-                Some(writer) => graph
-                    .running
-                    .iter()
-                    .find(|run| run.id == writer)
-                    .map(|run| holder_of(tenants, run.tenant, run.request)),
+            let holder = match writer {
+                Some(run) => Some(holder_of(tenants, run.tenant, run.request)),
                 None => ahead
                     .first()
                     .map(|&i| holder_of(tenants, graph.queue[i].tenant, graph.queue[i].request)),
@@ -356,8 +342,8 @@ impl Inner {
             return self.pending(graph, index, Pending {
                 reason: WaitReason::WriterQueue,
                 holder,
-                position: usize::from(graph.writer.is_some()) + ahead.len(),
-                eta,
+                position: usize::from(writer.is_some()) + ahead.len(),
+                eta: Some(eta),
             });
         }
         if access.exclusive() {
@@ -367,28 +353,18 @@ impl Inner {
                 graph.closing = Some(ticket);
                 self.changed.notify_all();
             }
-            let blocking = graph
-                .running
-                .iter()
-                .find(|run| access != Access::Upgrade || run.tenant.is_none() || run.tenant != me);
-            if let Some(run) = blocking {
+            let blocking = graph.drain_for(access, me, now);
+            if let Some((run, eta)) = blocking {
                 let holder = holder_of(tenants, run.tenant, run.request);
                 return self.pending(graph, index, Pending {
                     reason: WaitReason::LeaseUpgrade,
                     holder: Some(holder),
                     position: 0,
-                    eta: None,
+                    eta: Some(eta),
                 });
             }
         }
         let ticket = graph.queue.remove(index).expect("index is valid");
-        let tracker = match (&ticket.cost, ticket.plan) {
-            (Cost::Chars(_), Some(plan)) => Some(ProgressTracker::new(now).with_plan(plan)),
-            (Cost::Chars(_) | Cost::Unknown, None) if access == Access::Write => {
-                Some(ProgressTracker::new(now))
-            },
-            _ => None,
-        };
         let mut replaced = None;
         if let (Some(tenant), Some(mut lease)) = (me, ticket.lease) {
             lease.last_used = now;
@@ -399,10 +375,7 @@ impl Inner {
             tenant: me,
             request: ticket.request,
             access,
-            started: now,
-            tracker,
             work_tracker: WorkTracker::new(ticket.work.reconcile_load(graph.loaded), now, models),
-            saving_at: None,
             replaced,
         });
         if access != Access::Upgrade {

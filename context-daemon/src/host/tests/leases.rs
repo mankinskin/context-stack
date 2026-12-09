@@ -257,8 +257,11 @@ fn cold_lease_tracker_estimates_loading_before_open() {
 
 #[test]
 fn admission_reconciles_stale_loading_snapshots() {
-    use crate::work::{Phase, Work};
-    use super::super::cost::{Access, Cost};
+    use crate::work::{
+        Phase,
+        Work,
+    };
+    use super::super::access::Access;
 
     let f = fixture();
     f.create("g");
@@ -271,7 +274,7 @@ fn admission_reconciles_stale_loading_snapshots() {
         let run = if query {
             f.host.inner.admit_query(None, &key, LeaseAction::None, Some(work), None, &ExecOptions::default()).unwrap()
         } else {
-            f.host.inner.queue_write(None, &key, Access::Upgrade, Cost::Unknown, work, None, None, None, &ExecOptions::default()).unwrap()
+            f.host.inner.queue_write(None, &key, Access::Upgrade, work, None, None, &ExecOptions::default()).unwrap()
         };
         let guard = RunGuard::new(&f.host.inner, &key, run, None);
         let state = f.host.inner.lock();

@@ -14,11 +14,15 @@ use super::{
     TenantId,
     state::{
         ModelKey,
+        State,
         holder_of,
     },
     wait::assert_not_in_sink,
+    work_context::graph_bytes,
+    work_tracker::WorkTracker,
 };
 use context_api::{
+    command::Command,
     control::WaitHolder,
     error::{
         ApiError,
@@ -27,8 +31,11 @@ use context_api::{
     types::SaveReport,
 };
 use crate::work::{
+    Event,
     Kind,
     Sample,
+    Work,
+    WorkContext,
 };
 
 impl Host {
@@ -178,17 +185,31 @@ impl Inner {
             let tenants = self.sweep(&mut state, now);
             let graph_idle = state.timing.graph_idle;
             let mut idle = Vec::new();
-            for graph in state.graphs.values_mut() {
+            let State {
+                graphs,
+                models,
+                ..
+            } = &mut *state;
+            for (path, graph) in graphs {
                 let unused = graph.loaded
                     && graph.leases.is_empty()
                     && graph.running.is_empty()
                     && graph.queue.is_empty()
                     && graph.loading.is_none()
                     && graph.closing.is_none()
-                    && !graph.unloading
+                    && graph.unloading.is_none()
                     && now.saturating_duration_since(graph.last_used) >= graph_idle;
                 if unused {
-                    graph.unloading = true;
+                    let command = Command::Close {
+                        graph: graph.key.reference.clone(),
+                        save: true,
+                    };
+                    let work = Work::for_command_with_context(&command, WorkContext {
+                        graph_bytes: graph_bytes(&graph.key).ok().flatten(),
+                        ..WorkContext::default()
+                    });
+                    let models = models.get(&ModelKey::graph(path)).cloned().unwrap_or_default();
+                    graph.unloading = Some(WorkTracker::new(work, now, models));
                     idle.push(graph.key.clone());
                 }
             }
@@ -198,6 +219,11 @@ impl Inner {
         let mut failed = Vec::new();
         for key in idle {
             let start = self.clock.now();
+            if let Some(tracker) = self.lock().graphs.get_mut(&key.location.path)
+                .and_then(|graph| graph.unloading.as_mut())
+            {
+                tracker.update(Event::CloseSaving, start);
+            }
             let result = self.session.unload(&key.reference, true);
             let elapsed = self.clock.now().saturating_duration_since(start);
             let loaded = self.session.is_open(&key.location);
@@ -205,8 +231,6 @@ impl Inner {
             if let Ok(Some(saved)) = &result
                 && elapsed > Duration::ZERO
             {
-                state.rates.entry(key.location.path.clone()).or_default().save =
-                    Some(saved.bytes as f64 / elapsed.as_secs_f64());
                 state
                     .models
                     .entry(ModelKey::graph(&key.location.path))
@@ -214,7 +238,7 @@ impl Inner {
                     .train(Sample::new(Kind::Save, saved.bytes as f64, elapsed));
             }
             if let Some(graph) = state.graphs.get_mut(&key.location.path) {
-                graph.unloading = false;
+                graph.unloading = None;
                 graph.loaded = loaded;
             }
             drop(state);

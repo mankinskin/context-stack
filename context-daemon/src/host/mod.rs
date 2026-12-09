@@ -46,10 +46,10 @@
 //! it. A transport hands events to its own queue and sends them from
 //! another task. Debug builds assert that no host call comes from a sink.
 
+mod access;
 mod admission;
 mod backend;
 mod clock;
-mod cost;
 mod execute;
 mod guards;
 mod leases;
@@ -277,7 +277,6 @@ impl Host {
                     tenants: HashMap::new(),
                     secrets: HashMap::new(),
                     graphs: HashMap::new(),
-                    rates: HashMap::new(),
                     models: HashMap::new(),
                     draining: false,
                     calls: HashMap::new(),

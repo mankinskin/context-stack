@@ -8,11 +8,8 @@ use super::{
     Host,
     Inner,
     TenantId,
+    access::Access,
     admission::LeaseAction,
-    cost::{
-        Access,
-        Cost,
-    },
     guards::{
         Active,
         RunGuard,
@@ -213,9 +210,7 @@ impl Inner {
                 Some(tenant),
                 &key,
                 Access::Upgrade,
-                Cost::Unknown,
                 work,
-                None,
                 Some(lease),
                 None,
                 opts,

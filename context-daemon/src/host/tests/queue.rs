@@ -1,7 +1,16 @@
 use super::*;
+use super::super::{
+    access::Access,
+    state::ModelKey,
+    work_tracker::WorkTracker,
+};
 use crate::work::{
+    Event as WorkEvent,
+    Fixed,
     Kind,
+    Models,
     Sample,
+    Work,
 };
 
 /// §8 D2: two shared holders query concurrently while a read runs.
@@ -101,6 +110,106 @@ fn queued_reads_wait_with_estimates_of_the_running_read() {
     });
     assert!(ended(&b_events.events()), "{:?}", b_events.events());
     assert!(ended(&c_events.events()), "{:?}", c_events.events());
+}
+
+#[test]
+fn blocked_close_has_estimates_behind_a_write_and_a_search() {
+    let f = fixture();
+    let inner = &f.host.inner;
+    let key = inner.key("g").unwrap();
+    let write = Command::New {
+        graph: "g".into(),
+        overwrite: false,
+    };
+    f.run(Caller::Anonymous, write.clone()).unwrap();
+    let search = search("g");
+    let opts = ExecOptions::default();
+    let events = Recorder::default();
+    let mut models = Models::default();
+    models.train(Sample::new(Kind::New, 1.0, Duration::from_secs(6)));
+    models.train(Sample::new(Kind::Search, 1.0, Duration::from_secs(8)));
+    inner.lock().models.insert(ModelKey::graph(&key.location.path), models);
+
+    thread::scope(|s| {
+        let writer = inner.queue_write(
+            None,
+            &key,
+            Access::Write,
+            Work::for_command(&write, key.file_size()),
+            None,
+            Some(1),
+            &opts,
+        ).unwrap();
+        let write = RunGuard::new(inner, &key, writer, None);
+        let query = inner.admit_query(
+            None,
+            &key,
+            LeaseAction::None,
+            Some(Work::for_command(&search, key.file_size())),
+            Some(2),
+            &opts,
+        ).unwrap();
+        let search = RunGuard::new(inner, &key, query, None);
+        for run in [writer, query] {
+            inner.with_running(&key, run, |running| {
+                running.work_tracker.update(WorkEvent::BeginFixed(Fixed::Operation), f.clock.now());
+            });
+        }
+        let close = s.spawn(|| {
+            f.host.close(Caller::Anonymous, "g", false, false, &events.opts())
+        });
+        let writer_wait = events.wait_for(|e| !waits(e).is_empty());
+        let [(reason, _, eta, holder)] = waits(&writer_wait).try_into().unwrap();
+        assert_eq!((reason, eta), (WaitReason::WriterQueue, Some(6_000)));
+        assert_eq!(holder.unwrap().request, Some(1));
+        drop(write);
+
+        let search_wait = events.wait_for(|e| waits(e).iter().any(|w| w.0 == WaitReason::LeaseUpgrade));
+        let (_, _, eta, holder) = waits(&search_wait).pop().unwrap();
+        assert_eq!(eta, Some(8_000));
+        assert_eq!(holder.unwrap().request, Some(2));
+        assert_eq!(f.host.graph_status()[0].queue[0].eta_ms, eta);
+        drop(search);
+        assert!(close.join().unwrap().is_ok());
+    });
+}
+
+#[test]
+fn blocked_load_estimate_is_only_the_loaders_loading_phase() {
+    let f = fixture();
+    drop(GraphStore::new(f.dir.path()).create("g", false).unwrap());
+    let inner = &f.host.inner;
+    let key = inner.key("g").unwrap();
+    let bytes = key.file_size();
+    let started = f.clock.now();
+    let mut models = Models::default();
+    models.train(Sample::new(Kind::Load, bytes as f64, Duration::from_secs(12)));
+    models.train(Sample::new(Kind::Search, 1.0, Duration::from_secs(30)));
+    let only_load = WorkTracker::new(Work::load(false, bytes), started, models.clone());
+    inner.lock().models.insert(ModelKey::graph(&key.location.path), models);
+
+    let run = inner.admit_query(
+        None,
+        &key,
+        LeaseAction::None,
+        Some(Work::for_command(&search("g"), bytes)),
+        Some(1),
+        &ExecOptions::default(),
+    ).unwrap();
+    let _loader = RunGuard::new(inner, &key, run, None);
+    inner.lock().graphs.get_mut(&key.location.path).unwrap().loading = Some(run);
+    f.clock.advance(Duration::from_secs(5));
+
+    let expected = only_load.remaining(f.clock.now());
+    let opts = ExecOptions {
+        wait_ms: Some(0),
+        ..ExecOptions::default()
+    };
+    let error = f.host.execute(Caller::Anonymous, Request::with_id(2, search("g")), &opts)
+        .into_result().unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Locked);
+    assert_eq!(error.holder.unwrap().request, Some(1));
+    assert_eq!(error.eta_ms, Some(millis(expected)));
 }
 
 /// With `wait_ms` a request waits for another tenant's exclusive lease

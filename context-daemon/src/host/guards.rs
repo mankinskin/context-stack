@@ -5,13 +5,12 @@ use std::{
     cell::Cell,
     path::PathBuf,
     sync::MutexGuard,
-    time::Duration,
 };
 
 use super::{
     Inner,
     TenantId,
-    cost::Access,
+    access::Access,
     state::{
         GraphKey,
         ModelKey,
@@ -21,10 +20,6 @@ use super::{
 use context_api::{
     error::ApiError,
     util::sync::lock,
-};
-use crate::work::{
-    Event,
-    Fixed,
 };
 
 /// A host call admitted while not draining; dropping it lets a drain
@@ -66,10 +61,6 @@ pub(super) struct RunGuard<'a> {
     /// The request failed after pinning or upgrading the caller's lease:
     /// the lease it replaced comes back (or the new one goes).
     pub(super) rollback: bool,
-    /// Chars read and bytes saved by a read.
-    pub(super) read: Option<(usize, Option<u64>)>,
-    /// Duration and bytes of a save outside a read.
-    pub(super) saved: Option<(Duration, u64)>,
     /// Only successful requests contribute operation/read samples.
     pub(super) success: bool,
 }
@@ -89,8 +80,6 @@ impl<'a> RunGuard<'a> {
             loaded: None,
             removed: false,
             rollback: false,
-            read: None,
-            saved: None,
             success: false,
         }
     }
@@ -211,7 +200,6 @@ impl Inner {
         let State {
             tenants,
             graphs,
-            rates,
             models,
             ..
         } = &mut *state;
@@ -224,7 +212,7 @@ impl Inner {
             if graph.writer == Some(guard.run) {
                 graph.writer = None;
             }
-            if graph.loading.is_some_and(|(loader, _)| loader == guard.run) {
+            if graph.loading == Some(guard.run) {
                 graph.loading = None;
             }
             if let Some(loaded) = guard.loaded {
@@ -252,31 +240,7 @@ impl Inner {
                         graph.epoch += 1;
                     }
                 }
-                let rates = rates.entry(guard.path.clone()).or_default();
                 let graph_models = models.entry(ModelKey::graph(&guard.path)).or_default();
-                let mut measured_save = guard.saved;
-                if guard.success
-                    && let Some((chars, saved)) = guard.read
-                {
-                    let reading = run.saving_at.unwrap_or(now).saturating_duration_since(run.started);
-                    if chars > 0 && reading > Duration::ZERO {
-                        rates.read = Some(chars as f64 / reading.as_secs_f64());
-                    }
-                    if let (Some(at), Some(bytes)) = (run.saving_at, saved) {
-                        measured_save = Some((now.saturating_duration_since(at), bytes));
-                    }
-                }
-                if guard.success
-                    && let Some((saving, bytes)) = measured_save
-                    && saving > Duration::ZERO
-                {
-                    rates.save = Some(bytes as f64 / saving.as_secs_f64());
-                    run.work_tracker.update(Event::CompleteFixed {
-                        phase: Fixed::Save,
-                        size: Some(bytes as f64),
-                        elapsed: saving,
-                    }, now);
-                }
                 graph_models.train(run.work_tracker.finish(now, guard.success));
             }
         }
