@@ -111,3 +111,4 @@ All other steps are sequential in the order of the table.
 
 | Step | Commits | Reviews and timings |
 |------|---------|---------------------|
+| A2 | `d5928a7` (GPT 6 Luna; doc wording of `auth.rs`/`GraphAccess::closer` fixed after review); before it `80c1e9e` (flaky `context-http` MCP auth test: waited for the socket file, not for `listen`) | review: pure rename, no behaviour change; per-crate test counts equal (api 63, daemon 211, cli 82, mcp 36, http 91); gate 758 passed / 11 ignored, 59 s |
