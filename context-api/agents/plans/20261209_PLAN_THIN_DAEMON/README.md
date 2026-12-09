@@ -1,8 +1,7 @@
 # Plan: thin daemon, read-set API, unified telemetry
 
-**Date:** 2026-12-09 · **Status:** 📝 planned; decisions locked (Q1–Q4
-accepted; telemetry revised to one `tracing` mechanism, T23–T32; review
-items Q6–Q8 in §8 have defaults) ·
+**Date:** 2026-12-09 · **Status:** 📝 planned; all decisions locked (Q1–Q8
+accepted 2026-12-09; telemetry is one `tracing` mechanism, T23–T32) ·
 **Continues:** [20261207_PLAN_DAEMON_REDESIGN](../20261207_PLAN_DAEMON_REDESIGN/README.md)
 (Phases 1–4.3 done); its open step 4.4 and Phase 5 move to
 [05_PROGRESS_EVENT.md](05_PROGRESS_EVENT.md) and are sequenced with this
@@ -207,7 +206,7 @@ Details and per-step files in [06_STEPS.md](06_STEPS.md).
 | Q3 | A set read in another order does not match the oracle | ✅ record the scenarios (ignored test naming them), no reader change in B1; a fix gets its own `context-read` plan | B1 |
 | Q4 | Sessions per tenant | ✅ one `TenantSession` per tenant; each MCP session already registers its own tenant | A2 |
 | Q5 | Per-graph trace capture (F9) | ✅ replaced by request traces (T29) | V1 |
-| Q6 | Request traces in `Production` | default: off, enabled by `--capture` or `configure` at run time (cost and disk); alternative: always on at `debug` (no `read.step`) | V1 |
-| Q7 | Traces in tests | default: recorded in memory per test, written on failure (`CONTEXT_TRACE=1` writes always) — keeps suites fast; alternative: always written | D2 |
-| Q8 | Names of the log commands | default: keep `list_logs`, `get_log`, … with trace/v1 content (protocol 1, additive); alternative: rename to `*_trace(s)` with a protocol bump | V1 |
+| Q6 | Request traces in `Production` | ✅ off, enabled by `--capture` or `configure` at run time (cost and disk); alternative: always on at `debug` (no `read.step`) | V1 |
+| Q7 | Traces in tests | ✅ recorded in memory per test, written on failure (`CONTEXT_TRACE=1` writes always) — keeps suites fast; alternative: always written | D2 |
+| Q8 | Names of the log commands | ✅ keep `list_logs`, `get_log`, … with trace/v1 content (protocol 1, additive); alternative: rename to `*_trace(s)` with a protocol bump | V1 |
 | — | Models | ✅ GPT 6.2 Sol, Claude Sonnet 5.5, GPT 6 Luna (no GPT 6.2 Luna) | all |
