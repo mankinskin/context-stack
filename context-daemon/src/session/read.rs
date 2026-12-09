@@ -66,7 +66,13 @@ impl Session {
             None => self.slot(graph, OpenMode::Exclusive),
         };
         let slot = match found {
-            Err(ApiError::GraphNotFound { .. }) if create => self.create_slot(graph, false)?,
+            Err(ApiError::GraphNotFound { .. }) if create => {
+                let slot = self.create_slot(graph, false)?;
+                if let Some(sink) = signals {
+                    sink(&ReadSignal::Created);
+                }
+                slot
+            },
             result => result?,
         };
         let name = slot.location.name.clone();

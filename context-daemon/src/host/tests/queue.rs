@@ -33,8 +33,8 @@ fn shared_holders_query_while_a_read_runs() {
 
 /// §8 D2: a queued read gets `wait` events following the running read's
 /// ETA, a third read is at position 2 with an estimate at least the
-/// second's, and estimates are absent until the running read reports
-/// progress (no read rate is measured yet); waits end with `wait_end`.
+/// second's, with a finite initial estimate before the read reports
+/// progress; waits end with `wait_end`.
 #[test]
 fn queued_reads_wait_with_estimates_of_the_running_read() {
     let f = fixture();
@@ -55,14 +55,16 @@ fn queued_reads_wait_with_estimates_of_the_running_read() {
             f.host.execute(Caller::Tenant(b), Request::with_id(2, read("g", &["xyz".repeat(34)])), &b_events.opts())
         });
         let first = waits(&b_events.wait_for(|e| !waits(e).is_empty()))[0].clone();
-        assert_eq!((first.0, first.1, first.2), (WaitReason::WriterQueue, 1, None));
+        assert_eq!((first.0, first.1), (WaitReason::WriterQueue, 1));
+        assert!(first.2.is_some(), "initial work has a finite estimate");
         let holder = first.3.unwrap();
         assert_eq!((holder.public_id, holder.request), (Some(a_reg.public_id.clone()), Some(1)));
         let third = s.spawn(|| {
             f.host.execute(Caller::Tenant(c), Request::with_id(3, read("g", &["uvw".repeat(10)])), &c_events.opts())
         });
         let first = waits(&c_events.wait_for(|e| !waits(e).is_empty()))[0].clone();
-        assert_eq!((first.1, first.2), (2, None));
+        assert_eq!(first.1, 2);
+        assert!(first.2.is_some());
 
         // Input 0 read: 200 of 800 chars in 5 s, 15 s left. The waits
         // follow the running read's estimate once it is recorded.

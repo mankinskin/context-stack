@@ -78,6 +78,11 @@ mod leases;
 mod lifecycle;
 mod queue;
 mod read_progress;
+mod read_create_race;
+mod new_graph_save;
+#[cfg(unix)]
+mod read_create_metadata;
+mod resolution;
 mod tenants;
 
 /// Upper bound of every synchronization in these tests.

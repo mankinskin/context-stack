@@ -2,6 +2,7 @@ mod events;
 mod leases;
 mod locks;
 mod plan;
+mod resolution;
 
 use std::{
     sync::{

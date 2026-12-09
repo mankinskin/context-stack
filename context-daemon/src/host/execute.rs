@@ -1,74 +1,32 @@
 //! Running graph commands: loading, observing reads, closing.
 
-use std::{
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{sync::{Arc, Mutex}, time::Duration};
 
 use super::{
-    Caller,
-    ExecOptions,
-    Host,
-    Inner,
-    TenantId,
+    Caller, ExecOptions, Host, Inner, TenantId,
     admission::LeaseAction,
-    cost::{
-        Access,
-        Cost,
-    },
-    guards::{
-        Active,
-        RunGuard,
-    },
+    cost::{Access, Cost},
+    guards::{Active, RunGuard},
     read_progress::ReadProgress,
-    state::{
-        GraphKey,
-        Lease,
-        State,
-        holder_of,
-        millis,
-    },
-    wait::{
-        Pending,
-        Step,
-        Waiter,
-        assert_not_in_sink,
-        emit,
-    },
+    state::{GraphKey, Lease, State, holder_of, millis},
+    wait::{Pending, Step, Waiter, assert_not_in_sink, emit},
 };
+use crate::ops::read::{ReadSignal, SignalSink};
+use crate::work::{Kind, Phase, Work};
 use context_api::{
-    command::{
-        Command,
-        CommandResult,
-        Outcome,
-        Request,
-        Response,
-    },
-    control::{
-        LeaseMode,
-        WaitReason,
-    },
+    command::{Command, CommandResult, Outcome, Request, Response},
+    control::{LeaseMode, WaitReason},
     error::ApiError,
-    event::{
-        Event,
-        EventSink,
-        ReadPhase,
-    },
+    event::{Event, EventSink},
     types::SaveReport,
     util::sync::lock,
 };
-use crate::ops::read::{ReadSignal, SignalSink};
 
 impl Host {
     /// Run a graph command for `caller` under the lease rules: queries run
     /// concurrently, writes queue per graph, `close`, `delete` and
     /// overwrites are exclusive for the request.
-    pub fn execute(
-        &self,
-        caller: Caller,
-        request: Request,
-        opts: &ExecOptions,
-    ) -> Response {
+    pub fn execute(&self, caller: Caller, request: Request, opts: &ExecOptions) -> Response {
         assert_not_in_sink();
         let id = request.id;
         self.inner
@@ -122,11 +80,11 @@ impl Inner {
                             position: 0,
                             eta: Some(total.saturating_sub(now.saturating_duration_since(since))),
                         })
-                    },
+                    }
                     None => {
                         graph.loading = Some((run, now));
                         Step::Done(true)
-                    },
+                    }
                 }
             },
             |_| {},
@@ -136,10 +94,19 @@ impl Inner {
         }
         let start = self.clock.now();
         let result = self.session.load(&key.reference);
-        let seconds = self.clock.now().saturating_duration_since(start).as_secs_f64();
+        let seconds = self
+            .clock
+            .now()
+            .saturating_duration_since(start)
+            .as_secs_f64();
         let mut state = self.lock();
         if result.is_ok() && seconds > 0.0 && file_size > 0 {
             state.rates.entry(path.clone()).or_default().load = file_size as f64 / seconds;
+            state.models.entry(path.clone()).or_default().observe(
+                Kind::Load,
+                file_size as f64,
+                seconds,
+            );
         }
         if let Some(graph) = state.graphs.get_mut(&path) {
             graph.loading = None;
@@ -163,18 +130,33 @@ impl Inner {
         let path = key.location.path.clone();
         let progress = Mutex::new(ReadProgress::new(key.location.name.clone(), request));
         Arc::new(move |signal: &ReadSignal| {
-            let Some(event) = lock(&progress).update(signal) else { return };
+            let now = inner.clock.now();
+            {
+                let mut state = inner.lock();
+                let State { models, graphs, .. } = &mut *state;
+                let models = models.entry(path.clone()).or_default();
+                if let Some(running) = graphs.get_mut(&path).and_then(|graph| graph.run_mut(run)) {
+                    running.work_tracker.signal(signal, now, models);
+                    if matches!(signal, ReadSignal::Saving) {
+                        running.saving_at.get_or_insert(now);
+                    }
+                }
+            }
+            let Some(event) = lock(&progress).update(signal) else {
+                inner.changed.notify_all();
+                return;
+            };
             let event = &event;
             inner.deliver(tenant, on_event.as_ref(), event);
-            if let Event::ReadProgress { phase, .. } = event {
-                let now = inner.clock.now();
+            if let Event::ReadProgress { .. } = event {
                 let mut state = inner.lock();
-                if let Some(running) = state.graphs.get_mut(&path).and_then(|graph| graph.run_mut(run)) {
+                if let Some(running) = state
+                    .graphs
+                    .get_mut(&path)
+                    .and_then(|graph| graph.run_mut(run))
+                {
                     if let Some(tracker) = &mut running.tracker {
                         tracker.update(event, now);
-                    }
-                    if *phase == Some(ReadPhase::Saving) {
-                        running.saving_at.get_or_insert(now);
                     }
                 }
                 drop(state);
@@ -185,21 +167,25 @@ impl Inner {
 
     /// Tell the tenants leasing the graph that a write or exclusive lease
     /// started.
-    pub(super) fn announce_busy(
-        &self,
-        key: &GraphKey,
-        run: u64,
-    ) {
+    pub(super) fn announce_busy(&self, key: &GraphKey, run: u64) {
         let file_size = key.file_size();
         let event = {
             let mut state = self.lock();
             let now = self.clock.now();
-            let rates = state.rates.get(&key.location.path).copied().unwrap_or_default();
+            let rates = state
+                .rates
+                .get(&key.location.path)
+                .copied()
+                .unwrap_or_default();
             let State {
                 tenants, graphs, ..
             } = &mut *state;
-            let Some(graph) = graphs.get_mut(&key.location.path) else { return };
-            let Some(running) = graph.run_mut(run) else { return };
+            let Some(graph) = graphs.get_mut(&key.location.path) else {
+                return;
+            };
+            let Some(running) = graph.run_mut(run) else {
+                return;
+            };
             let (eta, _) = running.estimate(now, &rates, file_size);
             let tenant = running.tenant;
             let event = Event::GraphBusy {
@@ -224,17 +210,22 @@ impl Inner {
         let tenant = self.begin(caller)?;
         let _active = Active(self, tenant);
         let Some(graph) = request.command.graph().map(str::to_string) else {
-            return Ok(self.session.execute(request));
+            return Ok(self.execute_list(request));
         };
         let key = self.key(&graph)?;
         let id = request.id;
         let access = Access::of(&request.command);
+        let context = self.work_context(&key, &request.command)?;
+        let work = Work::for_command_with_context(&request.command, context);
         if let Command::Close { save, .. } = request.command {
             let saved = self.close(tenant, &key, save, id, opts)?;
-            return Ok(Response::from_result(id, Ok(CommandResult::Closed {
-                graph: key.location.name,
-                saved,
-            })));
+            return Ok(Response::from_result(
+                id,
+                Ok(CommandResult::Closed {
+                    graph: key.location.name,
+                    saved,
+                }),
+            ));
         }
         let needs_load = matches!(
             request.command,
@@ -248,32 +239,143 @@ impl Inner {
                 | Command::Save { .. }
         );
         if access == Access::Query {
-            let run = self.admit_query(tenant, &key, LeaseAction::Implicit, id, opts)?;
+            let run = self.admit_query(
+                tenant,
+                &key,
+                LeaseAction::Implicit,
+                Some(work.clone()),
+                id,
+                opts,
+            )?;
             let mut guard = RunGuard::new(self, &key, run, tenant);
             if needs_load {
                 self.ensure_loaded(tenant, &key, run, id, opts)?;
             }
+            if let Some(running) = self
+                .lock()
+                .graphs
+                .get_mut(&key.location.path)
+                .and_then(|graph| graph.run_mut(run))
+            {
+                running
+                    .work_tracker
+                    .enter_phase(Phase::Running, self.clock.now());
+            }
+            let operation_started = self.clock.now();
             let response = self.session.execute(request);
+            guard.success = response.is_ok();
             guard.loaded = Some(self.session.is_open(&key.location));
+            if guard.success
+                && let Some(phase) = work
+                    .phases
+                    .iter()
+                    .find(|phase| phase.phase == Phase::Running)
+                && let Some(running) = self
+                    .lock()
+                    .graphs
+                    .get_mut(&key.location.path)
+                    .and_then(|graph| graph.run_mut(run))
+            {
+                running.work_tracker.record_phase(
+                    phase.kind,
+                    phase.sample_size(),
+                    self.clock
+                        .now()
+                        .saturating_duration_since(operation_started),
+                );
+            }
             return Ok(response);
         }
         let (cost, plan) = Cost::of(&request.command);
-        let run = self.queue_write(tenant, &key, access, cost, plan, None, id, opts)?;
+        let run = self.queue_write(
+            tenant,
+            &key,
+            access,
+            cost,
+            work.clone(),
+            plan,
+            None,
+            id,
+            opts,
+        )?;
         let mut guard = RunGuard::new(self, &key, run, tenant);
+        if matches!(&request.command, Command::Read { create: true, .. }) {
+            let bytes = super::work_context::graph_bytes(&key)?;
+            let mut state = self.lock();
+            let graph = state
+                .graphs
+                .get_mut(&key.location.path)
+                .expect("an admitted graph");
+            let loaded = graph.loaded;
+            graph
+                .run_mut(run)
+                .expect("an admitted run")
+                .work_tracker
+                .reconcile_read_create(loaded, bytes);
+        }
         if let Some(tenant) = tenant {
             let mut state = self.lock();
             let now = self.clock.now();
             if let Some(graph) = state.graphs.get_mut(&key.location.path) {
-                graph.leases.entry(tenant).or_insert(Lease::new(LeaseMode::Shared, false, now));
+                graph
+                    .leases
+                    .entry(tenant)
+                    .or_insert(Lease::new(LeaseMode::Shared, false, now));
             }
         }
         self.announce_busy(&key, run);
         if needs_load {
             self.ensure_loaded(tenant, &key, run, id, opts)?;
         }
+        if matches!(&request.command, Command::Save { .. }) {
+            if let Some(running) = self
+                .lock()
+                .graphs
+                .get_mut(&key.location.path)
+                .and_then(|graph| graph.run_mut(run))
+            {
+                running
+                    .work_tracker
+                    .enter_phase(Phase::Saving, self.clock.now());
+            }
+        }
         let delete = matches!(request.command, Command::Delete { .. });
         let observer = self.observer(&key, run, tenant, opts.on_event.clone(), id);
+        let operation_started = self.clock.now();
         let response = self.session.execute_signals(request, observer);
+        guard.success = response.is_ok();
+        if guard.success {
+            if let Some(phase) = work
+                .phases
+                .iter()
+                .find(|phase| phase.phase == Phase::Running)
+            {
+                if !matches!(phase.kind, Kind::Create | Kind::ReadCreate) {
+                    if let Some(running) = self
+                        .lock()
+                        .graphs
+                        .get_mut(&key.location.path)
+                        .and_then(|graph| graph.run_mut(run))
+                    {
+                        running.work_tracker.record_phase(
+                            phase.kind,
+                            phase.sample_size(),
+                            self.clock
+                                .now()
+                                .saturating_duration_since(operation_started),
+                        );
+                    }
+                }
+            }
+        }
+        if let Outcome::Ok(CommandResult::Saved(report)) = &response.outcome {
+            guard.saved = Some((
+                self.clock
+                    .now()
+                    .saturating_duration_since(operation_started),
+                report.bytes,
+            ));
+        }
         guard.loaded = Some(self.session.is_open(&key.location));
         if let Outcome::Ok(CommandResult::Read(report)) = &response.outcome {
             let chars = report.inputs.iter().map(|input| input.chars).sum();
@@ -291,16 +393,56 @@ impl Inner {
         request: Option<u64>,
         opts: &ExecOptions,
     ) -> Result<Option<SaveReport>, ApiError> {
-        let run = self.queue_write(tenant, key, Access::Close, Cost::Save, None, None, request, opts)?;
+        let command = Command::Close {
+            graph: key.reference.clone(),
+            save,
+        };
+        let work = Work::for_command_with_context(&command, self.work_context(key, &command)?);
+        let run = self.queue_write(
+            tenant,
+            key,
+            Access::Close,
+            Cost::Save,
+            work,
+            None,
+            None,
+            request,
+            opts,
+        )?;
         let mut guard = RunGuard::new(self, key, run, tenant);
+        if save {
+            if let Some(running) = self
+                .lock()
+                .graphs
+                .get_mut(&key.location.path)
+                .and_then(|graph| graph.run_mut(run))
+            {
+                running
+                    .work_tracker
+                    .enter_phase(Phase::Saving, self.clock.now());
+            }
+        }
         let start = self.clock.now();
         let result = self.session.unload(&key.reference, save);
         let elapsed = self.clock.now().saturating_duration_since(start);
         guard.loaded = Some(self.session.is_open(&key.location));
         if let Ok(saved) = &result {
+            guard.success = true;
             guard.removed = true;
             guard.saved = saved.as_ref().map(|saved| (elapsed, saved.bytes));
+            if !save
+                && let Some(running) = self
+                    .lock()
+                    .graphs
+                    .get_mut(&key.location.path)
+                    .and_then(|graph| graph.run_mut(run))
+            {
+                running
+                    .work_tracker
+                    .record_phase(Kind::Close, 1.0, elapsed);
+            }
         }
         result
     }
+
 }

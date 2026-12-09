@@ -19,7 +19,7 @@ use context_api::{
 
 use crate::{
     ops::self,
-    ops::read::SignalSink,
+    ops::read::{ReadSignal, SignalSink},
     store::OpenMode,
 };
 
@@ -89,8 +89,7 @@ impl Session {
                 save,
                 steps,
             } => {
-                let items =
-                    ops::read::resolve_inputs(inputs, split, self.config.allow_fs.as_deref())?;
+                let items = self.resolve_read_inputs(inputs, split, signals)?;
                 self.read(id, &graph, items, create, save, steps, observed, signals)
                     .map(CommandResult::Read)
             },
@@ -100,9 +99,11 @@ impl Session {
                 split,
                 overwrite,
             } => {
-                let items =
-                    ops::read::resolve_inputs(inputs, split, self.config.allow_fs.as_deref())?;
+                let items = self.resolve_read_inputs(inputs, split, signals)?;
                 let slot = self.create_slot_with(&graph, overwrite, false)?;
+                if let Some(sink) = signals {
+                    sink(&ReadSignal::Created);
+                }
                 // Not kept open: the read must reuse this slot and its lock.
                 let created = (!self.config.keep_open).then_some(slot);
                 self.read_into(
@@ -187,6 +188,27 @@ impl Session {
             #[cfg(feature = "logs")]
             command => self.run_log_command(command),
         }
+    }
+
+    fn resolve_read_inputs(
+        &self,
+        inputs: Vec<context_api::types::Input>,
+        split: context_api::types::Split,
+        signals: Option<&SignalSink>,
+    ) -> Result<Vec<ops::read::Item>, ApiError> {
+        if let Some(sink) = signals {
+            sink(&ReadSignal::Resolving);
+        }
+        let (items, bytes) = ops::read::resolve_inputs_counted(
+            inputs,
+            split,
+            self.config.allow_fs.as_deref(),
+            signals,
+        )?;
+        if let Some(sink) = signals {
+            sink(&ReadSignal::Resolved { bytes });
+        }
+        Ok(items)
     }
 
     #[cfg(feature = "logs")]

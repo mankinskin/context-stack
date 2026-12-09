@@ -1,26 +1,11 @@
 //! Reaping, interval saves, shutdown and idle exit.
 
-use std::{
-    collections::HashSet,
-    path::PathBuf,
-    time::Duration,
-};
+use std::{collections::HashSet, path::PathBuf, time::Duration};
 
-use super::{
-    Caller,
-    Host,
-    Inner,
-    Reaped,
-    TenantId,
-    state::holder_of,
-    wait::assert_not_in_sink,
-};
+use super::{Caller, Host, Inner, Reaped, TenantId, state::holder_of, wait::assert_not_in_sink};
 use context_api::{
     control::WaitHolder,
-    error::{
-        ApiError,
-        ErrorResponse,
-    },
+    error::{ApiError, ErrorResponse},
     types::SaveReport,
 };
 
@@ -52,11 +37,7 @@ impl Host {
     /// result names them, and requests are admitted as before. `force`
     /// ends all leases, so no queued request waits for one. `Ok(false)`:
     /// a shutdown already drains the host.
-    pub fn begin_shutdown(
-        &self,
-        caller: Caller,
-        force: bool,
-    ) -> Result<bool, Vec<WaitHolder>> {
+    pub fn begin_shutdown(&self, caller: Caller, force: bool) -> Result<bool, Vec<WaitHolder>> {
         assert_not_in_sink();
         let mut state = self.inner.lock();
         let now = self.inner.clock.now();
@@ -74,8 +55,10 @@ impl Host {
                 .filter(|tenant| Some(*tenant) != me && state.tenants.contains_key(tenant))
                 .collect();
             if !others.is_empty() {
-                let mut holders: Vec<WaitHolder> =
-                    others.into_iter().map(|tenant| holder_of(&state.tenants, Some(tenant), None)).collect();
+                let mut holders: Vec<WaitHolder> = others
+                    .into_iter()
+                    .map(|tenant| holder_of(&state.tenants, Some(tenant), None))
+                    .collect();
                 holders.sort_by(|a, b| a.public_id.cmp(&b.public_id));
                 return Err(holders);
             }
@@ -101,7 +84,10 @@ impl Host {
             let now = self.inner.clock.now();
             self.inner.sweep(&mut state, now);
             let busy = state.graphs.values().any(|graph| {
-                graph.loaded || !graph.running.is_empty() || !graph.queue.is_empty() || graph.loading.is_some()
+                graph.loaded
+                    || !graph.running.is_empty()
+                    || !graph.queue.is_empty()
+                    || graph.loading.is_some()
             });
             if state.draining || busy || !state.calls.is_empty() {
                 return false;
@@ -121,7 +107,11 @@ impl Host {
         assert_not_in_sink();
         let mut state = self.inner.lock();
         while !state.calls.is_empty() {
-            state = self.inner.changed.wait(state).unwrap_or_else(|e| e.into_inner());
+            state = self
+                .inner
+                .changed
+                .wait(state)
+                .unwrap_or_else(|e| e.into_inner());
         }
     }
 
@@ -131,8 +121,13 @@ impl Host {
     pub fn unload_all(&self) -> Vec<(String, ApiError)> {
         assert_not_in_sink();
         let failed = self.inner.session.close_all();
-        let open: HashSet<PathBuf> =
-            self.inner.session.open_locations().into_iter().map(|location| location.path).collect();
+        let open: HashSet<PathBuf> = self
+            .inner
+            .session
+            .open_locations()
+            .into_iter()
+            .map(|location| location.path)
+            .collect();
         let mut state = self.inner.lock();
         for graph in state.graphs.values_mut() {
             graph.loaded = open.contains(&graph.key.location.path);
@@ -157,7 +152,10 @@ impl Host {
     pub fn is_idle(&self) -> bool {
         let quiet = {
             let state = self.inner.lock();
-            state.graphs.values().all(|graph| graph.running.is_empty() && graph.queue.is_empty())
+            state
+                .graphs
+                .values()
+                .all(|graph| graph.running.is_empty() && graph.queue.is_empty())
         };
         quiet && self.inner.session.open_graphs().is_empty()
     }
@@ -198,8 +196,20 @@ impl Inner {
             if let Ok(Some(saved)) = &result
                 && elapsed > Duration::ZERO
             {
-                state.rates.entry(key.location.path.clone()).or_default().save =
-                    Some(saved.bytes as f64 / elapsed.as_secs_f64());
+                state
+                    .rates
+                    .entry(key.location.path.clone())
+                    .or_default()
+                    .save = Some(saved.bytes as f64 / elapsed.as_secs_f64());
+                state
+                    .models
+                    .entry(key.location.path.clone())
+                    .or_default()
+                    .observe(
+                        crate::work::Kind::Save,
+                        saved.bytes as f64,
+                        elapsed.as_secs_f64(),
+                    );
             }
             if let Some(graph) = state.graphs.get_mut(&key.location.path) {
                 graph.unloading = false;
@@ -210,7 +220,7 @@ impl Inner {
             match result {
                 Err(err) => failed.push((key.location.name, ErrorResponse::from(&err))),
                 Ok(_) if !loaded => unloaded.push(key.location.name),
-                Ok(_) => {},
+                Ok(_) => {}
             }
         }
         Reaped {

@@ -2,6 +2,7 @@
 
 use std::{
     fs,
+    io::{ErrorKind, Read},
     path::{
         Path,
         PathBuf,
@@ -37,6 +38,11 @@ use crate::store::file::{
     now,
 };
 
+mod resolution;
+use resolution::ResolutionProgress;
+#[cfg(test)]
+mod resolution_tests;
+
 /// One reader input after resolving sources and splitting.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Item {
@@ -47,6 +53,15 @@ pub(crate) struct Item {
 /// Reader progress, independent of the transport's event format.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ReadSignal {
+    Resolving,
+    ResolutionProgress {
+        input: usize,
+        completed: u64,
+        size: u64,
+        copied: u64,
+    },
+    Resolved { bytes: u64 },
+    Created,
     Items { items: Vec<(String, usize)> },
     Item { index: usize },
     Chars { done: usize },
@@ -57,27 +72,83 @@ pub(crate) type SignalSink = std::sync::Arc<dyn Fn(&ReadSignal) + Send + Sync>;
 
 /// Resolve every input to text (files checked against `allow_fs`) and split
 /// it, before anything is read: an invalid input changes nothing.
+#[cfg(test)]
 pub(crate) fn resolve_inputs(
     inputs: Vec<Input>,
     split: Split,
     allow_fs: Option<&Path>,
 ) -> Result<Vec<Item>, ApiError> {
+    resolve_inputs_counted(inputs, split, allow_fs, None).map(|(items, _)| items)
+}
+
+pub(crate) fn resolve_inputs_counted(
+    inputs: Vec<Input>,
+    split: Split,
+    allow_fs: Option<&Path>,
+    signals: Option<&SignalSink>,
+) -> Result<(Vec<Item>, u64), ApiError> {
+    resolve_inputs_with_interval(inputs, split, allow_fs, signals, PROGRESS_INTERVAL)
+}
+
+fn resolve_inputs_with_interval(
+    inputs: Vec<Input>,
+    split: Split,
+    allow_fs: Option<&Path>,
+    signals: Option<&SignalSink>,
+    interval: Duration,
+) -> Result<(Vec<Item>, u64), ApiError> {
     let mut items = Vec::new();
-    for input in inputs {
+    let mut bytes = 0u64;
+    let mut progress = signals.map(|sink| ResolutionProgress::new(sink, interval));
+    for (index, input) in inputs.into_iter().enumerate() {
         let (label, text) = match input {
-            Input::Text { text, label } => (label.unwrap_or_else(|| "<text>".into()), text),
+            Input::Text { text, label } => {
+                if let Some(progress) = &mut progress {
+                    progress.source(index, bytes, text.len() as u64, false);
+                }
+                (label.unwrap_or_else(|| "<text>".into()), text)
+            },
             Input::File { path } => {
                 let full = check_file(&path, allow_fs)?;
-                let bytes = fs::read(&full)?;
-                let text = String::from_utf8(bytes).map_err(|_| {
+                let contents = if let Some(progress) = &mut progress {
+                    let mut file = fs::File::open(&full)?;
+                    progress.source(
+                        index,
+                        bytes,
+                        file.metadata()?.len(),
+                        true,
+                    );
+                    let mut contents = Vec::new();
+                    let mut chunk = [0u8; 64 * 1024];
+                    loop {
+                        match file.read(&mut chunk) {
+                            Ok(0) => break,
+                            Ok(n) => {
+                                contents.extend_from_slice(&chunk[..n]);
+                                progress.file_read(contents.len() as u64, false);
+                            }
+                            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                            Err(error) => return Err(error.into()),
+                        }
+                    }
+                    progress.file_read(contents.len() as u64, true);
+                    contents
+                } else {
+                    fs::read(&full)?
+                };
+                let text = String::from_utf8(contents).map_err(|_| {
                     ApiError::InvalidInput(format!("'{path}' is not valid UTF-8"))
                 })?;
                 (path, text)
             },
         };
-        split_into(&label, &text, split, &mut items);
+        split_into(&label, &text, split, &mut items, progress.as_mut());
+        bytes = bytes.saturating_add(text.len() as u64);
+        if let Some(progress) = &mut progress {
+            progress.finish_source();
+        }
     }
-    Ok(items)
+    Ok((items, bytes))
 }
 
 fn check_file(
@@ -99,7 +170,15 @@ fn check_file(
             root.display()
         )));
     }
+
     Ok(full)
+}
+
+pub(crate) fn file_input_size(
+    path: &str,
+    allow_fs: Option<&Path>,
+) -> Result<u64, ApiError> {
+    Ok(fs::metadata(check_file(path, allow_fs)?)?.len())
 }
 
 /// Split a source; empty items are kept only for `Split::None` (reported as
@@ -109,11 +188,17 @@ fn split_into(
     text: &str,
     split: Split,
     items: &mut Vec<Item>,
+    mut progress: Option<&mut ResolutionProgress<'_>>,
 ) {
     split_each(label, text, split, |label, text| {
+        let text = if let Some(progress) = &mut progress {
+            progress.copy(text)
+        } else {
+            text.to_string()
+        };
         items.push(Item {
             label,
-            text: text.to_string(),
+            text,
         })
     });
 }
@@ -268,19 +353,19 @@ mod tests {
     fn splitting() {
         let text = "one\n\n  \ntwo\nthree\n\n\nfour";
         let mut items = Vec::new();
-        split_into("f", text, Split::Lines, &mut items);
+        split_into("f", text, Split::Lines, &mut items, None);
         assert_eq!(
             labels_and_texts(&items),
             [("f:1", "one"), ("f:4", "two"), ("f:5", "three"), ("f:8", "four")]
         );
         items.clear();
-        split_into("f", text, Split::Paragraphs, &mut items);
+        split_into("f", text, Split::Paragraphs, &mut items, None);
         assert_eq!(
             labels_and_texts(&items),
             [("f:1", "one"), ("f:4", "two\nthree"), ("f:8", "four")]
         );
         items.clear();
-        split_into("f", "", Split::None, &mut items);
+        split_into("f", "", Split::None, &mut items, None);
         assert_eq!(labels_and_texts(&items), [("f", "")]);
     }
 

@@ -54,10 +54,12 @@ mod execute;
 mod guards;
 mod leases;
 mod lifecycle;
+mod list;
 pub(crate) mod read_progress;
 mod state;
 mod status;
 mod tenants;
+mod work_context;
 #[cfg(test)]
 mod tests;
 mod wait;
@@ -275,6 +277,7 @@ impl Host {
                     secrets: HashMap::new(),
                     graphs: HashMap::new(),
                     rates: HashMap::new(),
+                    models: HashMap::new(),
                     draining: false,
                     calls: HashMap::new(),
                 }),

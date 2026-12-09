@@ -24,6 +24,7 @@ use super::{
     },
     wait::assert_not_in_sink,
 };
+use crate::work::{Kind, Phase, Work};
 use context_api::{
     control::{
         Control,
@@ -199,13 +200,31 @@ impl Inner {
                 .is_some_and(|lease| lease.mode == LeaseMode::Exclusive);
             (self.clock.now(), holds)
         };
+        let work = Work::lease(self.session.is_open(&key.location), key.file_size());
         // Its ttl starts when it is granted, after any wait and the load.
         let lease = Lease::new(mode, true, now);
         let upgrade = mode == LeaseMode::Exclusive && !holds_exclusive;
         let run = if upgrade {
-            self.queue_write(Some(tenant), &key, Access::Upgrade, Cost::Unknown, None, Some(lease), None, opts)?
+            self.queue_write(
+                Some(tenant),
+                &key,
+                Access::Upgrade,
+                Cost::Unknown,
+                work,
+                None,
+                Some(lease),
+                None,
+                opts,
+            )?
         } else {
-            self.admit_query(Some(tenant), &key, LeaseAction::Pin(lease), None, opts)?
+            self.admit_query(
+                Some(tenant),
+                &key,
+                LeaseAction::Pin(lease),
+                Some(work),
+                None,
+                opts,
+            )?
         };
         let mut guard = RunGuard::new(self, &key, run, Some(tenant));
         guard.rollback = true;
@@ -214,7 +233,31 @@ impl Inner {
         }
         self.ensure_loaded(Some(tenant), &key, run, None, opts)?;
         guard.loaded = Some(self.session.is_open(&key.location));
+        if let Some(running) = self
+            .lock()
+            .graphs
+            .get_mut(&key.location.path)
+            .and_then(|graph| graph.run_mut(run))
+        {
+            running
+                .work_tracker
+                .enter_phase(Phase::Running, self.clock.now());
+        }
+        let opened_at = self.clock.now();
         let (ttl_ms, capped) = self.grant(tenant, &key, ttl_ms)?;
+        guard.success = true;
+        if let Some(running) = self
+            .lock()
+            .graphs
+            .get_mut(&key.location.path)
+            .and_then(|graph| graph.run_mut(run))
+        {
+            running.work_tracker.record_phase(
+                Kind::Open,
+                1.0,
+                self.clock.now().saturating_duration_since(opened_at),
+            );
+        }
         guard.rollback = false;
         Ok(ControlReply::Lease {
             graph: key.location.name,
@@ -269,10 +312,21 @@ impl Inner {
         }
         let tenant = self.begin(caller)?;
         let _active = Active(self, tenant);
-        let run = self.admit_query(tenant, &key, LeaseAction::None, None, opts)?;
+        let run = self.admit_query(
+            tenant,
+            &key,
+            LeaseAction::None,
+            Some(Work::load(
+                self.session.is_open(&key.location),
+                key.file_size(),
+            )),
+            None,
+            opts,
+        )?;
         let mut guard = RunGuard::new(self, &key, run, tenant);
         self.ensure_loaded(tenant, &key, run, None, opts)?;
         guard.loaded = Some(self.session.is_open(&key.location));
+        guard.success = true;
         Ok(ControlReply::Loaded {
             graph: key.location.name,
         })

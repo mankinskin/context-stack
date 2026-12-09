@@ -29,6 +29,10 @@ impl ReadProgress {
 
     pub(crate) fn update(&mut self, signal: &ReadSignal) -> Option<Event> {
         match signal {
+            ReadSignal::Resolving
+            | ReadSignal::ResolutionProgress { .. }
+            | ReadSignal::Resolved { .. }
+            | ReadSignal::Created => None,
             ReadSignal::Items { items } => {
                 self.items = items.clone();
                 self.total = items.iter().map(|(_, chars)| chars).sum();

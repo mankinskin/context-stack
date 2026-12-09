@@ -191,7 +191,7 @@ fn lease_ttls_count_from_the_grant() {
     let (b, _) = f.tenant("b");
     f.host.open_channel(a, noop()).unwrap();
     let key = f.host.inner.key("g").unwrap();
-    let run = f.host.inner.admit_query(Some(b), &key, LeaseAction::Implicit, Some(7), &ExecOptions::default()).unwrap();
+    let run = f.host.inner.admit_query(Some(b), &key, LeaseAction::Implicit, None, Some(7), &ExecOptions::default()).unwrap();
     let query = RunGuard::new(&f.host.inner, &key, run, Some(b));
     let events = Recorder::default();
     thread::scope(|s| {
@@ -208,4 +208,140 @@ fn lease_ttls_count_from_the_grant() {
     assert!(exclusive(&f).is_some());
     f.clock.advance(Duration::from_secs(1));
     assert!(exclusive(&f).is_none());
+}
+
+#[test]
+fn cold_lease_tracker_estimates_loading_before_open() {
+    use crate::work::{Kind, Models, Phase, Work, WorkTracker};
+
+    let f = fixture();
+    f.create("g");
+    f.host
+        .close(Caller::Anonymous, "g", false, false, &ExecOptions::default())
+        .unwrap();
+    let key = f.host.inner.key("g").unwrap();
+    let now = f.host.inner.clock.now();
+    let mut models = Models::default();
+    models.observe(Kind::Load, key.file_size() as f64, 5.0);
+    models.observe(Kind::Open, 1.0, 2.0);
+
+    let mut tracker = WorkTracker::new(Work::lease(false, key.file_size()), now, models);
+    assert_eq!(tracker.current_phase(), Some(Phase::Loading));
+    assert_eq!(tracker.remaining(now), Duration::from_secs(7));
+    tracker.enter_phase(Phase::Running, now);
+    assert_eq!(tracker.current_phase(), Some(Phase::Running));
+    assert_eq!(tracker.remaining(now), Duration::from_secs(2));
+
+    let mut warm_models = Models::default();
+    warm_models.observe(Kind::Open, 1.0, 2.0);
+    let warm = WorkTracker::new(Work::lease(true, key.file_size()), now, warm_models);
+    assert_eq!(warm.current_phase(), Some(Phase::Running));
+    assert_eq!(warm.remaining(now), Duration::from_secs(2));
+
+    let already_loaded = WorkTracker::new(Work::load(true, key.file_size()), now, Models::default());
+    assert_eq!(already_loaded.current_phase(), None);
+    assert_eq!(already_loaded.remaining(now), Duration::ZERO);
+}
+
+#[test]
+fn admission_reconciles_stale_loading_snapshots() {
+    use crate::work::{Phase, Work};
+    use super::super::cost::{Access, Cost};
+
+    let f = fixture();
+    f.create("g");
+    let key = f.host.inner.key("g").unwrap();
+    let size = key.file_size();
+    f.host.close(Caller::Anonymous, "g", false, false, &ExecOptions::default()).unwrap();
+
+    for query in [true, false] {
+        let work = Work::lease(true, size);
+        let run = if query {
+            f.host.inner.admit_query(None, &key, LeaseAction::None, Some(work), None, &ExecOptions::default()).unwrap()
+        } else {
+            f.host.inner.queue_write(None, &key, Access::Upgrade, Cost::Unknown, work, None, None, None, &ExecOptions::default()).unwrap()
+        };
+        let guard = RunGuard::new(&f.host.inner, &key, run, None);
+        let state = f.host.inner.lock();
+        let running = state.graphs[&key.location.path].running.iter().find(|r| r.id == run).unwrap();
+        assert_eq!(running.work_tracker.current_phase(), Some(Phase::Loading));
+        drop(state);
+        drop(guard);
+    }
+
+    f.run(Caller::Anonymous, search("g")).unwrap();
+    let work = Work::lease(false, size);
+    let run = f.host.inner.admit_query(None, &key, LeaseAction::None, Some(work), None, &ExecOptions::default()).unwrap();
+    let guard = RunGuard::new(&f.host.inner, &key, run, None);
+    let state = f.host.inner.lock();
+    let running = state.graphs[&key.location.path].running.iter().find(|r| r.id == run).unwrap();
+    assert_eq!(running.work_tracker.current_phase(), Some(Phase::Running));
+    drop(state);
+    drop(guard);
+}
+
+#[test]
+fn cold_exclusive_lease_exposes_loading_work_before_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let setup = Host::new(SessionConfig::new(dir.path()), HostConfig::this_process());
+    assert!(
+        setup
+            .execute(
+                Caller::Anonymous,
+                Request::new(Command::New {
+                    graph: "g".into(),
+                    overwrite: false,
+                }),
+                &ExecOptions::default(),
+            )
+            .is_ok()
+    );
+    setup
+        .close(Caller::Anonymous, "g", false, false, &ExecOptions::default())
+        .unwrap();
+
+    let (busy_tx, busy_rx) = mpsc::channel();
+    let (continue_tx, continue_rx) = mpsc::channel();
+    let continue_rx = Mutex::new(continue_rx);
+    let events: EventSink = Arc::new(move |event| {
+        if matches!(event, Event::GraphBusy { .. }) {
+            busy_tx.send(()).unwrap();
+            let _ = continue_rx.lock().unwrap().recv_timeout(TIMEOUT);
+        }
+    });
+    let mut config = HostConfig::this_process();
+    config.events = Some(events);
+    let host = Host::new(SessionConfig::new(dir.path()), config);
+    let tenant = host
+        .hello("lease-test", TenantKind::Mcp, 1, PROTOCOL_VERSION)
+        .unwrap()
+        .tenant;
+
+    thread::scope(|scope| {
+        let lease = scope.spawn(|| {
+            host.lease(
+                tenant,
+                "g",
+                LeaseMode::Exclusive,
+                None,
+                &ExecOptions::default(),
+            )
+        });
+        busy_rx
+            .recv_timeout(TIMEOUT)
+            .expect("cold lease emits graph busy");
+        let key = host.inner.key("g").unwrap();
+        let state = host.inner.lock();
+        let running = state.graphs[&key.location.path].running.first().unwrap();
+        assert_eq!(
+            running.work_tracker.current_phase(),
+            Some(crate::work::Phase::Loading)
+        );
+        assert!(
+            running.work_tracker.remaining(host.inner.clock.now()) > Duration::ZERO
+        );
+        drop(state);
+        continue_tx.send(()).unwrap();
+        lease.join().unwrap().unwrap();
+    });
 }

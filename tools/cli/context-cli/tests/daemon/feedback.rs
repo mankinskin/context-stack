@@ -3,7 +3,7 @@
 use super::*;
 
 #[test]
-fn a_queued_read_prints_wait_lines_with_and_without_an_estimate() {
+fn a_queued_read_prints_a_finite_initial_wait_estimate() {
     let store = Store::new();
     cli(store.path()).args(["--daemon", "start", "-q", "new", "g"]).assert().success();
     let text = store.path().join("long.txt");
@@ -23,19 +23,17 @@ fn a_queued_read_prints_wait_lines_with_and_without_an_estimate() {
         assert!(Instant::now() < deadline, "the first read did not start");
         std::thread::sleep(Duration::from_millis(20));
     }
-    // Queued behind the first read: no rate is known before the first
-    // read has run for a while, then its estimate appears.
+    // Queued behind the first read: the model provides a finite estimate
+    // before reader progress is available.
     let output = cli(store.path()).args(["read", "g", "-t", "xyzzy"]).output().unwrap();
     assert!(first.wait().unwrap().success());
     let stderr = stderr(&output);
     assert!(output.status.success(), "{stderr}");
     let waits: Vec<&str> = stderr.lines().filter(|line| line.starts_with("waiting for g: write by")).collect();
+    assert!(!waits.is_empty(), "a wait line: {stderr}");
+    assert!(waits[0].contains(" left), 1 ahead"), "initial wait estimate: {stderr}");
     assert!(
-        waits.iter().any(|line| line.ends_with(", 1 ahead") && !line.contains(" left)")),
-        "a wait without an estimate: {stderr}"
-    );
-    assert!(
-        waits.iter().any(|line| line.contains(" left), 1 ahead")),
-        "a wait with an estimate: {stderr}"
+        waits.iter().all(|line| line.contains(" left), 1 ahead")),
+        "all displayed waits have estimates: {stderr}"
     );
 }

@@ -27,8 +27,7 @@ fn read_progress_reaches_its_reader_and_a_queued_read_reports_the_wait() {
     );
     assert!(first.messages().iter().all(|m| !m.starts_with("waiting for")));
 
-    // B waited behind A's read: with an estimate once A's rate is known,
-    // and without one before.
+    // B waited behind A's read, with an estimate from the initial model.
     let holder = format!("write by mcp:{}", tenant_name(&a));
     let waits: Vec<String> = second
         .messages()
@@ -36,16 +35,10 @@ fn read_progress_reaches_its_reader_and_a_queued_read_reports_the_wait() {
         .filter(|m| m.starts_with("waiting for g: "))
         .collect();
     assert!(waits.iter().all(|m| m.contains(&holder)), "{waits:?}");
+    assert!(!waits.is_empty(), "a wait: {:?}", second.messages());
     assert!(
-        waits
-            .iter()
-            .any(|m| m.ends_with(", 1 ahead") && !m.contains(" left)")),
-        "a wait without an estimate: {:?}",
-        second.messages()
-    );
-    assert!(
-        waits.iter().any(|m| m.contains(" left), 1 ahead")),
-        "a wait with an estimate: {:?}",
+        waits.iter().all(|m| m.contains(" left), 1 ahead")),
+        "finite wait estimates: {:?}",
         second.messages()
     );
     assert!(second.progress.iter().all(|p| p["total"] != 5001.0));

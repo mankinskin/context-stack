@@ -91,7 +91,7 @@ fn close_upgrades_after_running_queries() {
     f.lease(a, LeaseMode::Shared);
     f.lease(b, LeaseMode::Shared);
     let key = f.host.inner.key("g").unwrap();
-    let run = f.host.inner.admit_query(Some(b), &key, LeaseAction::Implicit, Some(7), &ExecOptions::default()).unwrap();
+    let run = f.host.inner.admit_query(Some(b), &key, LeaseAction::Implicit, None, Some(7), &ExecOptions::default()).unwrap();
     let query = RunGuard::new(&f.host.inner, &key, run, Some(b));
     let closer = Recorder::default();
     thread::scope(|s| {
@@ -144,7 +144,7 @@ fn closes_that_time_out_leave_the_queue_behind_them() {
     let (c, _) = f.tenant("c");
     let key = f.host.inner.key("g").unwrap();
     for second_close in [false, true] {
-        let run = f.host.inner.admit_query(Some(a), &key, LeaseAction::Implicit, Some(7), &ExecOptions::default()).unwrap();
+        let run = f.host.inner.admit_query(Some(a), &key, LeaseAction::Implicit, None, Some(7), &ExecOptions::default()).unwrap();
         let query = RunGuard::new(&f.host.inner, &key, run, Some(a));
         let stepper = stepper();
         let (closer, behind) = (Recorder::default(), Recorder::default());

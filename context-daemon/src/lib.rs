@@ -15,6 +15,7 @@ pub mod host;
 mod ops;
 pub mod session;
 pub mod store;
+mod work;
 
 #[cfg(feature = "logs")]
 pub mod logs;

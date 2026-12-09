@@ -1,26 +1,14 @@
 //! Guards of host calls and admitted requests, and the bookkeeping when
 //! a request ends.
 
-use std::{
-    cell::Cell,
-    path::PathBuf,
-    sync::MutexGuard,
-    time::Duration,
-};
+use std::{cell::Cell, path::PathBuf, sync::MutexGuard, time::Duration};
 
 use super::{
-    Inner,
-    TenantId,
+    Inner, TenantId,
     cost::Access,
-    state::{
-        GraphKey,
-        State,
-    },
+    state::{GraphKey, State},
 };
-use context_api::{
-    error::ApiError,
-    util::sync::lock,
-};
+use context_api::{error::ApiError, util::sync::lock};
 
 /// A host call admitted while not draining; dropping it lets a drain
 /// go on.
@@ -65,6 +53,8 @@ pub(super) struct RunGuard<'a> {
     pub(super) read: Option<(usize, Option<u64>)>,
     /// Duration and bytes of a save outside a read.
     pub(super) saved: Option<(Duration, u64)>,
+    /// Only successful requests contribute operation/read samples.
+    pub(super) success: bool,
 }
 
 impl<'a> RunGuard<'a> {
@@ -84,6 +74,7 @@ impl<'a> RunGuard<'a> {
             rollback: false,
             read: None,
             saved: None,
+            success: false,
         }
     }
 }
@@ -127,10 +118,7 @@ impl<'a> Admission<'a> {
     }
 
     /// Record the run granted inside the wait.
-    pub(super) fn grant(
-        &self,
-        run: u64,
-    ) {
+    pub(super) fn grant(&self, run: u64) {
         self.run.set(Some(run));
     }
 
@@ -162,10 +150,7 @@ impl Inner {
 
     /// Admit a host call of `tenant`; `DaemonUnavailable` while a shutdown
     /// drains the host.
-    pub(super) fn enter(
-        &self,
-        tenant: Option<TenantId>,
-    ) -> Result<Call<'_>, ApiError> {
+    pub(super) fn enter(&self, tenant: Option<TenantId>) -> Result<Call<'_>, ApiError> {
         let mut state = self.lock();
         if state.draining {
             return Err(ApiError::DaemonUnavailable {
@@ -182,10 +167,7 @@ impl Inner {
         Ok(Call(self, id))
     }
 
-    pub(super) fn key(
-        &self,
-        graph: &str,
-    ) -> Result<GraphKey, ApiError> {
+    pub(super) fn key(&self, graph: &str) -> Result<GraphKey, ApiError> {
         self.session.check_graph_ref(graph)?;
         Ok(GraphKey {
             location: self.session.store().resolve(graph)?,
@@ -194,16 +176,14 @@ impl Inner {
     }
 
     /// Remove a finished request and record what it measured.
-    fn finish(
-        &self,
-        guard: &RunGuard<'_>,
-    ) {
+    fn finish(&self, guard: &RunGuard<'_>) {
         let mut state = self.lock();
         let now = self.clock.now();
         let State {
             tenants,
             graphs,
             rates,
+            models,
             ..
         } = &mut *state;
         if let Some(graph) = graphs.get_mut(&guard.path) {
@@ -231,11 +211,14 @@ impl Inner {
             }
             if guard.removed {
                 graph.leases.clear();
-            } else if let Some(lease) = guard.tenant.and_then(|tenant| graph.leases.get_mut(&tenant)) {
+            } else if let Some(lease) = guard
+                .tenant
+                .and_then(|tenant| graph.leases.get_mut(&tenant))
+            {
                 lease.last_used = now;
             }
             graph.last_used = now;
-            if let Some(run) = run {
+            if let Some(mut run) = run {
                 if run.access == Access::Close {
                     graph.closing = None;
                     if guard.removed {
@@ -244,8 +227,15 @@ impl Inner {
                     }
                 }
                 let rates = rates.entry(guard.path.clone()).or_default();
-                if let Some((chars, saved)) = guard.read {
-                    let reading = run.saving_at.unwrap_or(now).saturating_duration_since(run.started);
+                let graph_models = models.entry(guard.path.clone()).or_default();
+                run.work_tracker.finish(now, graph_models, guard.success);
+                if guard.success
+                    && let Some((chars, saved)) = guard.read
+                {
+                    let reading = run
+                        .saving_at
+                        .unwrap_or(now)
+                        .saturating_duration_since(run.started);
                     if chars > 0 && reading > Duration::ZERO {
                         rates.read = Some(chars as f64 / reading.as_secs_f64());
                     }
@@ -253,13 +243,24 @@ impl Inner {
                         let saving = now.saturating_duration_since(at);
                         if saving > Duration::ZERO {
                             rates.save = Some(bytes as f64 / saving.as_secs_f64());
+                            graph_models.observe(
+                                crate::work::Kind::Save,
+                                bytes as f64,
+                                saving.as_secs_f64(),
+                            );
                         }
                     }
                 }
-                if let Some((saving, bytes)) = guard.saved
+                if guard.success
+                    && let Some((saving, bytes)) = guard.saved
                     && saving > Duration::ZERO
                 {
                     rates.save = Some(bytes as f64 / saving.as_secs_f64());
+                    graph_models.observe(
+                        crate::work::Kind::Save,
+                        bytes as f64,
+                        saving.as_secs_f64(),
+                    );
                 }
             }
         }

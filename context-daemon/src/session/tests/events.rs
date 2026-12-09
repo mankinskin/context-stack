@@ -101,12 +101,21 @@ fn signals_report_saving_only_when_saving() {
         if let Command::Read { save: policy, .. } = &mut command {
             *policy = save;
         }
+
         session.execute_signals(
             Request::new(command),
             Arc::new(move |signal| captured.lock().unwrap().push(signal.clone())),
         ).into_result().unwrap();
-        let signals = signals.lock().unwrap();
-        assert_eq!(signals[0], ReadSignal::Items { items: vec![("<text>".into(), 1), ("<text>".into(), 0)] });
+        let signals: Vec<_> = signals
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|s| !matches!(s, ReadSignal::ResolutionProgress { .. }))
+            .cloned()
+            .collect();
+        assert_eq!(signals[0], ReadSignal::Resolving);
+        assert_eq!(signals[1], ReadSignal::Resolved { bytes: 1 });
+        assert_eq!(signals[2], ReadSignal::Items { items: vec![("<text>".into(), 1), ("<text>".into(), 0)] });
         assert_eq!(signals.last() == Some(&ReadSignal::Saving), expected);
     }
 }
