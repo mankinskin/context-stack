@@ -2497,6 +2497,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "context-telemetry"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "tracing",
+ "tracing-subscriber",
+ "ts-rs",
+]
+
+[[package]]
 name = "context-trace"
 version = "0.1.0"
 dependencies = [
