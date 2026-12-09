@@ -2,6 +2,10 @@
 
 ## 1. Steps
 
+The exact work sites, target shapes, removals and clean-up rules of every
+step are in [07_WALKTHROUGH.md](07_WALKTHROUGH.md); a delegated agent gets
+its step's section of 07 in the prompt.
+
 Models as requested: **GPT 6.2 Sol** for complex, cross-cutting or
 concurrency work; **Claude Sonnet 5.5** for medium, bounded changes with
 tests; **GPT 6 Luna** for small or mechanical work (there is no GPT 6.2
@@ -10,17 +14,17 @@ Luna; GPT 6 Luna did R1, R2, R6 and R8).
 | Step | Change | Files | Tests (each fails without the change) | After | Model |
 |------|--------|-------|----------------------------------------|-------|-------|
 | A1 | Crate `context-telemetry`: `observe.rs`, `macros.rs` (`observe!`), `fields.rs`, `init.rs` (`LogConfig`, `filter_text`, `init`) (01 §2–§4, no move yet) | root `Cargo.toml` (members, default members), `context-telemetry/**` | 01 §6 unit tests | — | Sonnet 5.5 |
-| A2 | Rename to the terms of 04 §2 | `context-daemon/src/{session→graphs,host}/**`, `context-daemon/{README.md,tests/**}`, `tools/http/context-http/src/state/mod.rs`, users | move checks (§2) | — | GPT 6 Luna |
+| A2 | Rename to the terms of 04 §2 and 07 A2 | `context-daemon/src/{session→graphs,host}/**`, `context-daemon/{README.md,tests/**}`, `tools/http/context-http/{src/lib.rs,src/state/**,src/mcp/sessions.rs (doc),tests/common/mod.rs}`, `context-api/src/daemon/client/{auth,mod}.rs`, `tools/cli/context-cli/tests/guard.rs`, users | move checks (§2) | — | GPT 6 Luna |
 | D1 | Move the generic logging files from `context-trace` (01 §4) | `context-trace/src/logging/**`, `context-trace/Cargo.toml`, `context-telemetry/**` | move checks; `cargo test -p context-trace -p context-search -p context-insert -p context-read` green | A1 | Sonnet 5.5 |
 | A3 | Inputs in `context-api`; the daemon splits once and reads no files; resolution phase removed (04 §1) | `context-api/src/{input/**,util/split.rs,lib.rs}`, `tools/{cli/context-cli/src/input.rs,mcp/context-mcp/src/server/files.rs}`, `context-daemon/src/{ops/read*,graphs/run.rs,host/{work_context,admission,execute}.rs,work/**}`, removed tests | 04 §1 | A2 | Sonnet 5.5 |
 | B1 | `Reader`, `read_set`, `ReadEvent`; `read_observed`/`read_traced` removed (02) | `context-read/{Cargo.toml,README.md,src/**,tests/reader_behavior.rs,benches/**}` (the daemon's call is adapted minimally until C1) | 02 §3 | A1 | Sonnet 5.5 |
 | B2 | `context_search::lookup` (03 §1) | `context-search/src/{lib.rs,lookup.rs,tests/lookup.rs}`, `context-daemon/src/ops/search.rs` | 03 §1 | A2 | GPT 6 Luna |
-| B3 | Crates `context-render`, `context-format` (03 §2–§4) | root `Cargo.toml`, `context-render/**`, `context-format/**`, `context-daemon/src/{ascii_graph.rs,base64.rs,ops/**,store/file.rs}`, guard in `tools/cli/context-cli/tests/guard.rs`, READMEs | move checks; guard | A3, B2 | Sonnet 5.5 |
-| C1 | Thin `ops`: one `read_set` call, `RequestContext`, no signal parameters, guard (04 §3) | `context-daemon/src/{ops,graphs}/**`, `host/execute.rs`, `context-daemon/tests/guard.rs` | guard fails on today's code; read reports and event snapshots unchanged | A3, B1, B3 | Sonnet 5.5 |
+| B3 | Crates `context-render`, `context-format` (03 §2–§4, T15–T17) | root `Cargo.toml`, `context-render/**`, `context-format/**`, `context-daemon/src/{ascii_graph.rs,base64.rs,ops/{mod,text,info,search,render/**,export}.rs,store/file.rs}`, guard in `tools/cli/context-cli/tests/guard.rs`, READMEs | move checks; guard | A3, B2 | Sonnet 5.5 |
+| C1 | Thin `ops`: one `read_set` call, `RequestContext`, `ReadJob`, no signal parameters, `Graphs` no `Backend`, guard (04 §3, T19, T21) | `context-daemon/src/{ops,graphs}/**`, `host/{execute,read_progress}.rs`, `host/tests/**` (backend), `context-daemon/tests/guard.rs` | guard fails on today's code; read reports and event snapshots unchanged | A3, B1, B3 | Sonnet 5.5 |
 | C2 | `RequestProgress`; no host mutex on the signal path; `Arc<Models>`; `ReadEvent` in `work/reading.rs`; lock-order assertion (04 §4) | `context-daemon/src/{host,work}/**` | 04 §4 | C1 | GPT 6.2 Sol |
 | C3 | Queries during reads: tests and docs (04 §5) | `context-daemon/src/host/tests/concurrent.rs`, `context-read/src/tests/reader.rs`, `context-daemon/src/graphs/mod.rs` (doc) | 04 §5 (they document behaviour; a mutation that holds the graph's write lock for the whole read must fail the first) | C1 | GPT 6 Luna |
 | D2 | `context_telemetry::init` in every binary (01 §4) | `tools/{http/context-http,mcp/context-mcp,cli/context-cli}/src/main.rs`, `context-telemetry/tests/guard.rs` | guard: no `tracing_subscriber::fmt()` outside `context-telemetry` | D1 | GPT 6 Luna |
-| D3 | Spans and events after 01 §3, §5; no `println!` in libraries | files of 01 §5, `context-daemon/tests/telemetry.rs` | 01 §6 coverage test and guard | C2, D2 | Sonnet 5.5 |
+| D3 | Spans and events after 01 §3, §5; no `println!` in libraries; opt-in per-graph capture (T22) | files of 01 §5, `context-daemon/src/{logs/tracing_capture.rs,graphs/{config,exec}.rs}`, `tools/http/context-http/src/daemon/**` (`--capture`), `context-daemon/tests/telemetry.rs` | 01 §6 coverage test and guard | C2, D2 | Sonnet 5.5 |
 | D4 | Measurement events and debug JSON layer (05 §1, was 4.4) | `context-daemon/src/host/progress.rs`, `context-telemetry/src/init.rs`, `context-api/src/daemon/paths/**` | 05 §1 | D3 | GPT 6 Luna |
 | E1 | `progress` event: phase changes and timer (05 §2, was 5.1) | `context-api/src/event.rs`, `context-daemon/src/{host,work}/**`, `packages/context-types` | 05 §2 | D4 | GPT 6.2 Sol |
 | E2 | Clients on `ProgressView` (05 §3, was 5.2) | `context-api/src/{progress,display,daemon/connect/reach}/**`, `tools/cli/context-cli/src/progress/**`, `tools/mcp/context-mcp/src/server/progress.rs` | 05 §3 | E1 | Sonnet 5.5 |

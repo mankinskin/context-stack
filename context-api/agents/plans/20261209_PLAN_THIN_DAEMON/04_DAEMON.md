@@ -20,12 +20,19 @@ pub fn resolve_files(inputs: Vec<Input>, root: Option<&Path>) -> Result<Vec<Inpu
 /// Split text inputs into sequences (`name:line` labels as today).
 /// `Input::File` is `InvalidInput`: files are resolved by clients.
 pub fn split(inputs: Vec<Input>, split: Split) -> Result<Vec<Sequence>, ApiError>;
+
+/// The canonical form of `read`/`create` (T14): one `Input::Text` per
+/// sequence, `split: None`; the host applies it at admission.
+pub fn normalize(command: Command) -> Result<Command, ApiError>;
+
+/// A file's text, UTF-8 checked and labelled (the CLI; no root check).
+pub fn read_text(path: &Path, label: &str) -> Result<Input, ApiError>;
 ```
 
 | Change | Where |
 |--------|-------|
 | `resolve_files` takes over the path check (`check_file`) and UTF-8 check | from `context-daemon/src/ops/read.rs` l. 157–186; used by `tools/mcp/context-mcp/src/server/files.rs` (`read_files`, `read_file`) and `tools/cli/context-cli/src/input.rs` (`read_file`, `text_input`; directory walk and glob stay in the CLI) |
-| The host splits once at admission and builds `Work` from the sequences (exact chars per sequence); execution gets the sequences, not the inputs | `host/work_context.rs` (`input_file_sizes` removed), `host/admission.rs`, `host/execute.rs`; `graphs/run.rs` (`resolve_read_inputs` removed); direct users of `Graphs::execute` (tests, acceptance) split with the same function |
+| The host normalizes the command once at admission (`input::normalize`, T14), so `Work` counts exact chars per sequence; `Graphs::run` calls `input::split` (identity on the normalized form) | `host/work_context.rs` (`input_file_sizes` removed), `host/admission.rs`, `host/execute.rs`; `graphs/run.rs` (`resolve_read_inputs` removed); direct users of `Graphs::execute` (tests, acceptance) split with the same function |
 | Removed: file reading, splitting and resolution progress in the daemon | `ops/read.rs` (`resolve_inputs*`, `check_file`, `file_input_size`, `split_into`), `ops/read/resolution.rs`, `ops/read/resolution_tests.rs` |
 | Removed from the work model: `Kind::Resolve`, `Active::Resolving`, `ReadSignal::{Resolving, ResolutionProgress, Resolved}`, `ReadInputSize::FileByteUpperBound`, the save-size revision on `Resolved` (sizes are exact at admission) | `work/{model,transition,defaults}.rs`; tests `work/tests/{resolution,live_resolution}.rs`, `host/tests/resolution.rs`, `session/tests/resolution.rs` removed; `work/tests/new_graph.rs` adapted |
 
@@ -86,14 +93,14 @@ pub(crate) fn read(
 }
 ```
 
-- `search.rs`: `context_search::lookup` + mapping to `SearchOutcome`;
-  views through `context-render`.
-- `info.rs`: mapping (validation already calls `context-trace`).
-- render/export/import: calls into `context-render` / `context-format`.
+- `search.rs`, `info.rs`, render/export/import: one call each into
+  `context-search`/`context-render`/`context-format` (B3 already moved
+  them; T16).
 - `ReadSignal`, `SignalSink`, `Emitter`, the `signals`/`observed`
   parameters of `graphs/{run,read,exec}.rs` are removed; the request's
-  observer is passed once, in a `RequestContext { progress, steps }`
-  struct.
+  observer is passed once, in `RequestContext { observer: &dyn
+  Observer<RequestEvent> }` (T21); reads take a `ReadJob`. `impl Backend
+  for Graphs` is removed (T19). Site-by-site list: 07 C1.
 - Guard (`context-daemon/tests/guard.rs`): `src/` contains none of
   `read_observed`, `read_traced`, `read_steps`, `find_ancestor`,
   `insert_match`, `split_each`, `to_interchange`, `from_interchange`,
@@ -130,6 +137,7 @@ impl Observer<ReadEvent> for RequestProgress {
 | Change | Where |
 |--------|-------|
 | `Running::work_tracker` → `Running::progress: RequestProgress` | `host/state.rs`, users in `host/**` |
+| `WorkTracker` → `work/tracker.rs` (pure, T18); `Inner::with_running` and its 13 calls removed: admission returns `Admitted { run, progress }` | `host/{work_tracker,state,execute,leases,admission,guards}.rs` |
 | Signal path without the host mutex; no `changed.notify_all()` per signal (waiters poll `HostTiming::poll`; E1 adds the timer) | `host/execute.rs` `observer` (l. 166) removed |
 | `State::models: HashMap<ModelKey, Arc<Models>>`; admission clones the `Arc`; training uses `Arc::make_mut` | `host/{state,admission,guards,lifecycle,list}.rs` |
 | `work/reading.rs` consumes `ReadEvent` (`Set` → items, `Sequence` → item start, `Step` → chars of the item, `Done` → item end); `ReadSignal::{Items, Item, Chars}` removed; `Created` and `Saving` become `Event` variants | `work/{transition,reading}.rs`, `work/tests/**` |

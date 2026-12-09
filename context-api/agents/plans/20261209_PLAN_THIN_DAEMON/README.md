@@ -1,7 +1,7 @@
 # Plan: thin daemon, read-set API, unified telemetry
 
-**Date:** 2026-12-09 · **Status:** 📝 planned; decisions taken except the
-review items in §8 ·
+**Date:** 2026-12-09 · **Status:** 📝 planned; all decisions locked
+(T1–T22, Q1–Q4 accepted 2026-12-09; Q5 default taken, see §8) ·
 **Continues:** [20261207_PLAN_DAEMON_REDESIGN](../20261207_PLAN_DAEMON_REDESIGN/README.md)
 (Phases 1–4.3 done); its open step 4.4 and Phase 5 move to
 [05_PROGRESS_EVENT.md](05_PROGRESS_EVENT.md) and are sequenced with this
@@ -16,6 +16,7 @@ plan's steps.
 | [04_DAEMON.md](04_DAEMON.md) | Inputs in `context-api`; terms and ownership; thin `ops`; request-local progress; queries during reads |
 | [05_PROGRESS_EVENT.md](05_PROGRESS_EVENT.md) | Extracted from the redesign: measurement records (4.4) and the `progress` event (5.1–5.4), adapted |
 | [06_STEPS.md](06_STEPS.md) | Steps with files, tests, models; verification; delegation; results |
+| [07_WALKTHROUGH.md](07_WALKTHROUGH.md) | Per step: exact work sites, target shape with examples, removals, clean-up rules |
 
 ## 1. Goal
 
@@ -56,6 +57,10 @@ plan's steps.
 | F6 | Every reader signal takes the host mutex (`with_running`) and wakes all waiters. | `host/execute.rs` l. 166–186, `host/state.rs` l. 377 |
 | F7 | Progress plumbing is threaded through signatures: `signals: Option<&SignalSink>`, `observed`, `steps: bool`. | `session/run.rs` l. 35, `session/read.rs` l. 43, 62, `ops/read.rs` l. 87 |
 | F8 | Logging is not unified: 0 events in `context-search`/`-insert`/`-read`/`context-cli`, 2 in `context-daemon`, 3 in `context-api`; subscribers are built separately in two binaries; the generic logging tools sit in the graph foundation `context-trace`, which `context-api` and the clients may not depend on (redesign D1). | `rg` counts (01 §1); `tools/http/context-http/src/main.rs` l. 66–90, `tools/mcp/context-mcp/src/main.rs` l. 76; `context-trace/src/logging/` |
+| F9 | The per-graph trace capture is orphaned: `capture_traced` has no caller, so `<graph>.ctx.logs/` stays empty and the log commands query nothing. | `context-daemon/src/logs/tracing_capture.rs`; `rg capture_traced` |
+| F10 | `Session` implements `Backend`, so code can execute requests without admission (only tests do). | `context-daemon/src/session/backend.rs` |
+| F11 | The host lock is on the progress path beyond reader signals: 13 `with_running` calls update the tracker (load, fixed phases, save). | `host/execute.rs` (11), `host/leases.rs` (2), `host/state.rs` l. 377 |
+| F12 | File reading is implemented three times (daemon, MCP, CLI), each with its own UTF-8 and path checks. | `ops/read.rs` l. 157–186, `context-mcp/src/server/files.rs` l. 98–121, `context-cli/src/input.rs` l. 131–150 |
 
 ## 3. Decisions
 
@@ -74,6 +79,15 @@ plan's steps.
 | T11 | Crate `context-telemetry` at the bottom (no graph crates): `init` for every binary, conventions, macros, observers, the capture layer. Generic files of `context-trace/src/logging/` move there with re-exports at the old paths (01 §4). |
 | T12 | Measurement records (old 4.4) are tracing events of target `context::measure`, written by a debug-only JSON layer to `measurements.jsonl` (05 §1). |
 | T13 | Protocol version 1 and redesign D20 (all binaries the same build) continue. Wire names are not renamed. |
+| T14 | The host normalizes `read`/`create` at admission with `context_api::input::normalize` (one `Input::Text` per sequence, `split: None`), so `Work` has exact chars; `Graphs` still calls `split`, which is the identity on the normalized form (07 A3). |
+| T15 | `context_render::GraphView { name, graph, inputs }` replaces the daemon's `View`; presentation needs only the input records, not `GraphMeta` (07 B3). |
+| T16 | All presentation of graph objects as protocol types lives in `context-render`: `info` (vertex, parents, inputs, validation report) and the search result (`search_result` from a `Lookup`) (07 B3). |
+| T17 | `context-format` may depend on `context-render` (gate, corpus text); never the reverse. `GraphMeta` lives in `context-format`. |
+| T18 | `WorkTracker` moves to `work/tracker.rs` (pure, `now` passed in); `host/progress.rs` adds only the lock and the clock (07 C2). |
+| T19 | `Graphs` is not a `Backend`; every request goes through `Host` (admission, synchronization). Tests use `Host::backend(Caller::Anonymous)` (F10). |
+| T20 | `context_telemetry::map(observer, f)` adapts event types (algorithm event → request event) without closures at call sites. |
+| T21 | `graphs` reports through `RequestContext { observer: &dyn Observer<RequestEvent> }` with `RequestEvent { Created, Read(ReadEvent), Saving }`; reads take a `ReadJob` struct, not parameter lists (07 C1). |
+| T22 | Per-graph trace capture (F9) is wired in D3 as an opt-in (`GraphsConfig::capture`, `context-http daemon run --capture`), default off (Q5). |
 
 ## 4. Target architecture
 
@@ -153,19 +167,19 @@ per-step files in [06_STEPS.md](06_STEPS.md).
 | Observer traits, combinators, `observe!`, field names, log init, capture layer | `context-telemetry` |
 | Reading sequences and sets; reader events | `context-read` (`Reader`, `ReadEvent`) |
 | Search classification | `context-search` (`lookup`) |
-| Labels, token text, render formats, size gate, path view | `context-render` |
+| Labels, token text, render formats, size gate, path view, vertex info, search result | `context-render` (`GraphView`) |
 | `.ctx` codec, `GraphMeta`, interchange documents, base64 | `context-format` |
-| File inputs and splitting | `context-api` (`input`) |
+| File inputs, splitting, normalization | `context-api` (`input`) |
 | Time and progress text | `context-api` (`display`, redesign 02 §7) |
 | Work estimates, request progress | `context-daemon` (`work`, `host/progress.rs`) |
 
-## 8. Review items
+## 8. Decisions of the review (locked 2026-12-09)
 
-Defaults are chosen so work can start; each can be changed before its step.
-
-| # | Question | Default | Step |
-|---|----------|---------|------|
-| Q1 | Crate names | `context-telemetry`, `context-render`, `context-format` | A1, B3 |
-| Q2 | Who applies `split`? | the daemon, with `context_api::input::split`; the protocol keeps `split` (one place, plain HTTP clients keep working, admission sees exact sizes). Alternative: clients split and the protocol drops `split`. | A3 |
-| Q3 | A set read in another order does not match the oracle | record the scenarios as a finding (ignored test naming them), do not change the reader in B1; a reader fix gets its own `context-read` plan | B1 |
-| Q4 | Sessions per tenant | one `TenantSession` per tenant; several per tenant (e.g. one per MCP chat) would be a later protocol change | A2 |
+| # | Question | Decision | Step |
+|---|----------|----------|------|
+| Q1 | Crate names | ✅ `context-telemetry`, `context-render`, `context-format` | A1, B3 |
+| Q2 | Who applies `split`? | ✅ the daemon, at admission, with `context_api::input::normalize`/`split`; the protocol keeps `split` | A3 |
+| Q3 | A set read in another order does not match the oracle | ✅ record the scenarios (ignored test naming them), no reader change in B1; a fix gets its own `context-read` plan | B1 |
+| Q4 | Sessions per tenant | ✅ one `TenantSession` per tenant; each MCP session already registers its own tenant | A2 |
+| Q5 | Per-graph trace capture (F9) | default taken: wire it as an opt-in in D3 (T22); alternative: delete `tracing_capture.rs` and the log commands. Can be changed until D3 starts. | D3 |
+| — | Models | ✅ GPT 6.2 Sol, Claude Sonnet 5.5, GPT 6 Luna (no GPT 6.2 Luna) | all |

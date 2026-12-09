@@ -26,8 +26,8 @@ impl Lookup {
 pub fn lookup<G: GraphRead + ?Sized>(graph: &G, query: &str) -> Result<Lookup, SearchError>;
 ```
 
-The daemon keeps only the mapping `Lookup` → `SearchOutcome` plus the
-views (`path`, `parents`), which call `context-render`.
+The daemon keeps no search code: the mapping `Lookup` → `SearchResult`
+(outcome, path, parents) moves to `context-render` in B3 (T16).
 
 Tests (`context-search/src/tests/lookup.rs`, on v3 fixtures): one case per
 variant — unknown char (`NotFound { unknown: ['z'] }`), empty query
@@ -45,6 +45,9 @@ Presentation of graph objects as protocol types and text.
 | `ops/render/mod.rs`, `ops/render/tests.rs` | `render/mod.rs`, `render/tests.rs` (formats ascii, dot, mermaid, json; `check_gate`, `subgraph`) |
 | `ops/text.rs` | `text.rs` (`token_info`, `span_info`, `text`, `width`, `label_width`, `resolve_vertex`, `DEFAULT_LIMIT`, `DEFAULT_LABEL_WIDTH`) |
 | `ops/search.rs` `path_info` (l. 198) | `path.rs` |
+| `ops/search.rs` `search`, `Found::outcome` (after B2: `outcome`) | `search.rs` (`search_result(view, &Lookup, SearchView, &Limits)`, T16) |
+| `ops/info.rs` (`inputs`, `parents`, `vertex`, `validate`) | `info.rs` (T16) |
+| `ops/mod.rs` `View { name, graph, meta }` | `GraphView { name, graph, inputs: &[InputRecord] }` (T15) |
 
 Dependencies: `context-trace`, `context-search` (`Response` for the path
 view), `context-api` (protocol types, `ApiError`), `ascii_dag`. The
