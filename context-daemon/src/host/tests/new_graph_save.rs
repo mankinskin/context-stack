@@ -14,7 +14,7 @@ fn file_growth_while_queued_refines_new_graph_save_estimate() {
     for create in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("input");
-        std::fs::write(&path, "x".repeat(100)).unwrap();
+        std::fs::write(&path, "x\n".repeat(50)).unwrap();
         let mut config = SessionConfig::new(dir.path());
         config.allow_fs = Some(dir.path().to_path_buf());
         let host = Host::new(config, HostConfig::this_process());
@@ -31,14 +31,14 @@ fn file_growth_while_queued_refines_new_graph_save_estimate() {
             Command::Create {
                 graph: "g".into(),
                 inputs,
-                split: Split::None,
+                split: Split::Lines,
                 overwrite: false,
             }
         } else {
             Command::Read {
                 graph: "g".into(),
                 inputs,
-                split: Split::None,
+                split: Split::Lines,
                 create: true,
                 save: SavePolicy::Now,
                 steps: false,
@@ -94,7 +94,7 @@ fn file_growth_while_queued_refines_new_graph_save_estimate() {
                     .unwrap();
                 ticket.work.phases()[save_index(&ticket.work)].sample_size()
             };
-            std::fs::write(&path, "x".repeat(200)).unwrap();
+            std::fs::write(&path, "x\n".repeat(100)).unwrap();
             drop(blocker);
             stepper.next();
             let actual = {
