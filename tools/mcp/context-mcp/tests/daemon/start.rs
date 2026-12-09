@@ -95,8 +95,19 @@ fn there_is_no_daemon_subcommand_and_no_dependency_on_context_http() {
     assert!(output.stdout.is_empty());
 
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    // Workspace feature unification (.cargo/config.toml) makes `cargo tree`
+    // print every member as a root; resolve only the selected package.
     let tree = std::process::Command::new(cargo)
-        .args(["tree", "-p", "context-mcp", "-e", "normal", "--offline"])
+        .args([
+            "tree",
+            "-p",
+            "context-mcp",
+            "-e",
+            "normal",
+            "--offline",
+            "--config",
+            "resolver.feature-unification=\"selected\"",
+        ])
         .output()
         .unwrap();
     let tree = String::from_utf8_lossy(&tree.stdout);
