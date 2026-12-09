@@ -237,31 +237,21 @@ impl Inner {
         }
         self.ensure_loaded(Some(tenant), &key, run, None, opts)?;
         guard.loaded = Some(self.session.is_open(&key.location));
-        if let Some(running) = self
-            .lock()
-            .graphs
-            .get_mut(&key.location.path)
-            .and_then(|graph| graph.run_mut(run))
-        {
+        self.with_running(&key, run, |running| {
             running
                 .work_tracker
                 .enter_phase(Phase::Running, self.clock.now());
-        }
+        });
         let opened_at = self.clock.now();
         let (ttl_ms, capped) = self.grant(tenant, &key, ttl_ms)?;
         guard.success = true;
-        if let Some(running) = self
-            .lock()
-            .graphs
-            .get_mut(&key.location.path)
-            .and_then(|graph| graph.run_mut(run))
-        {
+        self.with_running(&key, run, |running| {
             running.work_tracker.record_phase(
                 Kind::Open,
                 1.0,
                 self.clock.now().saturating_duration_since(opened_at),
             );
-        }
+        });
         guard.rollback = false;
         Ok(ControlReply::Lease {
             graph: key.location.name,

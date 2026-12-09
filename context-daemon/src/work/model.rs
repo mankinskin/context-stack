@@ -65,14 +65,20 @@ pub(crate) enum ReadInputSize {
     FileByteUpperBound(u64),
 }
 
+impl ReadInputSize {
+    pub(crate) fn units(&self) -> f64 {
+        match self {
+            Self::Chars(chars) => *chars,
+            Self::FileByteUpperBound(bytes) => *bytes as f64,
+        }
+    }
+}
+
 impl WorkSize {
     fn units(&self, prior: f64) -> f64 {
         match self {
             Self::Exact(value) => value.max(0.0),
-            Self::ReadInputs(values) => values.iter().map(|size| match size {
-                ReadInputSize::Chars(chars) => *chars,
-                ReadInputSize::FileByteUpperBound(bytes) => *bytes as f64,
-            }).sum(),
+            Self::ReadInputs(values) => values.iter().map(ReadInputSize::units).sum(),
             Self::ResolveInputs(suffix) => suffix.first().copied().unwrap_or(0.0),
             Self::NewGraphSave(bytes) => super::new_graph::estimate(*bytes),
             Self::DefaultPrior(count) => prior * count,
@@ -89,8 +95,7 @@ pub(crate) struct PhaseWork {
 
 impl PhaseWork {
     pub(crate) fn sample_size(&self) -> f64 {
-        let (_, _, prior) = defaults::parameters(self.kind);
-        self.size.units(prior)
+        self.size.units(defaults::parameters(self.kind).reference)
     }
 
     pub(crate) fn resolution_total(&self, input: usize, completed: u64, size: u64) -> f64 {
@@ -131,35 +136,16 @@ impl Models {
     }
 
     pub(crate) fn curve(&self, kind: Kind) -> CostCurve {
-        self.curves.get(&kind).cloned().unwrap_or_else(|| {
-            let (c, p, _) = defaults::parameters(kind);
-            CostCurve::new(
-                c,
-                p,
-                if kind == Kind::Read {
-                    (1.0, 3.5)
-                } else {
-                    (0.0, 3.5)
-                },
-            )
-        })
+        self.curves
+            .get(&kind)
+            .cloned()
+            .unwrap_or_else(|| defaults::parameters(kind).curve())
     }
 
     pub(crate) fn observe(&mut self, kind: Kind, size: f64, seconds: f64) {
-        let (c, p, _) = defaults::parameters(kind);
         self.curves
             .entry(kind)
-            .or_insert_with(|| {
-                CostCurve::new(
-                    c,
-                    p,
-                    if kind == Kind::Read {
-                        (1.0, 3.5)
-                    } else {
-                        (0.0, 3.5)
-                    },
-                )
-            })
+            .or_insert_with(|| defaults::parameters(kind).curve())
             .observe(size, seconds);
     }
 
@@ -168,22 +154,33 @@ impl Models {
     }
 
     pub(crate) fn predict_phase(&self, phase: &PhaseWork) -> f64 {
-        let (_, _, prior) = defaults::parameters(phase.kind);
+        let prior = defaults::parameters(phase.kind).reference;
         if phase.kind == Kind::Read {
             if let WorkSize::ReadInputs(sizes) = &phase.size {
                 let curve = self.curve(Kind::Read);
-                return sizes.iter().map(|size| {
-                    let units = match size {
-                        ReadInputSize::Chars(chars) => *chars,
-                        ReadInputSize::FileByteUpperBound(bytes) => *bytes as f64,
-                    };
-                    curve.predict(units)
-                }).sum();
+                return sizes
+                    .iter()
+                    .map(|size| curve.predict(size.units()))
+                    .sum();
             }
         }
         let units = phase.size.units(prior);
         self.curve(phase.kind).predict(units)
     }
+}
+
+pub(crate) fn needs_loaded_graph(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Search { .. }
+            | Command::Vertex { .. }
+            | Command::Inputs { .. }
+            | Command::Validate { .. }
+            | Command::Render { .. }
+            | Command::Export { .. }
+            | Command::Read { .. }
+            | Command::Save { .. }
+    )
 }
 
 impl Work {
@@ -238,17 +235,7 @@ impl Work {
 
     pub(crate) fn for_command_with_context(command: &Command, context: WorkContext) -> Self {
         let mut phases = Vec::new();
-        let needs_load = matches!(
-            command,
-            Command::Search { .. }
-                | Command::Vertex { .. }
-                | Command::Inputs { .. }
-                | Command::Validate { .. }
-                | Command::Render { .. }
-                | Command::Export { .. }
-                | Command::Read { .. }
-                | Command::Save { .. }
-        );
+        let needs_load = needs_loaded_graph(command);
         if needs_load
             && !context.graph_loaded
             && let Some(bytes) = context.graph_bytes

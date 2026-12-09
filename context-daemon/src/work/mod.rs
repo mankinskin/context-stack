@@ -7,14 +7,15 @@ mod new_graph;
 mod tracker;
 
 pub(crate) use curve::CostCurve;
-pub(crate) use model::{Kind, Models, Phase, Work, WorkContext};
+pub(crate) use model::{
+    Kind,
+    Models,
+    Phase,
+    Work,
+    WorkContext,
+    needs_loaded_graph,
+};
 pub(crate) use tracker::WorkTracker;
 
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod resolution_tests;
-#[cfg(test)]
-mod live_resolution_tests;
-#[cfg(test)]
-mod new_graph_tests;

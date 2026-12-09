@@ -1,10 +1,19 @@
 use std::time::{Duration, Instant};
 
-use super::{Kind, Models, Work, WorkContext, WorkTracker};
+use super::super::{
+    Kind,
+    Models,
+    Work,
+    WorkContext,
+    WorkTracker,
+};
 use crate::ops::read::ReadSignal;
 use context_api::{
     command::Command,
-    types::{Input, SavePolicy},
+    types::{
+        Input,
+        SavePolicy,
+    },
 };
 
 #[test]

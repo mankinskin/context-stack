@@ -15,6 +15,7 @@ use std::{
 };
 
 use super::{
+    Inner,
     TenantId,
     clock::HostTiming,
     cost::{
@@ -376,6 +377,22 @@ impl State {
     pub(super) fn next_id(&mut self) -> u64 {
         self.next_id += 1;
         self.next_id
+    }
+}
+
+impl Inner {
+    pub(super) fn with_running<R>(
+        &self,
+        key: &GraphKey,
+        run: u64,
+        f: impl FnOnce(&mut Running) -> R,
+    ) -> Option<R> {
+        let mut state = self.lock();
+        state
+            .graphs
+            .get_mut(&key.location.path)
+            .and_then(|graph| graph.run_mut(run))
+            .map(f)
     }
 }
 

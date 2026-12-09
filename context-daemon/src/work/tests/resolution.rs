@@ -2,10 +2,20 @@ use std::time::{Duration, Instant};
 
 use context_api::{
     command::Command,
-    types::{Input, SavePolicy},
+    types::{
+        Input,
+        SavePolicy,
+    },
 };
 
-use super::{Kind, Models, Phase, Work, WorkContext, WorkTracker};
+use super::super::{
+    Kind,
+    Models,
+    Phase,
+    Work,
+    WorkContext,
+    WorkTracker,
+};
 use crate::ops::read::ReadSignal;
 
 fn command(create: bool, inputs: Vec<Input>) -> Command {

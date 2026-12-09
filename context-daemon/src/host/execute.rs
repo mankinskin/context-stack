@@ -67,6 +67,7 @@ use crate::work::{
     Kind,
     Phase,
     Work,
+    needs_loaded_graph,
 };
 
 impl Host {
@@ -175,20 +176,21 @@ impl Inner {
         request: Option<u64>,
     ) -> SignalSink {
         let inner = self.clone();
+        let key = key.clone();
         let path = key.location.path.clone();
         let progress = Mutex::new(ReadProgress::new(key.location.name.clone(), request));
         Arc::new(move |signal: &ReadSignal| {
             let now = inner.clock.now();
             {
-                let mut state = inner.lock();
-                let State { models, graphs, .. } = &mut *state;
-                let models = models.entry(path.clone()).or_default();
-                if let Some(running) = graphs.get_mut(&path).and_then(|graph| graph.run_mut(run)) {
-                    running.work_tracker.signal(signal, now, models);
+                inner.lock().models.entry(path.clone()).or_default();
+                inner.with_running(&key, run, |running| {
+                    running
+                        .work_tracker
+                        .signal(signal, now, &mut crate::work::Models::default());
                     if matches!(signal, ReadSignal::Saving) {
                         running.saving_at.get_or_insert(now);
                     }
-                }
+                });
             }
             let Some(event) = lock(&progress).update(signal) else {
                 inner.changed.notify_all();
@@ -197,13 +199,11 @@ impl Inner {
             let event = &event;
             inner.deliver(tenant, on_event.as_ref(), event);
             if let Event::ReadProgress { .. } = event {
-                let mut state = inner.lock();
-                if let Some(running) = state.graphs.get_mut(&path).and_then(|graph| graph.run_mut(run)) {
+                inner.with_running(&key, run, |running| {
                     if let Some(tracker) = &mut running.tracker {
                         tracker.update(event, now);
                     }
-                }
-                drop(state);
+                });
                 inner.changed.notify_all();
             }
         })
@@ -264,17 +264,7 @@ impl Inner {
                 saved,
             })));
         }
-        let needs_load = matches!(
-            request.command,
-            Command::Search { .. }
-                | Command::Vertex { .. }
-                | Command::Inputs { .. }
-                | Command::Validate { .. }
-                | Command::Render { .. }
-                | Command::Export { .. }
-                | Command::Read { .. }
-                | Command::Save { .. }
-        );
+        let needs_load = needs_loaded_graph(&request.command);
         if access == Access::Query {
             let run = self.admit_query(
                 tenant,
@@ -288,16 +278,11 @@ impl Inner {
             if needs_load {
                 self.ensure_loaded(tenant, &key, run, id, opts)?;
             }
-            if let Some(running) = self
-                .lock()
-                .graphs
-                .get_mut(&key.location.path)
-                .and_then(|graph| graph.run_mut(run))
-            {
+            self.with_running(&key, run, |running| {
                 running
                     .work_tracker
                     .enter_phase(Phase::Running, self.clock.now());
-            }
+            });
             let operation_started = self.clock.now();
             let response = self.session.execute(request);
             guard.success = response.is_ok();
@@ -307,19 +292,16 @@ impl Inner {
                     .phases
                     .iter()
                     .find(|phase| phase.phase == Phase::Running)
-                && let Some(running) = self
-                    .lock()
-                    .graphs
-                    .get_mut(&key.location.path)
-                    .and_then(|graph| graph.run_mut(run))
             {
-                running.work_tracker.record_phase(
-                    phase.kind,
-                    phase.sample_size(),
-                    self.clock
-                        .now()
-                        .saturating_duration_since(operation_started),
-                );
+                self.with_running(&key, run, |running| {
+                    running.work_tracker.record_phase(
+                        phase.kind,
+                        phase.sample_size(),
+                        self.clock
+                            .now()
+                            .saturating_duration_since(operation_started),
+                    );
+                });
             }
             return Ok(response);
         }
@@ -338,17 +320,16 @@ impl Inner {
         let mut guard = RunGuard::new(self, &key, run, tenant);
         if matches!(&request.command, Command::Read { create: true, .. }) {
             let bytes = super::work_context::graph_bytes(&key)?;
-            let mut state = self.lock();
-            let graph = state
+            let loaded = self
+                .lock()
                 .graphs
-                .get_mut(&key.location.path)
-                .expect("an admitted graph");
-            let loaded = graph.loaded;
-            graph
-                .run_mut(run)
-                .expect("an admitted run")
-                .work_tracker
-                .reconcile_read_create(loaded, bytes);
+                .get(&key.location.path)
+                .expect("an admitted graph")
+                .loaded;
+            self.with_running(&key, run, |running| {
+                running.work_tracker.reconcile_read_create(loaded, bytes);
+            })
+            .expect("an admitted run");
         }
         if let Some(tenant) = tenant {
             let mut state = self.lock();
@@ -362,16 +343,11 @@ impl Inner {
             self.ensure_loaded(tenant, &key, run, id, opts)?;
         }
         if matches!(&request.command, Command::Save { .. }) {
-            if let Some(running) = self
-                .lock()
-                .graphs
-                .get_mut(&key.location.path)
-                .and_then(|graph| graph.run_mut(run))
-            {
+            self.with_running(&key, run, |running| {
                 running
                     .work_tracker
                     .enter_phase(Phase::Saving, self.clock.now());
-            }
+            });
         }
         let delete = matches!(request.command, Command::Delete { .. });
         let observer = self.observer(&key, run, tenant, opts.on_event.clone(), id);
@@ -385,12 +361,7 @@ impl Inner {
                 .find(|phase| phase.phase == Phase::Running)
             {
                 if !matches!(phase.kind, Kind::Create | Kind::ReadCreate) {
-                    if let Some(running) = self
-                        .lock()
-                        .graphs
-                        .get_mut(&key.location.path)
-                        .and_then(|graph| graph.run_mut(run))
-                    {
+                    self.with_running(&key, run, |running| {
                         running.work_tracker.record_phase(
                             phase.kind,
                             phase.sample_size(),
@@ -398,7 +369,7 @@ impl Inner {
                                 .now()
                                 .saturating_duration_since(operation_started),
                         );
-                    }
+                    });
                 }
             }
         }
@@ -444,16 +415,11 @@ impl Inner {
         )?;
         let mut guard = RunGuard::new(self, key, run, tenant);
         if save {
-            if let Some(running) = self
-                .lock()
-                .graphs
-                .get_mut(&key.location.path)
-                .and_then(|graph| graph.run_mut(run))
-            {
+            self.with_running(key, run, |running| {
                 running
                     .work_tracker
                     .enter_phase(Phase::Saving, self.clock.now());
-            }
+            });
         }
         let start = self.clock.now();
         let result = self.session.unload(&key.reference, save);
@@ -463,16 +429,12 @@ impl Inner {
             guard.success = true;
             guard.removed = true;
             guard.saved = saved.as_ref().map(|saved| (elapsed, saved.bytes));
-            if !save
-                && let Some(running) = self
-                    .lock()
-                    .graphs
-                    .get_mut(&key.location.path)
-                    .and_then(|graph| graph.run_mut(run))
-            {
-                running
-                    .work_tracker
-                    .record_phase(Kind::Close, 1.0, elapsed);
+            if !save {
+                self.with_running(key, run, |running| {
+                    running
+                        .work_tracker
+                        .record_phase(Kind::Close, 1.0, elapsed);
+                });
             }
         }
         result

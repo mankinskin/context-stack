@@ -1,4 +1,7 @@
-use super::Kind;
+use super::{
+    CostCurve,
+    Kind,
+};
 
 /// Rough bootstrap parameters from phase measurements; see the step 4.2
 /// results for boundaries, units, holdouts, and limitations. The unknown-size
@@ -6,7 +9,20 @@ use super::Kind;
 /// The live per-item tracker stayed within 82% relative error while at least
 /// one second remained, and within one second absolute near completion; this
 /// is a fixture bound, not a guarantee for future reads.
-pub(super) fn parameters(kind: Kind) -> (f64, f64, f64) {
+pub(super) struct Defaults {
+    pub(super) c: f64,
+    pub(super) p: f64,
+    pub(super) bounds: (f64, f64),
+    pub(super) reference: f64,
+}
+
+impl Defaults {
+    pub(super) fn curve(&self) -> CostCurve {
+        CostCurve::new(self.c, self.p, self.bounds)
+    }
+}
+
+pub(super) fn parameters(kind: Kind) -> Defaults {
     let (c, p): (f64, f64) = match kind {
         Kind::Validate => (4.88785e-7, 0.88008),
         Kind::Export => (5.24170e-7, 0.91102),
@@ -44,7 +60,16 @@ pub(super) fn parameters(kind: Kind) -> (f64, f64, f64) {
         Kind::List => 100.0,
         _ => 1.0,
     };
-    (c, p, reference_workload_size)
+    Defaults {
+        c,
+        p,
+        bounds: if kind == Kind::Read {
+            (1.0, 3.5)
+        } else {
+            (0.0, 3.5)
+        },
+        reference: reference_workload_size,
+    }
 }
 
 #[cfg(test)]
