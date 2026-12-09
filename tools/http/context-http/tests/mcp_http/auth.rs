@@ -140,8 +140,9 @@ async fn the_session_id_is_not_a_credential_and_the_log_holds_no_secret() {
     };
     let sock = Sock(process.store.join(".daemon.sock"));
     let start = Instant::now();
-    while sock.0.metadata().is_err() {
-        assert!(start.elapsed() < WAIT, "socket never appeared");
+    // The socket file exists from `bind`, before the daemon listens.
+    while UnixStream::connect(&sock.0).await.is_err() {
+        assert!(start.elapsed() < WAIT, "socket never accepted");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     let (status, reply) = sock.send("POST", "/v1/daemon/listen", json!({ "addr": "127.0.0.1:0" })).await;
