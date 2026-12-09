@@ -9,11 +9,9 @@ use super::model::{
     load_phase,
 };
 
-// Provisional bootstrap: split-none fixture graphs with 147–9,408 request
-// bytes gave 17.2038 saved bytes per input byte; holdout errors reached 282%.
-// The 211-byte empty-input floor is unmeasured and not a size bound.
-const SAVE_BYTES_PER_INPUT_BYTE: f64 = 17.2038;
-const EMPTY_GRAPH_BYTES: f64 = 211.0;
+// Rough bootstrap from oracle fixtures in a debug build; see 03 §5; not a calibration.
+const SAVE_BYTES_PER_INPUT_BYTE: f64 = 17.0;
+const EMPTY_GRAPH_BYTES: f64 = 210.0;
 
 pub(super) fn estimate(input_bytes: f64) -> f64 {
     (input_bytes * SAVE_BYTES_PER_INPUT_BYTE)

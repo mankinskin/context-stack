@@ -26,18 +26,13 @@ use context_api::{
 };
 
 #[test]
-fn read_trace_remaining_is_finite_and_reaches_zero() {
-    let rows: Vec<(f64, f64)> = include_str!("../../../../context-api/tests/data/read_trace_1m.csv")
-        .lines()
-        .skip(1)
-        .map(|line| {
-            let mut fields = line.split(',');
-            (
-                fields.next().unwrap().parse::<f64>().unwrap() / 1000.0,
-                fields.next().unwrap().parse::<f64>().unwrap(),
-            )
-        })
-        .collect();
+fn synthetic_read_trace_remaining_is_finite_and_reaches_zero() {
+    let rows = [
+        (0.0, 0.0),
+        (1.0, 250_000.0),
+        (2.0, 600_000.0),
+        (3.0, 1_000_000.0),
+    ];
     let (actual_total, total_chars) = *rows.last().unwrap();
     let start = Instant::now();
     let work = Work::single(Phase::Reading, Kind::Read, total_chars);

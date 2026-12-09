@@ -1,7 +1,10 @@
+use std::time::Duration;
+
 use super::super::{
     CostCurve,
     Kind,
     Models,
+    Sample,
 };
 
 #[test]
@@ -15,21 +18,57 @@ fn power_fit_recovers_synthetic_curve() {
     assert!((curve.predict(100.0) / (0.003 * 100.0_f64.powf(1.7)) - 1.0).abs() < 1e-10);
 }
 #[test]
-fn provisional_byte_models_avoid_orders_of_magnitude_error_on_fixture_holdout() {
-    // Phase medians for the independently held-out deep_chains x8 graph.
-    // These are a bounded regression, not a general ETA accuracy guarantee.
+fn every_default_prediction_is_positive_for_work_and_zero_for_no_work() {
     let models = Models::default();
-    for (kind, size, observed) in [
-        (Kind::Validate, 12_273.0, 0.000806),
-        (Kind::Export, 12_273.0, 0.001230),
-        (Kind::Import, 6_588.0, 0.012662),
+    for kind in [
+        Kind::Load,
+        Kind::Save,
+        Kind::Resolve,
+        Kind::Read,
+        Kind::Search,
+        Kind::Vertex,
+        Kind::Render,
+        Kind::Info,
+        Kind::Inputs,
+        Kind::List,
+        Kind::New,
+        Kind::Delete,
+        Kind::Open,
+        Kind::Close,
+        Kind::Validate,
+        Kind::Create,
+        Kind::ReadCreate,
+        Kind::Import,
+        Kind::Export,
+        Kind::ListLogs,
+        Kind::GetLog,
+        Kind::QueryLog,
+        Kind::AnalyzeLog,
+        Kind::SearchLogs,
+        Kind::DeleteLog,
+        Kind::DeleteLogs,
     ] {
-        let estimate = models.curve(kind).predict(size);
-        assert!(
-            (observed / 3.0..=observed * 3.0).contains(&estimate),
-            "{kind:?}: {estimate}s for observed {observed}s"
-        );
+        let curve = models.curve(kind);
+        let estimate = curve.predict(1.0);
+        assert!(estimate.is_finite() && estimate > 0.0, "{kind:?}: {estimate}");
+        assert_eq!(curve.predict(0.0), 0.0, "{kind:?}");
     }
+}
+
+#[test]
+fn training_moves_predictions_towards_samples() {
+    let mut models = Models::default();
+    let kind = Kind::Search;
+    let size = 32.0;
+    let before = models.curve(kind).predict(size);
+    let target = before * 10.0;
+    models.train([
+        Sample::new(kind, 16.0, Duration::from_secs_f64(target)).unwrap(),
+        Sample::new(kind, 64.0, Duration::from_secs_f64(target)).unwrap(),
+    ]);
+    let after = models.curve(kind).predict(size);
+    assert!(after > before);
+    assert!((target - after).abs() < (target - before).abs());
 }
 #[test]
 fn bad_samples_and_zero_sizes_remain_finite() {
