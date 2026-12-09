@@ -18,6 +18,7 @@ context-api = { path = "../context-api", default-features = false }
 context-trace = { path = "../context-trace", default-features = false, features = ["serde", "interchange"] }
 context-search = { path = "../context-search", default-features = false }
 context-read = { path = "../context-read", default-features = false }
+context-telemetry = { path = "../context-telemetry" }
 ascii-dag = "0.9"
 
 serde = { version = "1", features = ["derive"] }
@@ -28,6 +29,7 @@ crc32fast = "1"
 fs2 = "0.4"
 chrono = { version = "0.4", features = ["serde"] }
 tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["registry"] }
 
 schemars = "1"
 ts-rs = { version = "10", features = ["serde-json-impl"], optional = true }

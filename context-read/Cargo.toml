@@ -11,6 +11,8 @@ test-api = [
     "context-search/test-api",
     "context-insert/test-api",
 ]
+# Derive TypeScript types of the read signals.
+ts = ["context-telemetry/ts"]
 # `read_scaling` binary (reader scaling plan S0): dumps need `interchange`.
 scaling = ["context-trace/interchange"]
 async = ["dep:tokio", "dep:tokio-stream"]
@@ -53,6 +55,7 @@ context-trace = { path = "../context-trace", default-features = false, features 
 context-search = { path = "../context-search", default-features = false }
 context-insert = { path = "../context-insert", default-features = false }
 derive_builder = "^0.20"
+context-telemetry = { path = "../context-telemetry" }
 tracing = { version = "^0.1", features = ["attributes", "valuable"] }
 uuid = { version = "^1.10", features = ["v4", "fast-rng", "serde", "js"] }
 derive-into-owned = "0.2"

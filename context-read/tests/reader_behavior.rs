@@ -12,7 +12,13 @@
 #[allow(dead_code)]
 mod support;
 
-use context_read::{Commit, Step, StepKind};
+use context_read::{
+    Commit,
+    ReadStep,
+    Reader,
+    Step,
+    StepKind,
+};
 use context_trace::{
     positioned::{
         diff,
@@ -26,7 +32,10 @@ use support::{
         ReadCase,
     },
 };
-use support::positioned::load_positioned;
+use support::positioned::{
+    load_positioned,
+    scenarios,
+};
 
 fn assert_scenario(name: &str) {
     let fixture = load_positioned(name);
@@ -272,21 +281,27 @@ fn steps_consume_disjoint_ranges() {
             None => PositionedGraph::default(),
         };
         let graph = PositionedGraphRef::new(base);
-        let (_, steps) = context_read::read_traced(&graph, case.input.chars());
+        let steps = read_steps(&graph, &case.input);
         let mut consumed = 0;
         for step in &steps {
-            consumed += match step.kind {
-                StepKind::Unknown => 1,
-                StepKind::Forward(width) => width,
-                StepKind::Expansion { postfix, expansion } => {
-                    assert!(expansion > postfix, "{}: empty expansion", case.name);
-                    expansion - postfix
-                },
-            };
+            if let StepKind::Expansion { postfix, expansion } = step.kind {
+                assert!(expansion > postfix, "{}: empty expansion", case.name);
+            }
+            consumed += step.width;
             assert_eq!(step.root, consumed, "{}: {:?}", case.name, step);
         }
         assert_eq!(consumed, case.input.chars().count(), "{}", case.name);
     }
+}
+
+/// Read `input` into `graph`; the `read.step` signals of the read.
+fn read_steps(
+    graph: &PositionedGraphRef,
+    input: &str,
+) -> Vec<ReadStep> {
+    let trace = context_telemetry::test::span("read_steps");
+    Reader::new(graph).read(input);
+    trace.recorder().signals::<ReadStep>()
 }
 
 /// Read every input of scenario `name` into one graph; the steps of the
@@ -298,12 +313,12 @@ fn trace_scenario(name: &str) -> Vec<Step> {
     for input in earlier {
         context_read::read(&graph, input.chars()).expect("nonempty input");
     }
-    let (_, steps) = context_read::read_traced(&graph, last.chars());
+    let steps = read_steps(&graph, last);
     let graph = graph.read();
     graph.validate().unwrap();
     let difference = diff(&fixture.graph, &graph.to_interchange());
     assert!(difference.is_empty(), "{}: {}", name, difference);
-    steps
+    steps.iter().map(ReadStep::step).collect()
 }
 
 /// A step that dissolves and discards nothing and stabilizes `stabilized`
@@ -367,14 +382,13 @@ fn repeat_aaa_steps() {
     );
 }
 
-
 /// Read `input` into an empty graph; its steps. The committed graph must be
 /// valid.
 fn trace_input(input: &str) -> Vec<Step> {
     let graph = PositionedGraphRef::default();
-    let (_, steps) = context_read::read_traced(&graph, input.chars());
+    let steps = read_steps(&graph, input);
     graph.read().validate().unwrap();
-    steps
+    steps.iter().map(ReadStep::step).collect()
 }
 
 /// `abcabd`: after the last step `ab` has `root@0` and `root@3`, both
@@ -432,4 +446,55 @@ fn abcabcabcx_stabilizes_by_cascade() {
             step(Unknown, InPlace, 10, 2),
         ]
     );
+}
+
+/// `read_set` of `order` for scenario `name`: the problem with the graph, if any.
+fn read_set_problem(
+    name: &str,
+    order: &[String],
+) -> Option<String> {
+    let fixture = load_positioned(name);
+    let graph = PositionedGraphRef::default();
+    let tokens: Vec<_> = Reader::new(&graph)
+        .read_set(order)
+        .into_iter()
+        .map(|token| token.expect("nonempty input").index)
+        .collect();
+    let graph = graph.read();
+    if let Err(error) = graph.validate() {
+        return Some(format!("invalid: {error}"));
+    }
+    if let Err(error) = graph.validate_retention(tokens) {
+        return Some(format!("G6: {error}"));
+    }
+    let difference = diff(&fixture.graph, &graph.to_interchange());
+    (!difference.is_empty()).then(|| difference.to_string())
+}
+
+/// Every corpus of two or more inputs as given, reversed and rotated by one.
+fn read_set_orders() -> Vec<(String, &'static str, Vec<String>)> {
+    let mut orders = vec![];
+    for scenario in scenarios() {
+        let corpus = load_positioned(&scenario.name).corpus;
+        if corpus.len() < 2 {
+            continue;
+        }
+        let (mut rotated, reversed) = (corpus.clone(), corpus.iter().rev().cloned().collect());
+        rotated.rotate_left(1);
+        for (kind, order) in [("given", corpus), ("reversed", reversed), ("rotated", rotated)] {
+            orders.push((scenario.name.clone(), kind, order));
+        }
+    }
+    orders
+}
+
+#[test]
+fn read_set_matches_the_oracle_in_any_order() {
+    let failures: Vec<_> = read_set_orders()
+        .into_iter()
+        .filter_map(|(name, kind, order)| {
+            read_set_problem(&name, &order).map(|problem| format!("{name} ({kind}): {problem}"))
+        })
+        .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

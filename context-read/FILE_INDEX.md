@@ -18,7 +18,7 @@ reader `context_read::read`.
 
 ```
 src/
-├── lib.rs (44) - exports `read`, `read_observed`, `read_traced`, `Step`, `Commit`; module `stage`
+├── lib.rs (44) - exports `read`, `Reader`, the read signals, `Step`, `StepKind`, `Commit`; module `stage`
 ├── read.rs (177) - reader entry points and step trace
 ├── segment.rs (149) - characters → atoms, known/unknown runs
 ├── root.rs (412) - the input's own vertex and its commits

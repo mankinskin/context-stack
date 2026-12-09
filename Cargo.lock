@@ -2212,6 +2212,7 @@ dependencies = [
  "context-api",
  "context-read",
  "context-search",
+ "context-telemetry",
  "context-trace",
  "crc32fast",
  "fs2",
@@ -2230,6 +2231,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "tracing",
+ "tracing-subscriber",
  "ts-rs",
 ]
 
@@ -2361,6 +2363,7 @@ dependencies = [
  "charify",
  "context-insert",
  "context-search",
+ "context-telemetry",
  "context-trace",
  "criterion",
  "csv",

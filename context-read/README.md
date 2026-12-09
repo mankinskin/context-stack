@@ -41,6 +41,32 @@ Graph reading and expansion operations for the context framework.
 Provides ordered, recursive hypergraph operations for sequenced tokenized
 data with structural overlap closure and ownership-safe accumulation.
 
+## API
+
+```rust
+use context_read::{ReadStep, Reader};
+
+let reader = Reader::new(&graph);              // &PositionedGraphRef
+let token = reader.read("abcabc");             // Option<Token>; None if empty
+let tokens = reader.read_set(&["ab", "", "ab"]); // by input index; equal inputs, equal tokens
+```
+
+`context_read::read(graph, chars)` is the minimal call. The reader reports
+only through `tracing` (target `context::read`): spans `read_set{sequences,
+chars}` and `sequence{sequence, chars}` and the signals `ReadSet`,
+`ReadSequence`, `ReadStep` (one per committed step, with its kind, commit,
+consumed width, root width and settlement counts) and `ReadDone`. Record them
+by attaching a sink to a span around the call:
+
+```rust
+let trace = context_telemetry::test::span("read"); // or `attach` a sink to your span
+Reader::new(&graph).read_set(&inputs);
+let steps: Vec<ReadStep> = trace.recorder().signals();
+```
+
+`read_set` reads its sequences in the given order, but the order is not
+part of the contract: any order gives the oracle graph of the set.
+
 ## Features
 - Ordered recursive hypergraph operations
 - Sequenced tokenized data handling
@@ -78,7 +104,7 @@ comparing the final graph with the v3 fixture via
 `#[ignore = "provisional retention (reader plan §5)"]` until step 5.
 `read_gate` reads every case of the read lane (below) and passes iff exactly
 the expected deviations (`READ_DEVIATIONS`) fail; the worked examples of the
-plan (§2) also assert their step traces (`context_read::read_traced`). The meta-test
+plan (§2) also assert their step traces (decoded from the `read.step` signals). The meta-test
 `manifest_is_covered` (not ignored) requires a test for every manifest
 entry, so a new v3 scenario must be registered in the `scenarios!` list.
 

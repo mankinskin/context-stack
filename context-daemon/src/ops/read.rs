@@ -1,15 +1,39 @@
 //! Read inputs into a graph (the only mutation).
 
-use std::time::{
-    Duration,
-    Instant,
+use std::{
+    sync::{
+        Arc,
+        mpsc,
+    },
+    thread,
+    time::{
+        Duration,
+        Instant,
+    },
 };
 
 use context_read::{
+    ReadStep,
+    Reader,
     Step,
     StepKind as ReadStepKind,
 };
-use context_trace::positioned::PositionedGraphRef;
+use context_telemetry::{
+    Interest,
+    Signal,
+    SinkLayer,
+    attach,
+    from_fn,
+};
+use context_trace::{
+    Token,
+    positioned::PositionedGraphRef,
+};
+use tracing::{
+    Dispatch,
+    dispatcher,
+};
+use tracing_subscriber::layer::SubscriberExt;
 
 use super::text;
 use context_api::{
@@ -119,6 +143,64 @@ fn step_info(step: &Step) -> StepInfo {
     }
 }
 
+/// Stack of the reading thread, as large as the command thread's.
+const READ_STACK_SIZE: usize = 256 << 20;
+
+/// Read `text`, passing every committed step to `observe` as it happens.
+///
+/// Temporary until the request span carries the progress sink: the sink must
+/// be `'static`, so it forwards the steps from the thread that reads to this
+/// one. Without a sink layer on the current dispatcher the read runs under a
+/// private one.
+fn read_with_steps(
+    graph: &PositionedGraphRef,
+    text: &str,
+    mut observe: impl FnMut(&ReadStep),
+) -> Option<Token> {
+    enum Message {
+        Step(ReadStep),
+        Done,
+    }
+    let current = dispatcher::get_default(Dispatch::clone);
+    let (sender, receiver) = mpsc::channel();
+    thread::scope(|scope| {
+        let reader = thread::Builder::new()
+            .name("context-read".into())
+            .stack_size(READ_STACK_SIZE)
+            .spawn_scoped(scope, || {
+                // Owned here, so a panicking read disconnects the channel and
+                // `join` re-raises the panic.
+                let sender = sender;
+                let steps = sender.clone();
+                let sink = Arc::new(from_fn(move |record| {
+                    if let Some(step) = ReadStep::decode(record) {
+                        let _ = steps.send(Message::Step(step));
+                    }
+                }));
+                let private = std::iter::once_with(|| {
+                    Dispatch::new(tracing_subscriber::registry().with(SinkLayer::new()))
+                });
+                let token = std::iter::once(current)
+                    .chain(private)
+                    .find_map(|dispatch| {
+                        dispatcher::with_default(&dispatch, || {
+                            let span = tracing::debug_span!("read_items");
+                            attach(&span, Interest::signal::<ReadStep>(), sink.clone()).ok()?;
+                            Some(span.in_scope(|| Reader::new(graph).read(text)))
+                        })
+                    })
+                    .expect("a private dispatcher accepts sinks");
+                let _ = sender.send(Message::Done);
+                token
+            })
+            .expect("spawning the reading thread");
+        while let Ok(Message::Step(step)) = receiver.recv() {
+            observe(&step);
+        }
+        reader.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
 pub(crate) struct ReadOutcome {
     pub inputs: Vec<ReadInputReport>,
     pub skipped: Vec<String>,
@@ -146,10 +228,10 @@ pub(crate) fn read_items(
         }
         progress.begin(input, total, Instant::now());
         let mut recorded = Vec::new();
-        let token = context_read::read_observed(graph, text.chars(), |step| {
+        let token = read_with_steps(graph, &text, |step| {
             progress.step(step.root, Instant::now());
             if steps {
-                recorded.push(step_info(step));
+                recorded.push(step_info(&step.step()));
             }
         })
         .expect("a non-empty input reads to a token");

@@ -3,8 +3,10 @@
 mod expand;
 mod forward;
 mod read;
+mod reader;
 mod root;
 mod segment;
+mod signals;
 /// The overlay stage of a read and its commit (staging plan §3.6, §4).
 pub mod stage;
 pub use read::{
@@ -12,14 +14,20 @@ pub use read::{
     Step,
     StepKind,
     read,
-    read_observed,
-    read_traced,
+};
+pub use reader::Reader;
+pub use signals::{
+    OptionalIndex,
+    ReadDone,
+    ReadSequence,
+    ReadSet,
+    ReadStep,
 };
 
 
 #[cfg(test)]
 mod tests {
-    mod observed;
+    mod reader;
     mod stage;
     mod steps;
 

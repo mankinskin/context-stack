@@ -11,12 +11,23 @@
 
 use std::{
     io::Write,
+    sync::{
+        Arc,
+        Mutex,
+    },
     time::Instant,
 };
 
 use context_read::{
+    ReadStep,
+    Reader,
     StepKind,
-    read_observed,
+};
+use context_telemetry::{
+    Interest,
+    Signal,
+    attach,
+    from_fn,
 };
 use context_trace::positioned::PositionedGraphRef;
 
@@ -55,44 +66,72 @@ fn input(
     trace: Option<String>,
 ) {
     let graph = PositionedGraphRef::default();
-    let mut trace = trace.map(|path| {
+    let trace = Arc::new(Mutex::new(trace.map(|path| {
         let mut file = std::io::BufWriter::new(std::fs::File::create(path).expect("trace file"));
         writeln!(file, "elapsed_ms,chars").unwrap();
         file
-    });
+    })));
     let start = Instant::now();
-    let mut window = Instant::now();
-    let mut next = 1000;
-    let (mut steps, mut expansions, mut forward) = (0usize, 0usize, 0usize);
-    read_observed(&graph, input.iter().copied(), |step| {
-        steps += 1;
-        match step.kind {
-            StepKind::Expansion { .. } => expansions += 1,
-            StepKind::Forward(width) => forward += width,
-            StepKind::Unknown => {},
-        }
-        if let Some(file) = trace.as_mut() {
-            writeln!(file, "{:.3},{}", start.elapsed().as_secs_f64() * 1e3, step.root).unwrap();
-        }
-        while step.root >= next {
-            println!(
-                "pos {:>6}  window {:>8.1} ms  total {:>7.2} s  steps {}",
-                next,
-                window.elapsed().as_secs_f64() * 1e3,
-                start.elapsed().as_secs_f64(),
-                steps
-            );
-            window = Instant::now();
-            next += 1000;
-        }
-    });
+    #[derive(Default)]
+    struct Totals {
+        steps: usize,
+        expansions: usize,
+        forward: usize,
+        next: usize,
+    }
+    let totals = Arc::new(Mutex::new(Totals {
+        next: 1000,
+        ..Totals::default()
+    }));
+    let sink = {
+        let totals = totals.clone();
+        let trace = trace.clone();
+        let window = Mutex::new(Instant::now());
+        from_fn(move |record| {
+            let Some(step) = ReadStep::decode(record) else {
+                return;
+            };
+            let mut totals = totals.lock().unwrap();
+            totals.steps += 1;
+            match step.kind {
+                StepKind::Expansion { .. } => totals.expansions += 1,
+                StepKind::Forward(width) => totals.forward += width,
+                StepKind::Unknown => {},
+            }
+            if let Some(file) = trace.lock().unwrap().as_mut() {
+                writeln!(file, "{:.3},{}", start.elapsed().as_secs_f64() * 1e3, step.root).unwrap();
+            }
+            while step.root >= totals.next {
+                let mut window = window.lock().unwrap();
+                println!(
+                    "pos {:>6}  window {:>8.1} ms  total {:>7.2} s  steps {}",
+                    totals.next,
+                    window.elapsed().as_secs_f64() * 1e3,
+                    start.elapsed().as_secs_f64(),
+                    totals.steps
+                );
+                *window = Instant::now();
+                totals.next += 1000;
+            }
+        })
+    };
+    // Until `context-telemetry` provides a profile `init`.
+    context_telemetry::test::init();
+    let span = tracing::info_span!("scaling");
+    attach(&span, Interest::signal::<ReadStep>(), Arc::new(sink)).expect("sink layer");
+    let input: String = input.iter().collect();
+    span.in_scope(|| Reader::new(&graph).read(&input));
+    if let Some(file) = trace.lock().unwrap().as_mut() {
+        file.flush().unwrap();
+    }
+    let totals = totals.lock().unwrap();
     println!(
         "n {} total {:.2} s steps {} expansions {} forward-chars {} vertices {}",
-        input.len(),
+        input.chars().count(),
         start.elapsed().as_secs_f64(),
-        steps,
-        expansions,
-        forward,
+        totals.steps,
+        totals.expansions,
+        totals.forward,
         graph.read().vertex_count()
     );
     if let Some(path) = dump {
@@ -109,12 +148,12 @@ fn graph(
 ) {
     let graph = PositionedGraphRef::default();
     for chunk in corpus[..n].chunks(GRAPH_CHUNK) {
-        read_observed(&graph, chunk.iter().copied(), |_| {});
+        context_read::read(&graph, chunk.iter().copied());
     }
     let vertices = graph.read().vertex_count();
     let probe = &corpus[corpus.len() - GRAPH_CHUNK..];
     let start = Instant::now();
-    read_observed(&graph, probe.iter().copied(), |_| {});
+    context_read::read(&graph, probe.iter().copied());
     println!(
         "graph-chars {:>6} vertices {:>6}  probe {:>7.2} s",
         n,
