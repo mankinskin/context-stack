@@ -66,6 +66,19 @@ clients keep working between the phases. The reader reports chars only
 - Defaults in `work/defaults.rs` are rough bootstraps (03 §5), refined by
   successful samples. A save phase is planned from the request's save policy
   and the live `Session::saves_on_write()` mode.
+- **Blocked estimates (4.3, rework R7):** computed from the running
+  requests' trackers and `Models`, never from a second estimator: behind a
+  writer = the writer's `remaining(now)` + the full work estimates of the
+  requests ahead; behind an exclusive lease = the holder's running work,
+  else the lease's expiry; behind a close = the close's remaining work;
+  behind a load = the load's remaining time. Never `None`. `status`
+  (`QueueEntry.eta_ms`), `GraphBusy.eta_ms` and the `Busy` error read the
+  same trackers.
+- **Debug records (4.4, `cfg(debug_assertions)` only):** after every phase
+  the daemon appends `{time, graph, kind, x, seconds, c, p}` as one JSON
+  line to `measurements.jsonl` in the store's daemon directory
+  (`DaemonPaths`, mode `0600`); estimates never read it. Release builds
+  write nothing.
 
 ## 5. The `progress` event (5.1)
 
