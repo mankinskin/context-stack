@@ -49,15 +49,6 @@ impl WorkTracker {
         samples
     }
 
-    pub(crate) fn load_ready(
-        &mut self,
-        measured: Option<(u64, Duration)>,
-        now: Instant,
-    ) -> Vec<Sample> {
-        // R3 still publishes this sample directly, even if the request fails later.
-        self.transition(Event::LoadReady { measured }, now)
-    }
-
     pub(crate) fn update(
         &mut self,
         event: Event<'_>,
@@ -65,6 +56,14 @@ impl WorkTracker {
     ) {
         let samples = self.transition(event, now);
         self.samples.extend(samples);
+    }
+
+    pub(crate) fn load_ready(
+        &mut self,
+        measured: Option<(u64, Duration)>,
+        now: Instant,
+    ) {
+        self.update(Event::LoadReady { measured }, now);
     }
 
     pub(super) fn reconcile_read_create(

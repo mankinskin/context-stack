@@ -155,18 +155,15 @@ impl Inner {
         let result = self.session.load(&key.reference);
         let now = self.clock.now();
         let elapsed = now.saturating_duration_since(start);
-        let samples = if result.is_ok() {
+        if result.is_ok() {
             self.with_running(key, run, |running| {
-                running.work_tracker.load_ready(Some((file_size, elapsed)), now)
-            }).unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+                running.work_tracker.load_ready(Some((file_size, elapsed)), now);
+            });
+        }
         let mut state = self.lock();
         if result.is_ok() && !elapsed.is_zero() && file_size > 0 {
             state.rates.entry(path.clone()).or_default().load =
                 file_size as f64 / elapsed.as_secs_f64();
-            state.models.entry(path.clone()).or_default().train(samples);
         }
         if let Some(graph) = state.graphs.get_mut(&path) {
             graph.loading = None;

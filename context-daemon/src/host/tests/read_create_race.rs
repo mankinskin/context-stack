@@ -208,11 +208,11 @@ fn create_and_read_create_reconcile_graph_changes_ahead_in_the_queue() {
         });
         let state = host.inner.lock();
         assert_eq!(
-            state.models[&key.location.path].sample_count(Kind::ReadCreate),
+            state.models[&crate::host::state::ModelKey::graph(&key.location.path)].sample_count(Kind::ReadCreate),
             usize::from(initially_present && !create)
         );
         assert_eq!(
-            state.models[&key.location.path].sample_count(Kind::Create),
+            state.models[&crate::host::state::ModelKey::graph(&key.location.path)].sample_count(Kind::Create),
             usize::from(create)
         );
     }

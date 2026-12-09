@@ -79,7 +79,7 @@ fn read_create_propagates_admission_metadata_errors_and_releases_the_run() {
     assert_eq!(
         state
             .models
-            .get(&key.location.path)
+            .get(&crate::host::state::ModelKey::graph(&key.location.path))
             .map_or(0, |m| m.sample_count(Kind::ReadCreate)),
         0
     );

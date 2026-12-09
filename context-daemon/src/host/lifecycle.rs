@@ -12,7 +12,10 @@ use super::{
     Inner,
     Reaped,
     TenantId,
-    state::holder_of,
+    state::{
+        ModelKey,
+        holder_of,
+    },
     wait::assert_not_in_sink,
 };
 use context_api::{
@@ -206,7 +209,7 @@ impl Inner {
                     Some(saved.bytes as f64 / elapsed.as_secs_f64());
                 state
                     .models
-                    .entry(key.location.path.clone())
+                    .entry(ModelKey::graph(&key.location.path))
                     .or_default()
                     .train(Sample::new(Kind::Save, saved.bytes as f64, elapsed));
             }

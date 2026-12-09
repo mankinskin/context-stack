@@ -87,9 +87,9 @@ fn load_control_trains_only_when_it_actually_loads() {
     ).unwrap();
     host.load(super::Caller::Anonymous, "g", &super::ExecOptions::default()).unwrap();
     let path = dir.path().join("g.ctx");
-    assert_eq!(host.inner.lock().models[&path].sample_count(Kind::Load), 1);
+    assert_eq!(host.inner.lock().models[&crate::host::state::ModelKey::Graph(path.clone())].sample_count(Kind::Load), 1);
     host.load(super::Caller::Anonymous, "g", &super::ExecOptions::default()).unwrap();
-    assert_eq!(host.inner.lock().models[&path].sample_count(Kind::Load), 1);
+    assert_eq!(host.inner.lock().models[&crate::host::state::ModelKey::Graph(path.clone())].sample_count(Kind::Load), 1);
 }
 
 #[test]

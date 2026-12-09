@@ -20,6 +20,7 @@ use super::{
         Graph,
         GraphKey,
         Lease,
+        ModelKey,
         Running,
         State,
         Ticket,
@@ -74,7 +75,7 @@ impl Inner {
             &mut waiter,
             |state, now, patient| {
                 let rates = state.rates.get(&path).copied().unwrap_or_default();
-                let models = state.models.get(&path).cloned().unwrap_or_default();
+                let models = state.models.get(&ModelKey::graph(&path)).cloned().unwrap_or_default();
                 let id = state.next_id();
                 let State {
                     timing,
@@ -269,7 +270,7 @@ impl Inner {
         file_size: u64,
     ) -> Step<u64> {
         let rates = state.rates.get(path).copied().unwrap_or_default();
-        let models = state.models.get(path).cloned().unwrap_or_default();
+        let models = state.models.get(&ModelKey::graph(path)).cloned().unwrap_or_default();
         let id = state.next_id();
         let State {
             timing,

@@ -14,6 +14,7 @@ use super::{
     cost::Access,
     state::{
         GraphKey,
+        ModelKey,
         State,
     },
 };
@@ -252,7 +253,7 @@ impl Inner {
                     }
                 }
                 let rates = rates.entry(guard.path.clone()).or_default();
-                let graph_models = models.entry(guard.path.clone()).or_default();
+                let graph_models = models.entry(ModelKey::graph(&guard.path)).or_default();
                 let mut measured_save = guard.saved;
                 if guard.success
                     && let Some((chars, saved)) = guard.read

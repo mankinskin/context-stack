@@ -9,7 +9,6 @@ use super::{
 };
 use crate::{
     ops::read::file_input_size,
-    session::SaveMode,
     work::WorkContext,
 };
 use context_api::{
@@ -32,7 +31,7 @@ impl Inner {
             graph_loaded,
             graph_bytes,
             file_input_sizes,
-            save_on_write: config.save == SaveMode::OnWrite,
+            save_on_write: self.session.saves_on_write(),
         })
     }
 }

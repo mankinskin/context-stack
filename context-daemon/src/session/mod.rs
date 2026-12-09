@@ -173,6 +173,11 @@ impl Session {
         self.save_on_write.store(mode == SaveMode::OnWrite, Ordering::SeqCst);
     }
 
+    /// Whether `SavePolicy::Auto` saves now (`config.save` unless changed).
+    pub fn saves_on_write(&self) -> bool {
+        self.save_on_write.load(Ordering::SeqCst)
+    }
+
     pub fn config(&self) -> &SessionConfig {
         &self.config
     }

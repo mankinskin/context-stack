@@ -357,6 +357,19 @@ impl Graph {
     }
 }
 
+/// What a [`Models`] set describes: a graph's file, or the store's listing.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum ModelKey {
+    Graph(PathBuf),
+    Store,
+}
+
+impl ModelKey {
+    pub(super) fn graph(path: &PathBuf) -> Self {
+        Self::Graph(path.clone())
+    }
+}
+
 pub(super) struct State {
     pub(super) timing: HostTiming,
     pub(super) next_id: u64,
@@ -364,7 +377,7 @@ pub(super) struct State {
     pub(super) secrets: HashMap<String, TenantId>,
     pub(super) graphs: HashMap<PathBuf, Graph>,
     pub(super) rates: HashMap<PathBuf, Rates>,
-    pub(super) models: HashMap<PathBuf, Models>,
+    pub(super) models: HashMap<ModelKey, Models>,
     /// A shutdown stops admitting requests: new calls get
     /// `DaemonUnavailable`, while those in `calls` finish.
     pub(super) draining: bool,

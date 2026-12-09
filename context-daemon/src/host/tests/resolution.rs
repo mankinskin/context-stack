@@ -1,10 +1,11 @@
 use super::*;
+use crate::host::state::ModelKey;
 use crate::work::Kind;
 use std::sync::atomic::AtomicU64;
 
-struct TickClock {
-    start: Instant,
-    ticks: AtomicU64,
+pub(super) struct TickClock {
+    pub(super) start: Instant,
+    pub(super) ticks: AtomicU64,
 }
 
 impl Clock for TickClock {
@@ -60,7 +61,7 @@ fn host_trains_resolution_only_after_successful_read_and_create() {
     let key = host.inner.key("g").unwrap();
     let counts = || {
         let state = host.inner.lock();
-        let models = state.models.get(&key.location.path).unwrap();
+        let models = state.models.get(&ModelKey::graph(&key.location.path)).unwrap();
         (
             models.sample_count(Kind::Resolve),
             models.sample_count(Kind::Create),
@@ -111,6 +112,6 @@ fn read_create_records_graph_creation_only_when_needed() {
     assert!(run().is_ok());
     assert!(run().is_ok());
     let state = host.inner.lock();
-    assert_eq!(state.models[&key.location.path].sample_count(Kind::ReadCreate), 1);
-    assert_eq!(state.models[&key.location.path].sample_count(Kind::Create), 0);
+    assert_eq!(state.models[&ModelKey::graph(&key.location.path)].sample_count(Kind::ReadCreate), 1);
+    assert_eq!(state.models[&ModelKey::graph(&key.location.path)].sample_count(Kind::Create), 0);
 }

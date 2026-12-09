@@ -45,7 +45,7 @@ fn queued_reads_wait_with_estimates_of_the_running_read() {
     f.run(Caller::Anonymous, Command::New { graph: "g".into(), overwrite: false }).unwrap();
     // Match the fake reader's rate in the model captured at admission.
     let path = f.host.inner.key("g").unwrap().location.path;
-    f.host.inner.lock().models.entry(path).or_default().train(
+    f.host.inner.lock().models.entry(crate::host::state::ModelKey::Graph(path)).or_default().train(
         Sample::new(Kind::Read, 200.0, Duration::from_secs(5)),
     );
     let (a, a_reg) = f.tenant("a");

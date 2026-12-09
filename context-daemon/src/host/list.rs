@@ -2,6 +2,7 @@ use std::time::Instant;
 
 use super::{
     Inner,
+    state::ModelKey,
     work_tracker::WorkTracker,
 };
 use crate::work::{
@@ -30,9 +31,8 @@ impl Inner {
                 size: Some(graphs.len().max(1) as f64),
                 elapsed: now.saturating_duration_since(started),
             }, now);
-            let store = self.session.store().dir().to_path_buf();
             let mut state = self.lock();
-            let models = state.models.entry(store).or_default();
+            let models = state.models.entry(ModelKey::Store).or_default();
             models.train(tracker.finish(now, true));
         }
         response
@@ -42,20 +42,17 @@ impl Inner {
         work: Work,
         now: Instant,
     ) -> WorkTracker {
-        let store = self.session.store().dir().to_path_buf();
-        let models = self.lock().models.get(&store).cloned().unwrap_or_default();
+        let models = self.lock().models.get(&ModelKey::Store).cloned().unwrap_or_default();
         WorkTracker::new(work, now, models)
     }
 
     #[cfg(test)]
     pub(super) fn list_models(&self) -> crate::work::Models {
-        let store = self.session.store().dir().to_path_buf();
-        self.lock().models.get(&store).cloned().unwrap_or_default()
+        self.lock().models.get(&ModelKey::Store).cloned().unwrap_or_default()
     }
 
     #[cfg(test)]
     pub(super) fn set_list_models(&self, models: crate::work::Models) {
-        let store = self.session.store().dir().to_path_buf();
-        self.lock().models.insert(store, models);
+        self.lock().models.insert(ModelKey::Store, models);
     }
 }
