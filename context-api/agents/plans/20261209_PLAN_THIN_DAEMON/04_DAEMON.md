@@ -81,15 +81,14 @@ pub(crate) fn read(
     graph: &PositionedGraphRef,
     meta: &mut GraphMeta,
     sequences: Vec<Sequence>,
-    progress: &impl Observer<ReadEvent>,
     steps: bool,
 ) -> ReadOutcome {
-    let recorder = steps.then(Recorder::<ReadEvent>::default);
+    // Runs inside the request span; progress, request trace and live
+    // viewers are sinks on that span, attached by the host (T24).
+    let recorder = steps.then(|| context_telemetry::record_current(Interest::signal::<ReadStep>()));
     let texts: Vec<&str> = sequences.iter().map(|s| s.text.as_str()).collect();
-    let tokens = Reader::new(graph)
-        .with_observer(Tee(progress, &recorder))
-        .read_set(&texts);
-    reports(graph, meta, sequences, tokens, recorder)   // InputRecord, ReadInputReport, skipped
+    let tokens = Reader::new(graph).read_set(&texts);
+    reports(graph, meta, sequences, tokens, recorder)   // InputRecord, ReadInputReport (steps from decoded ReadStep), skipped
 }
 ```
 
@@ -97,10 +96,13 @@ pub(crate) fn read(
   `context-search`/`context-render`/`context-format` (B3 already moved
   them; T16).
 - `ReadSignal`, `SignalSink`, `Emitter`, the `signals`/`observed`
-  parameters of `graphs/{run,read,exec}.rs` are removed; the request's
-  observer is passed once, in `RequestContext { observer: &dyn
-  Observer<RequestEvent> }` (T21); reads take a `ReadJob`. `impl Backend
-  for Graphs` is removed (T19). Site-by-site list: 07 C1.
+  parameters of `graphs/{run,read,exec}.rs` are removed without a
+  replacement parameter: the command thread is started with
+  `context_telemetry::spawn_in(request_span, ..)`, and graph code emits
+  `request.created` and `request.saving` signals (target
+  `context::request`) where it sends `ReadSignal::{Created, Saving}`
+  today (T21, T23). Reads take a `ReadJob`. `impl Backend for Graphs` is
+  removed (T19). Site-by-site list: 07 C1.
 - Guard (`context-daemon/tests/guard.rs`): `src/` contains none of
   `read_observed`, `read_traced`, `read_steps`, `find_ancestor`,
   `insert_match`, `split_each`, `to_interchange`, `from_interchange`,
@@ -111,8 +113,8 @@ pub(crate) fn read(
 `context-daemon/src/host/progress.rs` (new):
 
 ```rust
-/// The progress of one running request, shared by `Running` and the
-/// request's observer. Lock order: host state, then a request.
+/// The progress of one running request, shared by `Running` and a sink
+/// on the request span. Lock order: host state, then a request.
 #[derive(Clone)]
 pub(super) struct RequestProgress {
     tracker: Arc<Mutex<WorkTracker>>,
@@ -127,9 +129,13 @@ impl RequestProgress {
     pub(super) fn finish(&self, success: bool) -> Vec<Sample>;
 }
 
-impl Observer<ReadEvent> for RequestProgress {
-    fn observe(&self, event: &ReadEvent) {
-        self.apply(Event::Reader(event.clone()));
+/// Attached to the request span with interest in `context::read` and
+/// `context::request` signals; decodes them into work events.
+impl Sink for RequestProgress {
+    fn record(&self, record: &Record) {
+        if let Some(event) = work::Event::decode(record) {
+            self.apply(event);
+        }
     }
 }
 ```
@@ -140,13 +146,16 @@ impl Observer<ReadEvent> for RequestProgress {
 | `WorkTracker` → `work/tracker.rs` (pure, T18); `Inner::with_running` and its 13 calls removed: admission returns `Admitted { run, progress }` | `host/{work_tracker,state,execute,leases,admission,guards}.rs` |
 | Signal path without the host mutex; no `changed.notify_all()` per signal (waiters poll `HostTiming::poll`; E1 adds the timer) | `host/execute.rs` `observer` (l. 166) removed |
 | `State::models: HashMap<ModelKey, Arc<Models>>`; admission clones the `Arc`; training uses `Arc::make_mut` | `host/{state,admission,guards,lifecycle,list}.rs` |
-| `work/reading.rs` consumes `ReadEvent` (`Set` → items, `Sequence` → item start, `Step` → chars of the item, `Done` → item end); `ReadSignal::{Items, Item, Chars}` removed; `Created` and `Saving` become `Event` variants | `work/{transition,reading}.rs`, `work/tests/**` |
+| `work/reading.rs` consumes the read signals (`ReadSequence` → item start, `ReadStep` → chars of the item, `ReadDone` → item end; sizes are known from `Work` since A3); `ReadSignal::{Items, Item, Chars}` removed; `request.created`/`request.saving` decode to `Event` variants; `work::Event::decode` is the one mapping from signals | `work/{transition,reading}.rs`, `work/tests/**` |
 | Debug lock-order check: a thread-local flag set while a request lock is held; `Inner::lock()` asserts it is clear (like `assert_not_in_sink`) | `host/progress.rs`, `host/state.rs` |
 
 Tests (`host/tests/progress.rs`):
-- `signals_do_not_take_the_host_lock`: the test holds `inner.lock()`; a
-  `ReadEvent::Step` sent to a running read's `RequestProgress` from
-  another thread returns within 100 ms. Fails today (blocks).
+- `signals_do_not_take_the_host_lock`: the test holds `inner.lock()`; an
+  `emit!(ReadStep { .. })` inside a running read's request span on
+  another thread returns within 100 ms and advances its progress. Fails
+  today (blocks).
+- `progress_of_one_request_ignores_another`: two reads on two graphs in
+  parallel; each `RequestProgress` sees only its own `read.step` signals.
 - `taking_the_host_lock_inside_a_request_lock_panics` (debug only,
   `#[should_panic]`).
 - `admission_shares_the_models_snapshot`: two admitted requests hold
@@ -167,7 +176,7 @@ Tests:
   errors and no retention violations; once line 1 is found as a vertex,
   every later search finds it again.
 - `context-read/src/tests/reader.rs`
-  `the_committed_graph_changes_only_at_done`: single-threaded, an observer
-  records `graph.read().generation()` at every event; between two events
-  it changes only at `Done` or at a `Step` of kind `StepKind::Unknown`
-  (a new atom).
+  `the_committed_graph_changes_only_at_done`: single-threaded, a
+  `from_fn` sink records `graph.read().generation()` at every read
+  signal; it changes only before a `read.step` of kind `unknown` (a new
+  atom) or at `read.done`.
