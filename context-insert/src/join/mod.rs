@@ -12,7 +12,11 @@ use std::{
     ops::Range,
 };
 
-use crate::edit::GraphEdit;
+use crate::{
+    edit::GraphEdit,
+    signals::InsertJoin,
+};
+use context_telemetry::emit;
 use context_trace::{
     AtomPosition,
     positioned::{
@@ -22,6 +26,10 @@ use context_trace::{
         Occurrence,
         PositionedError,
         VertexRead,
+    },
+    signals::{
+        slot,
+        space,
     },
     Token,
     VertexId,
@@ -63,7 +71,13 @@ pub fn join<S: GraphWrite + ?Sized>(
                         );
                         composed.push(composition.clone());
                     }
+                    let children = composition.len();
                     let token = edit.create(composition)?;
+                    emit!(InsertJoin {
+                        parent: slot(token.index),
+                        space: space(token.index),
+                        children,
+                    });
                     own.push(Occurrence::new(interval.start, token));
                     token
                 },

@@ -18,6 +18,7 @@ pub use read::{
 pub use reader::Reader;
 pub use signals::{
     ReadDone,
+    ReadExpand,
     ReadSequence,
     ReadSet,
     ReadStep,

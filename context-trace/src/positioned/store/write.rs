@@ -37,6 +37,8 @@ pub mod raw {
             GraphStable,
             GraphVertex,
             Space,
+            slot,
+            space,
         },
     };
 
@@ -139,22 +141,6 @@ pub mod raw {
             linked,
             overlay,
         });
-    }
-
-    fn slot(index: impl VertexId) -> usize {
-        if let Some(index) = index.committed() {
-            index.0
-        } else {
-            index.staged().expect("stage index").slot()
-        }
-    }
-
-    fn space(index: impl VertexId) -> Space {
-        if index.committed().is_some() {
-            Space::Committed
-        } else {
-            Space::Stage
-        }
     }
 
     /// Removal of staged vertices (stages only).

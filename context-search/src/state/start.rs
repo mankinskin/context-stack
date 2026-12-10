@@ -4,8 +4,13 @@
 use std::marker::PhantomData;
 
 use crate::ParentState;
+use context_telemetry::emit;
 use context_trace::{
     positioned::GraphRead,
+    signals::{
+        slot,
+        space,
+    },
     Token,
 };
 
@@ -25,6 +30,7 @@ use crate::{
         root_cursor::CompareParentBatch,
     },
     search::SearchState,
+    signals::SearchStart,
     SearchError,
 };
 
@@ -50,6 +56,10 @@ impl<'g, G: GraphRead + ?Sized, K: SearchKind> StartCtx<'g, G, K> {
         }
     }
     pub(crate) fn into_search(self) -> Result<SearchState<'g, G, K>, SearchError<G::Index>> {
+        emit!(SearchStart {
+            atom: slot(self.start_token.index),
+            space: space(self.start_token.index),
+        });
         let batch = self.get_parent_batch()?;
         Ok(SearchState::new(
             SearchIterator::new(self.graph, self.start_token, batch),

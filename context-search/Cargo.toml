@@ -5,6 +5,8 @@ edition = "2021"
 
 [features]
 test-api = ["context-trace/test-api"]
+# Derive TypeScript types of the search signals.
+ts = ["context-telemetry/ts", "context-trace/ts"]
 
 [dependencies]
 itertools = "^0.14"
@@ -34,6 +36,7 @@ maplit = "1.0"
 # No `test-api` here (release builds of downstream crates must not validate);
 # tests get it through the dev-dependency below.
 context-trace = { path = "../context-trace", default-features = false }
+context-telemetry = { path = "../context-telemetry" }
 strum = {version="0.27.2", features=["derive"]}
 
 [dependencies.pretty_assertions]

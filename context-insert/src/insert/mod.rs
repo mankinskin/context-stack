@@ -90,6 +90,12 @@ pub fn insert_match<G: HasGraphMut>(
             InsertOutcome::NoExpansion { token, response }
         });
     }
+    let _span = tracing::debug_span!(
+        target: "context::insert",
+        "insert",
+        width = response.span().end.0 - response.span().start.0,
+    )
+    .entered();
     let split = SplitGraph::from_response(&graph, &response)
         .expect("a response that is not EntireRoot has a split graph");
     let mut edit = GraphEdit::new(&mut graph);

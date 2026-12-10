@@ -56,6 +56,7 @@ pub trait Searchable<
         self,
         graph: &S,
     ) -> Result<Response<I>, SearchError<I>> {
+        let _span = tracing::debug_span!(target: "context::search", "search").entered();
         stats::reset();
         Ok(self.start_search(graph)?.search())
     }

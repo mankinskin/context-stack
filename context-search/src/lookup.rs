@@ -54,6 +54,12 @@ pub fn lookup(
     graph: &PositionedGraph,
     query: &str,
 ) -> Result<Lookup, SearchError> {
+    let _span = tracing::debug_span!(
+        target: "context::search",
+        "lookup",
+        chars = query.chars().count(),
+    )
+    .entered();
     let mut unknown = Vec::new();
     for c in query.chars() {
         if graph.atom(&c).is_none() && !unknown.contains(&c) {

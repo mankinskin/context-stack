@@ -49,6 +49,17 @@ signals! {
         pub stabilized: usize,
     }
 
+    /// One probe of a root postfix (widths in atoms): `expansion` is the
+    /// width of the match of the postfix and the rest, `accepted` if it
+    /// extends beyond the postfix.
+    #[signal(name = "read.expand", target = "context::read", level = TRACE)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct ReadExpand {
+        pub postfix: usize,
+        pub expansion: usize,
+        pub accepted: bool,
+    }
+
     /// A sequence is read; `token` is its vertex, absent for empty input.
     #[signal(name = "read.done", target = "context::read", level = DEBUG)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]

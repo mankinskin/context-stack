@@ -10,13 +10,19 @@ use std::fmt::Debug;
 
 use crate::{
     ParentState,
+    signals::SearchParent,
     trace::state::parent::ParentBatch,
 };
+use context_telemetry::emit;
 use context_trace::{
     AtomPosition,
     positioned::{
         GraphRead,
         Navigate,
+    },
+    signals::{
+        slot,
+        space,
     },
     Token,
 };
@@ -52,7 +58,16 @@ pub trait DirectedTraversalPolicy: Sized + Debug {
                 .vertex(index)
                 .into_iter()
                 .flat_map(|vertex| vertex.parent_occurrences())
-                .map(|(parent, offset)| build_parent(parent, offset))
+                .map(|(parent, offset)| {
+                    emit!(SearchParent {
+                        child: slot(index.index),
+                        child_space: space(index.index),
+                        parent: slot(parent.index),
+                        parent_space: space(parent.index),
+                        offset: offset.0,
+                    });
+                    build_parent(parent, offset)
+                })
                 .collect(),
         }
     }

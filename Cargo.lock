@@ -2308,6 +2308,7 @@ name = "context-insert"
 version = "0.1.0"
 dependencies = [
  "context-search",
+ "context-telemetry",
  "context-trace",
  "derivative",
  "derive-new",
@@ -2473,6 +2474,7 @@ name = "context-search"
 version = "0.1.0"
 dependencies = [
  "auto_impl",
+ "context-telemetry",
  "context-trace",
  "derivative",
  "derive-new",

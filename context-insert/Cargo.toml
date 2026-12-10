@@ -7,6 +7,8 @@ edition = "2024"
 
 [features]
 test-api = ["context-trace/test-api", "context-search/test-api"]
+# Derive TypeScript types of the insert signals.
+ts = ["context-telemetry/ts", "context-trace/ts", "context-search/ts"]
 
 [dependencies]
 derive-new = "0.7.0"
@@ -21,6 +23,7 @@ tracing = { version = "^0.1", features = ["attributes", "valuable"] }
 tracing-subscriber = "0.3"
 
 context-search = { path = "../context-search", default-features = false }
+context-telemetry = { path = "../context-telemetry" }
 context-trace = { path = "../context-trace", default-features = false, features = ["edit"] }
 
 [dev-dependencies]

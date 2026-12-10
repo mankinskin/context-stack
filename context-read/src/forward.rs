@@ -53,6 +53,12 @@ pub(crate) fn find_complete<H: StageHandle>(
     handle: &H,
     query: Vec<Token<StageIndex>>,
 ) -> Option<Token<StageIndex>> {
+    let _span = tracing::debug_span!(
+        target: "context::search",
+        "lookup",
+        chars = query.iter().map(|token| token.width.0).sum::<usize>(),
+    )
+    .entered();
     let response = handle
         .find_ancestor(query)
         .unwrap_or_else(|error| panic!("lookup failed: {}", error));

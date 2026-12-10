@@ -9,8 +9,13 @@
 use std::cmp::Ordering;
 
 use crate::trace::child::ChildQueue;
+use context_telemetry::emit;
 use context_trace::{
     positioned::GraphRead,
+    signals::{
+        slot,
+        space,
+    },
     VertexId,
 };
 
@@ -26,6 +31,7 @@ use crate::{
         MarkMatchState,
     },
     search::stats,
+    signals::SearchCompare,
 };
 
 impl<X: VertexId> CompareState<Candidate, Candidate, X> {
@@ -39,6 +45,13 @@ impl<X: VertexId> CompareState<Candidate, Candidate, X> {
         let g = self.child.current().child_state.path.end.leaf();
         let q = self.query.current().path.leaf();
         stats::record_compare(self.query.current().path.leaf_offset());
+        emit!(SearchCompare {
+            parent: slot(self.child.current().child_state.root().index),
+            parent_space: space(self.child.current().child_state.root().index),
+            offset: self.child.current().child_state.path.end.leaf_offset().0,
+            query_pos: self.query.current().path.leaf_offset().0,
+            equal: g.index == q.index,
+        });
         if g.index == q.index {
             return CompareLeafResult::Finished(CompareEndResult::FoundMatch(self.mark_match()));
         }

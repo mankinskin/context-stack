@@ -27,6 +27,7 @@ pub mod r#match;
 pub mod path;
 pub mod policy;
 pub mod search;
+pub mod signals;
 pub mod state;
 /// Trace states, trace cache and cache keys, search plan 2.2.
 pub mod trace;

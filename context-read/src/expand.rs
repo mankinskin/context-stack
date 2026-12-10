@@ -17,9 +17,12 @@ use context_trace::{
 use context_insert::edit::Publication;
 use context_search::QuerySegment;
 
+use context_telemetry::emit;
+
 use crate::{
     forward::find_complete,
     root::Span,
+    signals::ReadExpand,
 };
 
 /// An accepted probe, the span committing it and the edit record of the
@@ -63,6 +66,11 @@ pub(crate) fn expand<H: StageHandle>(
         let outcome = insert_next_match(&mut *handle, query)
             .unwrap_or_else(|error| panic!("expansion probe failed: {}", error));
         let expansion = outcome.token();
+        emit!(ReadExpand {
+            postfix: postfix.width.0,
+            expansion: expansion.width.0,
+            accepted: expansion.width > postfix.width,
+        });
         if expansion.width <= postfix.width {
             debug_assert!(
                 !matches!(outcome, InsertOutcome::Created { .. }),

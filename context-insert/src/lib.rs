@@ -8,6 +8,7 @@ pub mod edit;
 pub mod fixtures;
 pub mod insert;
 pub mod join;
+pub mod signals;
 pub mod split;
 
 pub use insert::{

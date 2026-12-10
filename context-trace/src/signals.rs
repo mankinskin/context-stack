@@ -7,6 +7,8 @@ use context_telemetry::{
 };
 use tracing::field::Value;
 
+use crate::VertexId;
+
 /// Index namespace: a committed slot or a slot in the current stage.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Space {
@@ -28,6 +30,24 @@ impl FieldValue for Space {
             "committed" => Some(Self::Committed),
             _ => None,
         }
+    }
+}
+
+/// The slot of an index in its space (committed index or staged slot).
+pub fn slot(index: impl VertexId) -> usize {
+    if let Some(index) = index.committed() {
+        index.0
+    } else {
+        index.staged().expect("stage index").slot()
+    }
+}
+
+/// The space of an index.
+pub fn space(index: impl VertexId) -> Space {
+    if index.committed().is_some() {
+        Space::Committed
+    } else {
+        Space::Stage
     }
 }
 

@@ -12,7 +12,12 @@ test-api = [
     "context-insert/test-api",
 ]
 # Derive TypeScript types of the read signals.
-ts = ["context-telemetry/ts", "context-trace/ts"]
+ts = [
+    "context-telemetry/ts",
+    "context-trace/ts",
+    "context-search/ts",
+    "context-insert/ts",
+]
 # `read_scaling` binary (reader scaling plan S0): dumps need `interchange`.
 scaling = ["context-trace/interchange"]
 async = ["dep:tokio", "dep:tokio-stream"]

@@ -13,7 +13,9 @@ use std::{
     ops::Range,
 };
 
+use crate::signals::InsertSplit;
 use context_search::Response;
+use context_telemetry::emit;
 use context_trace::{
     AtomPosition,
     CommittedIndex,
@@ -21,6 +23,10 @@ use context_trace::{
         CompositionRead,
         GraphRead,
         VertexRead,
+    },
+    signals::{
+        slot,
+        space,
     },
     Token,
     TokenWidth,
@@ -198,24 +204,20 @@ impl<I: VertexId> SplitGraph<I> {
         let on_paths = traced_positions(cache, root, span.clone());
 
         let mut nodes = BTreeMap::new();
-        let mut root_node = SplitVertex::new(root.width);
+        nodes.insert(root.index, SplitVertex::new(root.width));
         if *span.start > 0 {
-            root_node.add(span.start, Roles::START);
+            split_at(&mut nodes, root.index, root.width, span.start, Roles::START);
         }
         if *span.end < root.width.0 {
-            root_node.add(span.end, Roles::END);
+            split_at(&mut nodes, root.index, root.width, span.end, Roles::END);
         }
-        nodes.insert(root.index, root_node);
         let width = |vertex: I| {
             graph.vertex(vertex).expect("vertex of the response").width()
         };
         let mut queue: BTreeSet<(TokenWidth, I)> = BTreeSet::new();
         queue.insert((root.width, root.index));
         for &(child, position, roles) in &on_paths {
-            nodes
-                .entry(child)
-                .or_insert_with(|| SplitVertex::new(width(child)))
-                .add(position, roles);
+            split_at(&mut nodes, child, width(child), position, roles);
             queue.insert((width(child), child));
         }
 
@@ -237,10 +239,7 @@ impl<I: VertexId> SplitGraph<I> {
                 for occurrence in composition.crossing(position) {
                     let child = occurrence.child;
                     let inner = position - *occurrence.offset;
-                    nodes
-                        .entry(child.index)
-                        .or_insert_with(|| SplitVertex::new(child.width))
-                        .add(inner, roles);
+                    split_at(&mut nodes, child.index, child.width, inner, roles);
                     queue.insert((child.width, child.index));
                     #[cfg(debug_assertions)]
                     {
@@ -315,6 +314,27 @@ impl<I: VertexId> SplitGraph<I> {
     #[cfg(any(test, feature = "test-api"))]
     pub fn stats(&self) -> SplitStats {
         self.stats
+    }
+}
+
+/// Add a split position to `vertex`, creating its node.
+fn split_at<I: VertexId>(
+    nodes: &mut BTreeMap<I, SplitVertex>,
+    vertex: I,
+    width: TokenWidth,
+    position: AtomPosition,
+    roles: Roles,
+) {
+    let added = nodes
+        .entry(vertex)
+        .or_insert_with(|| SplitVertex::new(width))
+        .add(position, roles);
+    if added {
+        emit!(InsertSplit {
+            vertex: slot(vertex),
+            space: space(vertex),
+            offset: position.0,
+        });
     }
 }
 

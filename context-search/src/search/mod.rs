@@ -15,11 +15,16 @@ use crate::{
     TraceCache,
     TraceCtx,
 };
+use context_telemetry::emit;
 use context_trace::{
     CommittedIndex,
     positioned::{
         GraphRead,
         HasGraph,
+    },
+    signals::{
+        slot,
+        space,
     },
 };
 use searchable::Searchable;
@@ -50,6 +55,7 @@ use crate::{
         },
         response::Response,
     },
+    signals::SearchMatch,
     SearchError,
 };
 
@@ -114,6 +120,12 @@ impl<'g, G: GraphRead + ?Sized, K: SearchKind> SearchState<'g, G, K> {
             end,
             generation: graph.generation(),
         };
+        emit!(SearchMatch {
+            root: slot(response.root_token().index),
+            root_space: space(response.root_token().index),
+            start: response.span().start.0,
+            end: response.span().end.0,
+        });
         stats::record_path_lens(
             response.path().start_path().map_or(0, |p| p.len()),
             response.path().end_path().map_or(0, |p| p.len()),
