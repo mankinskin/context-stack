@@ -4,9 +4,12 @@
 extern crate self as context_telemetry;
 
 pub mod compact_format;
+mod config;
 pub mod fields;
 pub mod format_utils;
+mod init;
 mod layer;
+pub mod layers;
 mod signal;
 mod sink;
 mod spawn;
@@ -21,10 +24,28 @@ pub use tracing as __tracing;
 #[doc(hidden)]
 pub use ts_rs as __ts_rs;
 
+pub use config::{
+    CaptureConfig,
+    ConsoleConfig,
+    ConsoleOutput,
+    Locations,
+    Overrides,
+    Profile,
+    TelemetryConfig,
+    TraceConfig,
+    load,
+    load_with,
+};
 pub use fields::{
     Field,
     FieldValue,
     Fields,
+};
+pub use init::{
+    Configure,
+    InitError,
+    Telemetry,
+    init,
 };
 pub use layer::{
     SinkLayer,

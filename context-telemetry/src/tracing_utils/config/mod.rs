@@ -1,10 +1,9 @@
-//! Configuration for test tracing
+//! Formatting options of the legacy formatter (the process configuration
+//! is `crate::TelemetryConfig`)
 
-mod builder;
 mod loader;
 mod types;
 
-pub use loader::TracingConfig;
 pub use types::{
     FormatConfig,
     PanicConfig,

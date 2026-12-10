@@ -415,6 +415,9 @@ See [context-mcp](../../mcp/context-mcp/README.md#client-configuration) for
 the repository's `.mcp.json`, and `/v1/mcp` of `context-http` for MCP over
 HTTP.
 
+The CLI logs nothing to stderr by default (profile `Client`, console `off`);
+set `CONTEXT_LOG=info` (or `RUST_LOG`) to see its events.
+
 ## Tests
 
 ```bash

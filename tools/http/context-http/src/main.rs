@@ -3,15 +3,24 @@
 //! daemon on its Unix socket.
 //!
 //! The server prints `{"listening":"http://ADDR","pid":PID}` on stdout once
-//! bound; logs go to stderr (`RUST_LOG`). The daemon logs to
-//! `<store>/.daemon.log` (stderr with `--foreground`).
+//! bound; logs go to stderr. The daemon logs to `<store>/.daemon.log`
+//! (stderr with `--foreground`) and, in debug builds, writes the maximal
+//! trace to `<store>/.daemon.trace/`. Configuration: `CONTEXT_LOG`,
+//! `CONTEXT_TRACE`, `CONTEXT_CAPTURE`, `CONTEXT_PROFILE` and
+//! `<store>/.daemon.telemetry.toml` (`RUST_LOG` is the fallback filter).
+
+use std::path::Path;
 
 use clap::{
     Parser,
     Subcommand,
 };
 use context_http::ServeArgs;
-use tracing_subscriber::EnvFilter;
+use context_telemetry::{
+    Overrides,
+    Profile,
+    Telemetry,
+};
 
 #[derive(Parser)]
 #[command(
@@ -47,8 +56,31 @@ enum DaemonCommand {
     Run(context_http::DaemonArgs),
 }
 
-fn filter() -> EnvFilter {
-    EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"))
+/// The one call that installs the process dispatcher.
+fn init_telemetry(
+    store: &Path,
+    foreground: bool,
+    serving: bool,
+) -> Telemetry {
+    let locations = context_http::daemon_locations(store).unwrap_or_else(|err| {
+        eprintln!("context-http: cannot prepare the daemon files in {}: {err}", store.display());
+        std::process::exit(1);
+    });
+    // Only the process that hosts the daemon writes the daemon's trace and
+    // measurements: a `serve` that attaches to a running daemon writes none.
+    let attached = serving && context_http::daemon_running(store);
+    let flags = Overrides {
+        foreground,
+        file_prefix: serving.then(|| "serve-".to_owned()),
+        trace: attached.then_some(false),
+        measure: attached.then_some(false),
+        ..Overrides::default()
+    };
+    let config = context_telemetry::load(Profile::for_build(), &locations, flags);
+    context_telemetry::init(config).unwrap_or_else(|err| {
+        eprintln!("context-http: {err}");
+        std::process::exit(1);
+    })
 }
 
 #[tokio::main]
@@ -63,10 +95,7 @@ async fn main() {
 }
 
 async fn serve(args: ServeArgs) {
-    tracing_subscriber::fmt()
-        .with_env_filter(filter())
-        .with_writer(std::io::stderr)
-        .init();
+    let _telemetry = init_telemetry(&args.store, true, true);
     if let Err(err) = context_http::serve(args.into_config(), shutdown()).await {
         eprintln!("context-http: {err}");
         std::process::exit(1);
@@ -75,24 +104,7 @@ async fn serve(args: ServeArgs) {
 
 #[cfg(unix)]
 async fn run_daemon(args: context_http::DaemonArgs) {
-    if args.foreground {
-        tracing_subscriber::fmt()
-            .with_env_filter(filter())
-            .with_writer(std::io::stderr)
-            .init();
-    } else {
-        match context_http::open_log(&args.store) {
-            Ok(log) => tracing_subscriber::fmt()
-                .with_env_filter(filter())
-                .with_ansi(false)
-                .with_writer(std::sync::Mutex::new(log))
-                .init(),
-            Err(err) => {
-                eprintln!("context-http: cannot open the daemon log in {}: {err}", args.store.display());
-                std::process::exit(1);
-            },
-        }
-    }
+    let _telemetry = init_telemetry(&args.store, args.foreground, false);
     if let Err(err) = context_http::run_daemon(args.into_config(), shutdown()).await {
         tracing::error!("{err}");
         std::process::exit(match err {

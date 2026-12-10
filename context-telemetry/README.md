@@ -70,6 +70,43 @@ spawn_in(request, "worker", 1 << 20, || emit!(ReadStep { count: 1 }))
 assert_eq!(recorder.signals::<ReadStep>(), [ReadStep { count: 1 }]);
 ```
 
-For tests, `test::init` installs a global dispatcher once, with a
-stderr console and `SinkLayer`; `test::span` enters a dedicated span,
-attaches a recorder, and dumps its records on panic.
+## Configuration and `init`
+
+Every binary calls `init` exactly once with a `TelemetryConfig` from
+`load(profile, &locations, overrides)`; the dispatcher always contains a
+`SinkLayer`. The handle `init` returns changes the console filter and the
+request-trace setting at run time (`configure`).
+
+Loading order: profile defaults, file (`CONTEXT_TELEMETRY`, else
+`<store>/.daemon.telemetry.toml`), environment, flags (`Overrides`).
+
+| Destination | `Test` | `Dev` (debug daemon) | `Production` (release daemon) | `Client` (CLI, MCP) |
+|-------------|--------|----------------------|-------------------------------|---------------------|
+| console | stderr via libtest, `warn` | daemon log (stderr with `--foreground`), `info` | same | stderr, `warn` (CLI `off`, MCP `context_mcp=info,warn`) |
+| maximal trace | per test in memory; file on failure | `<store>/.daemon.trace/<start>.jsonl`, 5 files × 256 MiB | off | off |
+| request traces | on | on, `trace` | off | off |
+| measurements (`context::measure`, debug builds) | off | `.daemon.trace/measurements.jsonl` | off | off |
+
+| Variable | Meaning |
+|----------|---------|
+| `CONTEXT_LOG` | console filter (`EnvFilter` directives; `RUST_LOG` is the fallback) |
+| `CONTEXT_TRACE` | `off`, `on` (default directory of the profile) or a directory |
+| `CONTEXT_CAPTURE` | request traces: `off`, `debug`, `trace` |
+| `CONTEXT_PROFILE` | `test`, `dev`, `production` or `client` |
+| `CONTEXT_TELEMETRY` | path of a telemetry TOML file |
+
+`LOG_FILTER`, `LOG_STDOUT_FILTER`, `LOG_STDOUT`, `KEEP_SUCCESS_LOGS` and
+`TRACING_CONFIG` still work with a warning until E3. The file has the
+tables `[console]` (`filter`, `ansi`), `[trace]` (`enabled`, `dir`,
+`max_files`, `max_bytes`, `enter_exit`), `[capture]` (`level`, `retention`)
+and the key `measure`.
+
+For tests, `test::init` installs the `Test` profile once; `test::span`
+enters a dedicated span and attaches an in-memory recorder. The trace of a
+test is written to `target/test-logs/<crate>/<test>.jsonl` if the test
+panics, or always with `CONTEXT_TRACE=1`. `init_test_tracing!` of
+`context-trace` wraps `test::span` until E3.
+
+`tests/guard.rs` fails on `tracing_subscriber` builders (`fmt()`,
+`registry()`, …) outside this crate (legacy crates and the editor are
+excluded) and on `max_level_*` features of `tracing`.

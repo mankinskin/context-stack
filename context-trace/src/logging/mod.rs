@@ -29,7 +29,6 @@ pub use tracing_utils::{
     SpanFieldFormatter,
     SpecialFieldExtractor,
     TestTracing,
-    TracingConfig,
     build_capture_dispatch,
     new_signature_store,
 };

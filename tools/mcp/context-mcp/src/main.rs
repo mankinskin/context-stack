@@ -73,15 +73,18 @@ struct Args {
 
 #[tokio::main]
 async fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| {
-                    tracing_subscriber::EnvFilter::new("context_mcp=info")
-                }),
-        )
-        .with_writer(std::io::stderr)
-        .init();
+    let config = context_telemetry::load(
+        context_telemetry::Profile::Client,
+        &context_telemetry::Locations::default(),
+        context_telemetry::Overrides {
+            console_default: Some("context_mcp=info,warn".to_owned()),
+            ..Default::default()
+        },
+    );
+    let _telemetry = context_telemetry::init(config).unwrap_or_else(|err| {
+        eprintln!("context-mcp: {err}");
+        std::process::exit(1);
+    });
 
     let args = Args::parse();
     let config = McpConfig {

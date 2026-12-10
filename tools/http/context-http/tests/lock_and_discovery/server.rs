@@ -148,7 +148,7 @@ async fn serve_attaches_to_a_running_daemon_without_a_second_process() {
     assert_eq!((code, health["pid"].as_u64()), (200, Some(daemon.id() as u64)), "{health}");
     let lock = std::fs::File::open(store.join(".daemon.lock")).unwrap();
     assert!(lock.try_lock_exclusive().is_err(), "the daemon still holds the lock");
-    assert_eq!(files(&store), [".daemon.lock", ".daemon.log", ".daemon.sock"]);
+    assert_eq!(files(&store), daemon_files());
 
     // The token `default` works; requests without it do not.
     assert_eq!(get(&serve.addr, "/v1/graphs", Some("attach-token")).await.0, 200);

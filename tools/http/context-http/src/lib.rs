@@ -58,6 +58,8 @@ use context_daemon::{
 
 #[cfg(unix)]
 pub use self::daemon::{
+    daemon_locations,
+    daemon_running,
     open_log,
     open_log_with,
     run_daemon,

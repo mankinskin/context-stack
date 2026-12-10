@@ -46,6 +46,8 @@ use std::{
 use self::bind::PeerChecked;
 pub use self::{
     bind::{
+        daemon_locations,
+        daemon_running,
         open_log,
         open_log_with,
     },

@@ -35,7 +35,7 @@ async fn one_daemon_per_store_on_a_private_socket() {
     assert!(health["started_at"].as_u64().is_some_and(|at| at > 0), "{health}");
     assert_eq!(mode(&socket), 0o600);
     assert_eq!(mode(&store.join(".daemon.log")), 0o600);
-    assert_eq!(files(&store), [".daemon.lock", ".daemon.log", ".daemon.sock"]);
+    assert_eq!(files(&store), daemon_files());
 
     // Graph files are the only others; no discovery file is written.
     let (status, reply) = sock.execute(None, create("g", "abcabc")).await;

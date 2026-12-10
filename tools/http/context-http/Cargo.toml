@@ -13,6 +13,7 @@ name = "context-http"
 path = "src/main.rs"
 
 [dependencies]
+context-telemetry = { path = "../../../context-telemetry" }
 context-api = { path = "../../../context-api" }
 context-daemon = { path = "../../../context-daemon" }
 context-mcp = { path = "../../mcp/context-mcp" }
@@ -30,7 +31,6 @@ thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 tower-http = { version = "0.6", features = ["cors", "fs", "limit"] }
 
 [dev-dependencies]

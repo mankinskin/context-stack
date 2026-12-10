@@ -9,6 +9,7 @@ name = "context-cli"
 path = "src/main.rs"
 
 [dependencies]
+context-telemetry = { path = "../../../context-telemetry" }
 context-api = { path = "../../../context-api", features = ["client"] }
 clap = { version = "4", features = ["derive", "env"] }
 serde_json = "1"

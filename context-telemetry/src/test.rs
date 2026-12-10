@@ -1,53 +1,50 @@
-//! Test dispatcher and a span guard that dumps its recordings on panic.
+//! Test dispatcher and a span guard that records one test in memory.
+//!
+//! The dispatcher is the `Test` profile of [`crate::init`]. A test's trace
+//! is written to `<target>/test-logs/<crate>/<test>.jsonl` when the test
+//! panics, or always with `CONTEXT_TRACE=1` (or a directory).
 
 use std::{
+    fs,
     io::{
         self,
         Write,
     },
+    path::PathBuf,
     sync::{
         Arc,
-        Once,
+        OnceLock,
     },
     thread,
 };
 
-use tracing::{
-    level_filters::LevelFilter,
-    span::EnteredSpan,
-};
-use tracing_subscriber::{
-    Layer,
-    fmt,
-    layer::SubscriberExt,
-};
+use tracing::span::EnteredSpan;
 
 use crate::{
     Interest,
+    Locations,
+    Overrides,
+    Profile,
     Recorder,
-    SinkLayer,
+    Telemetry,
     attach,
+    layers::trace::record_json,
 };
 
-/// Install the global test dispatcher once. Panics if another subscriber
+static TELEMETRY: OnceLock<Telemetry> = OnceLock::new();
+
+/// Install the global `Test` dispatcher once. Panics if another subscriber
 /// has already installed a global dispatcher.
-pub fn init() {
-    static INIT: Once = Once::new();
-    INIT.call_once(|| {
-        let console = fmt::layer()
-            .with_writer(io::stderr)
-            .with_filter(LevelFilter::WARN);
-        let subscriber = tracing_subscriber::registry()
-            .with(SinkLayer::new())
-            .with(console);
-        tracing::subscriber::set_global_default(subscriber)
-            .expect("could not install the telemetry test dispatcher");
-    });
+pub fn init() -> &'static Telemetry {
+    TELEMETRY.get_or_init(|| {
+        let config = crate::load(Profile::Test, &Locations::default(), Overrides::default());
+        crate::init(config).expect("could not install the telemetry test dispatcher")
+    })
 }
 
 /// Enter a test span and attach an in-memory recorder until it closes.
 pub fn span(name: &str) -> SpanGuard {
-    init();
+    let telemetry = init();
     let span = tracing::debug_span!("test", test = name);
     let recorder = Arc::new(Recorder::default());
     attach(&span, Interest::all(), recorder.clone())
@@ -55,12 +52,18 @@ pub fn span(name: &str) -> SpanGuard {
     SpanGuard {
         entered: span.entered(),
         recorder,
+        name: name.to_owned(),
+        dir: telemetry.config().trace.dir.clone(),
+        always: telemetry.config().trace.always,
     }
 }
 
 pub struct SpanGuard {
     entered: EnteredSpan,
     recorder: Arc<Recorder>,
+    name: String,
+    dir: Option<PathBuf>,
+    always: bool,
 }
 
 impl SpanGuard {
@@ -71,15 +74,46 @@ impl SpanGuard {
     pub fn span(&self) -> &tracing::Span {
         &self.entered
     }
+
+    /// Write the trace when the test passes, too.
+    pub fn keep_trace(&mut self) {
+        self.always = true;
+    }
+
+    /// Where the trace of this test goes: `<dir>/<crate>/<test>.jsonl`.
+    pub fn trace_file(&self) -> Option<PathBuf> {
+        let krate = std::env::var("CARGO_PKG_NAME").unwrap_or_else(|_| "unknown".to_owned());
+        let test: String = self
+            .name
+            .chars()
+            .map(|c| if c.is_alphanumeric() || c == '_' { c } else { '_' })
+            .collect();
+        Some(self.dir.as_ref()?.join(krate).join(format!("{test}.jsonl")))
+    }
+
+    fn write_trace(&self) -> io::Result<Option<PathBuf>> {
+        let Some(path) = self.trace_file() else { return Ok(None) };
+        fs::create_dir_all(path.parent().expect("a trace file has a directory"))?;
+        let mut out = io::BufWriter::new(fs::File::create(&path)?);
+        for record in self.recorder.records() {
+            writeln!(out, "{}", record_json(&record))?;
+        }
+        out.flush()?;
+        Ok(Some(path))
+    }
 }
 
 impl Drop for SpanGuard {
     fn drop(&mut self) {
-        if thread::panicking() {
-            let mut stderr = io::stderr().lock();
-            for record in self.recorder.records() {
-                let _ = writeln!(stderr, "{record:?}");
-            }
+        let panicking = thread::panicking();
+        if !(panicking || self.always) {
+            return;
+        }
+        match self.write_trace() {
+            Ok(Some(path)) => eprintln!("trace of `{}`: {}", self.name, path.display()),
+            Ok(None) if panicking => eprintln!("no trace directory for `{}`", self.name),
+            Ok(None) => {},
+            Err(err) => eprintln!("cannot write the trace of `{}`: {err}", self.name),
         }
     }
 }

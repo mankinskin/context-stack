@@ -245,6 +245,16 @@ pub(crate) fn wait_exit(child: &mut Child) -> ExitStatus {
 }
 
 /// File names in `dir`, sorted.
+/// The files of a running daemon in its store: a debug daemon also writes
+/// the maximal trace directory.
+pub(crate) fn daemon_files() -> Vec<&'static str> {
+    let mut names = vec![".daemon.lock", ".daemon.log", ".daemon.sock"];
+    if cfg!(debug_assertions) {
+        names.push(".daemon.trace");
+    }
+    names
+}
+
 pub(crate) fn files(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(dir)
         .unwrap()

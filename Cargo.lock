@@ -2169,6 +2169,7 @@ dependencies = [
 name = "context-api"
 version = "0.1.0"
 dependencies = [
+ "context-telemetry",
  "fs2",
  "libc",
  "schemars 1.2.1",
@@ -2192,6 +2193,7 @@ dependencies = [
  "clap",
  "context-api",
  "context-daemon",
+ "context-telemetry",
  "context-trace",
  "fs2",
  "globset",
@@ -2280,6 +2282,7 @@ dependencies = [
  "context-api",
  "context-daemon",
  "context-mcp",
+ "context-telemetry",
  "fs2",
  "futures-util",
  "http-body-util",
@@ -2298,7 +2301,6 @@ dependencies = [
  "tokio-util",
  "tower-http",
  "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]
@@ -2358,6 +2360,7 @@ dependencies = [
  "clap",
  "context-api",
  "context-daemon",
+ "context-telemetry",
  "rmcp",
  "schemars 1.2.1",
  "serde",
@@ -2365,7 +2368,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]

@@ -19,7 +19,6 @@ pub use capture::{
     CaptureDispatch,
     build_capture_dispatch,
 };
-pub use config::TracingConfig;
 pub use debug_to_json::{
     SignatureStore,
     new_signature_store,

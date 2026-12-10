@@ -22,7 +22,9 @@ cargo run -p context-http -- serve --store ./.context-engine corpus
 ```
 
 Once listening, the server prints exactly one JSON line to stdout (logs go
-to stderr, filter with `RUST_LOG`). Use `--http 127.0.0.1:0` for an
+to stderr, filter with `CONTEXT_LOG` or `RUST_LOG`; a debug build also writes
+the maximal trace to `<store>/.daemon.trace/`, see
+[context-telemetry](../../../context-telemetry/README.md)). Use `--http 127.0.0.1:0` for an
 ephemeral port and read the URL from that line. Without `--token` a token is
 generated and printed once in the line (`"token"`).
 

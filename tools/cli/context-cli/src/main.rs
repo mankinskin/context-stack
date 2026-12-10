@@ -34,6 +34,21 @@ use crate::{
 };
 
 fn main() -> ExitCode {
+    let config = context_telemetry::load(
+        context_telemetry::Profile::Client,
+        &context_telemetry::Locations::default(),
+        context_telemetry::Overrides {
+            console_default: Some("off".to_owned()),
+            ..Default::default()
+        },
+    );
+    let _telemetry = match context_telemetry::init(config) {
+        Ok(telemetry) => telemetry,
+        Err(err) => {
+            eprintln!("context-cli: {err}");
+            return ExitCode::FAILURE;
+        },
+    };
     let matches = Cli::command()
         .try_get_matches()
         .unwrap_or_else(|err| shell::exit_on_parse_error(err));

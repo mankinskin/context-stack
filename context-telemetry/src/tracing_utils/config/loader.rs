@@ -1,20 +1,12 @@
-//! Configuration file loading and environment variable parsing
+//! Formatting options of the legacy formatter: file and `TRACING_*`
+//! variables. Filters, destinations and files are `TelemetryConfig`.
 
 use super::types::FormatConfig;
-use crate::tracing_utils::path::{
-    get_target_dir,
-    get_workspace_root,
-};
 use std::{
     env,
     fs,
-    path::{
-        Path,
-        PathBuf,
-    },
+    path::Path,
 };
-use tracing::Level;
-use tracing_subscriber::fmt::format::FmtSpan;
 
 fn parse_env_bool(var: &str) -> Option<bool> {
     env::var(var)
@@ -87,24 +79,16 @@ fn apply_general_format_env(config: &mut FormatConfig) {
 }
 
 impl FormatConfig {
-    /// Load configuration from a TOML file
+    /// Load formatting options from a TOML file
     ///
     /// Note: In TOML, top-level keys MUST appear before any [section] headers.
     /// Keys after a [section] header are part of that section, not top-level.
     ///
-    /// Example file format:
     /// ```toml
-    /// # Top-level options (must be before any [section])
     /// enable_indentation = true
     /// show_file_location = true
     /// enable_ansi = true
     /// show_timestamp = true
-    ///
-    /// # Optional: fallback values when environment variables are not set
-    /// log_to_stdout = true
-    /// log_filter = "debug"           # Applies to both stdout and file (fallback)
-    /// stdout_log_filter = "info"     # Specific filter for stdout output
-    /// file_log_filter = "trace"      # Specific filter for file output
     ///
     /// [span_enter]
     /// show = true
@@ -137,93 +121,6 @@ impl FormatConfig {
             })
     }
 
-    /// Try to load from a config file, falling back to environment variables, then defaults
-    ///
-    /// Searches for config files in this order:
-    /// 1. Path specified in TRACING_CONFIG environment variable
-    /// 2. {workspace_root}/config/tracing.toml
-    /// 3. {workspace_root}/.tracing.toml (legacy)
-    /// 4. {workspace_root}/tracing.toml (legacy)
-    /// 5. ./config/tracing.toml (current directory)
-    /// 6. ./.tracing.toml (current directory, legacy)
-    /// 7. ./tracing.toml (current directory, legacy)
-    /// 8. ~/.config/tracing.toml (user config directory)
-    ///
-    /// If no config file is found, falls back to from_env()
-    pub fn load() -> Self {
-        // Check for explicit config file path
-        if let Ok(config_path) = env::var("TRACING_CONFIG") {
-            let path = PathBuf::from(&config_path);
-            // Try as-is first (absolute or relative to cwd)
-            if let Ok(config) = Self::from_file(&path) {
-                eprintln!("Loaded tracing config from: {}", config_path);
-                return config;
-            }
-            // If not found, try relative to workspace root
-            let workspace_path = get_workspace_root().join(&path);
-            if let Ok(config) = Self::from_file(&workspace_path) {
-                eprintln!(
-                    "Loaded tracing config from: {}",
-                    workspace_path.display()
-                );
-                return config;
-            }
-            eprintln!(
-                "Warning: TRACING_CONFIG points to invalid file: {}",
-                config_path
-            );
-        }
-
-        // Get workspace root for tests running from subdirectories
-        let workspace_root = get_workspace_root();
-
-        // Build search paths - prioritize workspace config/ directory
-        let mut all_paths = vec![
-            workspace_root.join("config").join("tracing.toml"),
-            workspace_root.join(".tracing.toml"), // legacy
-            workspace_root.join("tracing.toml"),  // legacy
-            PathBuf::from("config").join("tracing.toml"),
-            PathBuf::from(".tracing.toml"),
-            PathBuf::from("tracing.toml"),
-        ];
-
-        // Add user config directory if available
-        if let Some(home) =
-            env::var_os("HOME").or_else(|| env::var_os("USERPROFILE"))
-        {
-            let mut user_config = PathBuf::from(home);
-            user_config.push(".config");
-            user_config.push("tracing.toml");
-            all_paths.push(user_config);
-        }
-
-        // Try to load from each path
-        for path in all_paths {
-            if path.exists() {
-                match Self::from_file(&path) {
-                    Ok(config) => {
-                        eprintln!(
-                            "Loaded tracing config from: {}",
-                            path.display()
-                        );
-                        return config;
-                    },
-                    Err(e) => {
-                        eprintln!(
-                            "Warning: Failed to load config from {}: {}",
-                            path.display(),
-                            e
-                        );
-                    },
-                }
-            }
-        }
-
-        // No config file found, fall back to environment variables
-        eprintln!("No tracing config file found, using environment variables");
-        Self::from_env()
-    }
-
     /// Parse from environment variables
     ///
     /// Supports both flat and nested paths:
@@ -253,89 +150,5 @@ impl FormatConfig {
         apply_general_format_env(&mut config);
 
         config
-    }
-}
-
-/// Configuration for test tracing
-#[derive(Debug, Clone)]
-pub struct TracingConfig {
-    /// Directory where log files are stored
-    pub log_dir: PathBuf,
-    /// Default log level for stdout
-    pub stdout_level: Level,
-    /// Default log level for file
-    pub file_level: Level,
-    /// Whether to log to stdout
-    pub log_to_stdout: bool,
-    /// Whether to log to file
-    pub log_to_file: bool,
-    /// Custom filter directives for stdout (e.g., "context_search=info,context_trace=error")
-    pub stdout_filter_directives: Option<String>,
-    /// Custom filter directives for file (e.g., "context_search=trace,context_trace=debug")
-    pub file_filter_directives: Option<String>,
-    /// Which spans to log
-    pub span_events: FmtSpan,
-    /// Formatting configuration
-    pub format: FormatConfig,
-    /// Keep log files even when tests pass
-    pub keep_success_logs: bool,
-}
-
-impl Default for TracingConfig {
-    fn default() -> Self {
-        let format = FormatConfig::load();
-
-        // Check environment variable to enable stdout logging
-        // Usage: LOG_STDOUT=1 cargo test
-        // or:    LOG_STDOUT=true cargo test
-        // Env var takes precedence over config file value
-        let log_to_stdout = env::var("LOG_STDOUT")
-            .ok()
-            .map(|v| {
-                v == "1"
-                    || v.eq_ignore_ascii_case("true")
-                    || v.eq_ignore_ascii_case("yes")
-            })
-            .or(format.log_to_stdout)
-            .unwrap_or(false);
-
-        // Check for log filter: env vars always take precedence over config file values
-        // Priority for stdout: LOG_STDOUT_FILTER > LOG_FILTER > config.stdout_log_filter > config.log_filter
-        let stdout_filter_directives = env::var("LOG_STDOUT_FILTER")
-            .ok()
-            .or_else(|| env::var("LOG_FILTER").ok())
-            .or_else(|| format.stdout_log_filter.clone())
-            .or_else(|| format.log_filter.clone());
-
-        // Priority for file: LOG_FILE_FILTER > LOG_FILTER > config.file_log_filter > config.log_filter
-        let file_filter_directives = env::var("LOG_FILE_FILTER")
-            .ok()
-            .or_else(|| env::var("LOG_FILTER").ok())
-            .or_else(|| format.file_log_filter.clone())
-            .or_else(|| format.log_filter.clone());
-
-        // Check for keep logs: env var takes precedence over config file
-        let keep_success_logs = env::var("KEEP_SUCCESS_LOGS")
-            .ok()
-            .map(|v| {
-                v == "1"
-                    || v.eq_ignore_ascii_case("true")
-                    || v.eq_ignore_ascii_case("yes")
-            })
-            .or(format.keep_success_logs)
-            .unwrap_or(false);
-
-        Self {
-            log_dir: get_target_dir().join("test-logs"),
-            stdout_level: Level::DEBUG,
-            file_level: Level::TRACE,
-            log_to_stdout,
-            log_to_file: true,
-            stdout_filter_directives,
-            file_filter_directives,
-            span_events: FmtSpan::ENTER | FmtSpan::CLOSE,
-            format,
-            keep_success_logs,
-        }
     }
 }

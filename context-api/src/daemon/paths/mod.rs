@@ -7,10 +7,13 @@
 //! <store>/.daemon.start.lock  flock held while a client starts the daemon
 //! <store>/.daemon.sock        its Unix socket
 //! <store>/.daemon.log         its log
+//! <store>/.daemon.trace/      maximal trace files (`<start>.jsonl`), `measurements.jsonl`
+//! <store>/.daemon.telemetry.toml  optional telemetry configuration
 //! ```
 //!
 //! When the store is not private (another user can write to it), all four
-//! are instead `<hash>.lock`, `.start.lock`, `.sock` and `.log` in a
+//! are instead `<hash>.lock`, `.start.lock`, `.sock`, `.log`, `.trace` and
+//! `.telemetry.toml` in a
 //! private directory outside the store ([`daemon_candidates_with`]).
 
 mod identity;
@@ -41,6 +44,8 @@ pub const LOCK_FILE: &str = ".daemon.lock";
 pub const SOCKET_FILE: &str = ".daemon.sock";
 pub const LOG_FILE: &str = ".daemon.log";
 pub const START_LOCK_FILE: &str = ".daemon.start.lock";
+pub const TRACE_DIR: &str = ".daemon.trace";
+pub const TELEMETRY_FILE: &str = ".daemon.telemetry.toml";
 
 /// Size of `sun_path` on Linux; a socket path needs its bytes plus a NUL.
 pub const SUN_PATH_LEN: usize = 108;
@@ -74,11 +79,23 @@ pub struct DaemonPaths {
     /// The lock that serializes clients starting the daemon.
     pub start_lock: PathBuf,
     pub log: PathBuf,
+    /// The directory of the process trace and the measurements.
+    pub trace_dir: PathBuf,
+    /// The optional telemetry configuration file.
+    pub telemetry_file: PathBuf,
     /// The directory outside the store that holds some of these files.
     private_dir: Option<PathBuf>,
 }
 
 impl DaemonPaths {
+    /// Where the daemon's telemetry goes (see `context_telemetry::load`).
+    pub fn locations(&self) -> context_telemetry::Locations {
+        context_telemetry::Locations::daemon(
+            self.log.clone(),
+            self.trace_dir.clone(),
+            self.telemetry_file.clone(),
+        )
+    }
     /// Create the directory outside the store that holds these files (mode
     /// 0700) and refuse one that another user owns or can write to: nobody
     /// else can then replace a file in it, or plant a symlink for the
@@ -174,6 +191,8 @@ pub fn daemon_candidates_with(
         lock: dir.join(format!("{name}.lock")),
         start_lock: dir.join(format!("{name}.start.lock")),
         log: dir.join(format!("{name}.log")),
+        trace_dir: dir.join(format!("{name}.trace")),
+        telemetry_file: dir.join(format!("{name}.telemetry.toml")),
         private_dir: Some(dir.clone()),
     };
     let socket = store.join(SOCKET_FILE);
@@ -186,6 +205,8 @@ pub fn daemon_candidates_with(
         lock: store.join(LOCK_FILE),
         start_lock: store.join(START_LOCK_FILE),
         log: store.join(LOG_FILE),
+        trace_dir: store.join(TRACE_DIR),
+        telemetry_file: store.join(TELEMETRY_FILE),
         private_dir: (!fits).then_some(long_dir),
     };
     if private && !fits && runtime.is_none() {

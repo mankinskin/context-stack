@@ -46,6 +46,17 @@ use crate::{
     Error,
 };
 
+/// Where the daemon of `store` logs and traces (see [`open_log`]): creates
+/// the store and, when the files are outside it, their private directory.
+pub fn daemon_locations(store: &Path) -> io::Result<context_telemetry::Locations> {
+    create_store(store)?;
+    let paths = daemon_candidates(store)
+        .map_err(|err| io::Error::other(err.to_string()))?
+        .swap_remove(0);
+    paths.prepare()?;
+    Ok(paths.locations())
+}
+
 /// Open the daemon log of `store` (see [`daemon_candidates_with`]) for
 /// appending (mode 0600), creating the store and, when the log is outside
 /// it, its private directory if needed.
@@ -75,6 +86,14 @@ fn open_paths_log(candidates: Result<Vec<DaemonPaths>, context_api::ApiError>) -
         .append(true)
         .mode(0o600)
         .open(&paths.log)
+}
+
+/// Whether a daemon of `store` runs now (holds a lock of one of its places).
+/// A snapshot: `serve` uses it to decide whether it attaches.
+pub fn daemon_running(store: &Path) -> bool {
+    daemon_candidates(store)
+        .map(|places| places.iter().any(|paths| matches!(other_lock_held(&paths.lock), Ok(true))))
+        .unwrap_or(false)
 }
 
 /// Whether another daemon holds the lock at `path`, which is never created
