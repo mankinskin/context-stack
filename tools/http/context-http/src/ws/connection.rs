@@ -7,6 +7,7 @@ use context_api::{
     ErrorKind,
     Request,
     Topic,
+    TokenPermission,
 };
 use serde::Deserialize;
 use serde_json::{
@@ -77,6 +78,12 @@ impl Connection {
                         )
                         .await,
                 };
+            // Events carry the progress and changes of a graph: reading them
+            // needs what a query of the graph needs.
+            if let Err(refused) = self.access.check(Some(TokenPermission::Query)) {
+                let reply = json!({ "id": id, "error": refused });
+                return send_text(tx, reply.to_string()).await;
+            }
             let topics: Vec<Topic> = if topics.is_empty() {
                 ALL_TOPICS.to_vec()
             } else {

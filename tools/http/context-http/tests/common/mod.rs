@@ -256,6 +256,28 @@ impl Ws {
     }
 }
 
+/// A token `name` with `permissions`, issued on the store socket.
+pub async fn issue_token(
+    server: &TestServer,
+    name: &str,
+    permissions: &[&str],
+) -> String {
+    let body = json!({ "name": name, "permissions": permissions }).to_string();
+    let mut stream = tokio::net::UnixStream::connect(server.store().join(".daemon.sock")).await.unwrap();
+    let request = format!(
+        "POST /v1/daemon/tokens HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).await.unwrap();
+    let json = &reply[reply.find("\r\n\r\n").expect("a reply") + 4..];
+    let reply: Value = serde_json::from_str(json).unwrap_or_else(|err| panic!("{err}: {reply}"));
+    reply["ok"]["token"].as_str().unwrap_or_else(|| panic!("{reply}")).to_string()
+}
+
 /// An in-process session configured like the server's, on its own store.
 pub fn local_session(dir: &std::path::Path) -> Graphs {
     let mut config = ServerConfig::new(dir).graphs_config();

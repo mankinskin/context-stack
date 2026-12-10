@@ -86,3 +86,36 @@ async fn ws_pipelining() {
     assert!(late.is_empty(), "events after unsubscribe: {late:?}");
     server.stop().await;
 }
+
+/// A token without `query` cannot subscribe, so it gets no events of a graph.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ws_subscribe_needs_the_query_permission() {
+    let server = TestServer::start().await;
+    let (status, _) = server.post_text("/v1/graphs/g/read?create=true", "abcabcab").await;
+    assert_eq!(status, StatusCode::OK);
+    let writer = issue_token(&server, "writer", &["write"]).await;
+    let reader = issue_token(&server, "reader", &["query"]).await;
+    let url = format!("{}/v1/ws", server.url.replacen("http", "ws", 1));
+
+    let mut denied = Ws::connect_with(&url, Some(&writer)).await;
+    denied.send(json!({ "id": 1, "subscribe": { "graph": "g" } })).await;
+    let (_, reply) = denied.until_id(1).await;
+    assert_eq!(error_kind(&reply), "forbidden", "{reply}");
+
+    let mut allowed = Ws::connect_with(&url, Some(&reader)).await;
+    allowed.send(json!({ "id": 1, "subscribe": { "graph": "g" } })).await;
+    let (_, reply) = allowed.until_id(1).await;
+    assert_eq!(reply["ok"]["subscribed"], json!(["graph_changed", "read_progress", "saved"]));
+
+    denied
+        .send(json!({ "id": 2, "command": "read", "graph": "g", "inputs": [{ "kind": "text", "text": "xyzxy" }] }))
+        .await;
+    let (events, _) = denied.until_id(2).await;
+    denied.send(json!({ "id": 3, "command": "list" })).await;
+    let (more, _) = denied.until_id(3).await;
+    let leaked: Vec<_> = events.iter().chain(&more).filter(|m| m.get("event").is_some()).collect();
+    assert!(leaked.is_empty(), "events for a token without query: {leaked:?}");
+    let event = allowed.recv().await;
+    assert!(event.get("event").is_some(), "{event}");
+    server.stop().await;
+}

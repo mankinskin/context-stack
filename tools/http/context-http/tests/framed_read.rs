@@ -237,24 +237,3 @@ async fn a_token_without_write_is_refused_before_the_body() {
     assert!(reply.contains("forbidden"), "{reply}");
     server.stop().await;
 }
-
-/// A token `name` with `permissions`, issued on the store socket.
-async fn issue_token(
-    server: &TestServer,
-    name: &str,
-    permissions: &[&str],
-) -> String {
-    let body = json!({ "name": name, "permissions": permissions }).to_string();
-    let mut stream = tokio::net::UnixStream::connect(server.store().join(".daemon.sock")).await.unwrap();
-    let request = format!(
-        "POST /v1/daemon/tokens HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n\
-         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    stream.write_all(request.as_bytes()).await.unwrap();
-    let mut reply = String::new();
-    stream.read_to_string(&mut reply).await.unwrap();
-    let json = &reply[reply.find("\r\n\r\n").expect("a reply") + 4..];
-    let reply: Value = serde_json::from_str(json).unwrap_or_else(|err| panic!("{err}: {reply}"));
-    reply["ok"]["token"].as_str().unwrap_or_else(|| panic!("{reply}")).to_string()
-}
