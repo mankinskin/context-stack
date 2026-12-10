@@ -65,7 +65,6 @@ mod live_trace;
 mod list;
 mod pending;
 mod progress;
-mod read_progress;
 mod request;
 mod request_trace;
 mod state;
@@ -126,7 +125,6 @@ use context_api::{
 #[cfg(all(test, feature = "ts-gen"))]
 pub(crate) use delivery::{
     GraphBusy,
-    LegacyEvent,
     RequestProgressEvent,
 };
 pub(crate) use delivery::{
@@ -134,8 +132,6 @@ pub(crate) use delivery::{
     GraphChanged,
     GraphSaved,
 };
-#[cfg(test)]
-pub(crate) use delivery::file_wait;
 
 use crate::graphs::{
     Graphs,
@@ -227,7 +223,7 @@ pub struct ExecOptions {
     /// with `Busy` (a writer queues without it as long as needed, but gets
     /// `Busy` at once while another tenant holds an exclusive lease).
     pub wait_ms: Option<u64>,
-    /// Receives this request's events (read progress, `wait`, `wait_end`);
+    /// Receives this request's progress events;
     /// without it they go to the tenant's open event channels. May run on
     /// the request or timer thread: it must not block or call back into the host
     /// (see the module docs).

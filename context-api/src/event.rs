@@ -22,23 +22,12 @@ ts_export! {
         GraphChanged,
         /// Progress of a request, delivered only on its own event route.
         Progress,
-        ReadProgress,
         Saved,
         /// Live trace/v1 records of requests (`Event::Trace`); not part of
         /// "all topics", and it needs what the log commands need.
         Trace,
-        /// `wait`, `wait_end` and `graph_busy`.
-        Wait,
-    }
-
-    /// Phase of a running read reported by [`Event::ReadProgress`].
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-    #[serde(rename_all = "snake_case")]
-    pub enum ReadPhase {
-        /// Characters are being read.
-        Reading,
-        /// All characters are read; the graph is being saved.
-        Saving,
+        /// A write or exclusive lease is in progress.
+        GraphBusy,
     }
 
     /// What a request is doing now.
@@ -89,40 +78,6 @@ ts_export! {
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
     #[serde(tag = "event", rename_all = "snake_case")]
     pub enum Event {
-        /// Progress of a running read; throttled by the emitter.
-        ReadProgress {
-            graph: String,
-            /// Id of the request that runs the read.
-            #[serde(default, skip_serializing_if = "Option::is_none")]
-            #[cfg_attr(feature = "ts-gen", ts(type = "number | null"))]
-            request: Option<u64>,
-            /// Index of the input within the request.
-            input: usize,
-            /// Chars of this input consumed so far.
-            chars: usize,
-            /// Chars of this input.
-            total: usize,
-            /// Phase of the read; absent (old servers) means reading.
-            #[serde(default, skip_serializing_if = "Option::is_none")]
-            #[cfg_attr(feature = "ts-gen", ts(optional))]
-            phase: Option<ReadPhase>,
-            /// Label of `input`.
-            #[serde(default, skip_serializing_if = "Option::is_none")]
-            #[cfg_attr(feature = "ts-gen", ts(optional))]
-            label: Option<String>,
-            /// Items of the request (after splitting).
-            #[serde(default, skip_serializing_if = "Option::is_none")]
-            #[cfg_attr(feature = "ts-gen", ts(optional))]
-            inputs: Option<usize>,
-            /// Chars of the whole request read so far.
-            #[serde(default, skip_serializing_if = "Option::is_none")]
-            #[cfg_attr(feature = "ts-gen", ts(optional))]
-            request_chars: Option<usize>,
-            /// Chars of all items of the request.
-            #[serde(default, skip_serializing_if = "Option::is_none")]
-            #[cfg_attr(feature = "ts-gen", ts(optional))]
-            request_total: Option<usize>,
-        },
         /// A mutating command changed the graph.
         GraphChanged {
             graph: String,
@@ -140,34 +95,6 @@ ts_export! {
         Lagged {
             #[cfg_attr(feature = "ts-gen", ts(type = "number"))]
             skipped: u64,
-        },
-        /// The request waits for a lock; repeated when the estimate changes
-        /// by more than 10 %, at most once per second.
-        Wait {
-            #[serde(default, skip_serializing_if = "Option::is_none")]
-            #[cfg_attr(feature = "ts-gen", ts(type = "number | null"))]
-            request_id: Option<u64>,
-            graph: String,
-            reason: WaitReason,
-            #[serde(default, skip_serializing_if = "Option::is_none")]
-            #[cfg_attr(feature = "ts-gen", ts(optional))]
-            holder: Option<WaitHolder>,
-            /// Writers ahead of this request in the graph's queue.
-            position: usize,
-            /// Estimated wait in milliseconds; absent when unknown.
-            #[serde(default, skip_serializing_if = "Option::is_none")]
-            #[cfg_attr(feature = "ts-gen", ts(type = "number | null"))]
-            eta_ms: Option<u64>,
-            /// When the wait began (Unix milliseconds).
-            #[cfg_attr(feature = "ts-gen", ts(type = "number"))]
-            since: u64,
-        },
-        /// The wait of `request_id` ended (granted, failed or abandoned).
-        WaitEnd {
-            #[serde(default, skip_serializing_if = "Option::is_none")]
-            #[cfg_attr(feature = "ts-gen", ts(type = "number | null"))]
-            request_id: Option<u64>,
-            graph: String,
         },
         /// Sent to all tenants leasing the graph when a write or an
         /// exclusive lease starts.
@@ -226,11 +153,9 @@ impl Event {
     pub fn topic(&self) -> Option<Topic> {
         match self {
             Event::Progress { .. } => Some(Topic::Progress),
-            Event::ReadProgress { .. } => Some(Topic::ReadProgress),
             Event::GraphChanged { .. } => Some(Topic::GraphChanged),
             Event::Saved { .. } => Some(Topic::Saved),
-            Event::Wait { .. } | Event::WaitEnd { .. } | Event::GraphBusy { .. } =>
-                Some(Topic::Wait),
+            Event::GraphBusy { .. } => Some(Topic::GraphBusy),
             Event::Trace { .. } => Some(Topic::Trace),
             Event::Lagged { .. } | Event::Unknown => None,
         }
@@ -239,11 +164,8 @@ impl Event {
     pub fn graph(&self) -> Option<&str> {
         match self {
             Event::Progress { graph, .. }
-            | Event::ReadProgress { graph, .. }
             | Event::GraphChanged { graph, .. }
             | Event::Saved { graph, .. }
-            | Event::Wait { graph, .. }
-            | Event::WaitEnd { graph, .. }
             | Event::GraphBusy { graph, .. }
             | Event::Trace { graph, .. } => Some(graph),
             Event::Lagged { .. } | Event::Unknown => None,

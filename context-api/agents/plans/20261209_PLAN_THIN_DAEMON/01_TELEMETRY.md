@@ -17,12 +17,18 @@ the events are captured.
 | `context-mcp` | 6 | `src/main.rs` l. 76 |
 | `context-cli` | 0 | none |
 
-Parallel mechanisms besides `tracing`: reader callbacks
-(`read_observed(.., FnMut)`), `ReadSignal`/`SignalSink`, the legacy
-`ReadProgress` adapter, `EventSink`s for client events
-(`Session::emit`, `Inner::deliver`/`broadcast`), and three sets of
-configuration variables (`LOG_FILTER`/`LOG_STDOUT*`/`TRACING_CONFIG` in
-`context-trace`, `RUST_LOG` in the binaries, none in the CLI).
+At the plan's original baseline, parallel mechanisms besides `tracing`
+included reader callbacks (`read_observed(.., FnMut)`),
+`ReadSignal`/`SignalSink`, a legacy `ReadProgress` adapter, and
+`EventSink`s for client events (`Session::emit`,
+`Inner::deliver`/`broadcast`). C1 and E3 removed the reader callbacks and
+legacy progress feed; E1 routes client delivery through typed signals.
+`EventSink` remains only at the protocol boundary.
+
+The original configuration also had legacy `LOG_FILTER`/`LOG_STDOUT*`/
+`TRACING_CONFIG` variables alongside `RUST_LOG`; E3 removed support for the
+old filter and config-path variables. `KEEP_SUCCESS_LOGS` remains a
+deprecated alias for `CONTEXT_TRACE=on`.
 
 The legacy crates had a viewer pipeline on `tracing`: `GraphOpEvent`
 with a `graph-replay/v1` envelope serialized into one JSON string field
@@ -208,7 +214,8 @@ pub fn init(config: TelemetryConfig) -> Result<Telemetry, TelemetryError>;
 - **Tests:** `context_telemetry::test::init()` (idempotent, global
   `Test` dispatcher) and `test::span(name)` returning a guard that
   attaches the in-memory recorder and dumps it on panic. It replaces
-  `init_test_tracing!` (re-exported as a thin wrapper until E3).
+  `init_test_tracing!` for thin-stack crates; legacy crates retain their
+  test helper.
 
 ## 6. Request traces and the log commands
 

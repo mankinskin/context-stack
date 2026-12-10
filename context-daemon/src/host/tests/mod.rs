@@ -60,15 +60,15 @@ use context_api::{
     event::{
         Event,
         EventSink,
-        ReadPhase,
+        ProgressPhase,
     },
-    progress::ETA_ANCHOR_TOLERANCE,
     types::{
         Input,
         SavePolicy,
         Split,
     },
 };
+use context_telemetry::Signal;
 
 use crate::{
     graphs::GraphsConfig,
@@ -90,7 +90,6 @@ mod queue;
 #[cfg(unix)]
 mod read_create_metadata;
 mod read_create_race;
-mod read_progress;
 mod tenants;
 mod training;
 
@@ -99,6 +98,7 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 const LEASE_IDLE: Duration = Duration::from_secs(600);
 const EXCLUSIVE_IDLE: Duration = Duration::from_secs(300);
 const GRAPH_IDLE: Duration = Duration::from_secs(60);
+const ETA_TOLERANCE: f64 = 0.1;
 
 /// Time that moves only when a test says so.
 struct ManualClock {
@@ -288,32 +288,21 @@ impl Recorder {
         events.clone()
     }
 
-    fn events(&self) -> Vec<Event> {
-        self.0.0.lock().unwrap().clone()
-    }
 }
 
 fn waits(events: &[Event]) -> Vec<(WaitReason, usize, Option<u64>, Option<WaitHolder>)> {
     events
         .iter()
         .filter_map(|event| match event {
-            Event::Wait {
-                reason,
-                position,
-                eta_ms,
-                holder,
+            Event::Progress {
+                phase: ProgressPhase::Blocked,
+                remaining_ms,
+                blocked: Some(blocked),
                 ..
-            } => Some((*reason, *position, *eta_ms, holder.clone())),
+            } => Some((blocked.reason, blocked.position, Some(*remaining_ms), blocked.holder.clone())),
             _ => None,
         })
         .collect()
-}
-
-/// The last wait event ended with `wait_end`.
-fn ended(events: &[Event]) -> bool {
-    let last_wait = events.iter().rposition(|e| matches!(e, Event::Wait { .. }));
-    let end = events.iter().rposition(|e| matches!(e, Event::WaitEnd { .. }));
-    matches!((last_wait, end), (Some(wait), Some(end)) if end > wait)
 }
 
 fn assert_eta(
@@ -323,81 +312,83 @@ fn assert_eta(
     let eta = eta_ms.expect("an estimate") as f64;
     let expected = millis(expected) as f64;
     assert!(
-        (eta - expected).abs() <= ETA_ANCHOR_TOLERANCE * expected,
+        (eta - expected).abs() <= ETA_TOLERANCE * expected,
         "eta {eta} ms, expected {expected} ms"
     );
 }
 
-/// Holds a read at each of its progress events until the test lets it
-/// go on.
+/// Holds a read at each sequence boundary until the test lets it go on.
 struct Stepper {
-    events: Mutex<mpsc::Receiver<Event>>,
+    events: Mutex<mpsc::Receiver<usize>>,
     go: mpsc::Sender<()>,
     free: Arc<AtomicBool>,
-    sink: EventSink,
 }
 
-fn stepper() -> Stepper {
-    timed_stepper(None)
+fn stepper(host: &Host) -> Stepper {
+    timed_stepper(host, None)
 }
 
-/// A stepper that also sets the test clock to the time the read
-/// reaches each event at `chars_per_sec`, so every progress sample lies
-/// on one rate.
-fn timed_stepper(clock: Option<(Arc<ManualClock>, u64)>) -> Stepper {
+fn timed_stepper(
+    host: &Host,
+    clock: Option<(Arc<ManualClock>, u64)>,
+) -> Stepper {
     let (events_tx, events) = mpsc::channel();
     let (go, go_rx) = mpsc::channel::<()>();
-    let (events_tx, go_rx) = (Mutex::new(events_tx), Mutex::new(go_rx));
+    let go_rx = Mutex::new(go_rx);
     let free = Arc::new(AtomicBool::new(false));
     let released = free.clone();
-    let sink: EventSink = Arc::new(move |event: &Event| {
-        let reading = matches!(event, Event::ReadProgress { phase: Some(ReadPhase::Reading) | None, .. });
-        if !reading || released.load(Ordering::SeqCst) {
-            return;
+    let sink = context_telemetry::from_fn(move |record| {
+        if let (Some((clock, rate)), Some(step)) =
+            (&clock, context_read::ReadStep::decode(record))
+        {
+            clock.set(Duration::from_millis(step.root as u64 * 1000 / rate));
         }
-        if let (Some((clock, rate)), Event::ReadProgress { request_chars: Some(chars), .. }) = (&clock, event) {
-            clock.set(Duration::from_millis(*chars as u64 * 1000 / rate));
+        if let Some(sequence) = context_read::ReadSequence::decode(record)
+            && !released.load(Ordering::SeqCst)
+        {
+            let _ = events_tx.send(sequence.sequence);
+            let _ = go_rx.lock().unwrap().recv();
         }
-        let _ = events_tx.lock().unwrap().send(event.clone());
-        let _ = go_rx.lock().unwrap().recv();
     });
+    context_telemetry::attach(
+        host.span(),
+        context_telemetry::Interest {
+            targets: &["context::read"],
+            level: tracing::Level::TRACE,
+            spans: false,
+        },
+        Arc::new(sink),
+    )
+    .unwrap();
     Stepper {
         events: Mutex::new(events),
         go,
         free,
-        sink,
     }
 }
 
 impl Stepper {
     fn opts(&self) -> ExecOptions {
-        ExecOptions {
-            wait_ms: None,
-            observe: None,
-            on_event: Some(self.sink.clone()),
-        }
+        ExecOptions::default()
     }
 
-    /// The event the read is held at.
-    fn next(&self) -> Event {
-        self.events.lock().unwrap().recv_timeout(TIMEOUT).expect("a progress event")
+    fn next(&self) -> usize {
+        self.events.lock().unwrap().recv_timeout(TIMEOUT).expect("a read sequence")
     }
 
-    /// Let the read go on to its next event.
-    fn step(&self) -> Event {
+    fn step(&self) -> usize {
         self.go.send(()).unwrap();
         self.next()
     }
 
-    /// Let the read go on to the start of input `input`.
     fn step_to_input(
         &self,
         input: usize,
-    ) -> Event {
+    ) -> usize {
         loop {
-            let event = self.step();
-            if matches!(event, Event::ReadProgress { input: i, chars: 0, .. } if i == input) {
-                return event;
+            let sequence = self.step();
+            if sequence == input {
+                return sequence;
             }
         }
     }

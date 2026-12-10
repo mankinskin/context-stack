@@ -3,4 +3,4 @@
 /**
  * Why a request waits.
  */
-export type WaitReason = "writer_queue" | "exclusive_lease" | "lease_upgrade" | "loading" | "closing" | "daemon_start" | "file_lock" | "unknown";
+export type WaitReason = "writer_queue" | "exclusive_lease" | "lease_upgrade" | "loading" | "closing" | "file_lock" | "unknown";

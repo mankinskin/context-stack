@@ -6,9 +6,9 @@ use std::sync::atomic::{
 };
 
 use super::*;
+use context_format::native::GraphMeta;
 use crate::{
     graphs::PendingSource,
-    store::file::GraphMeta,
 };
 use context_api::types::InputRecord;
 

@@ -80,12 +80,6 @@ signals! {
         pub eta_ms: u64,
     }
 
-    #[signal(name = "request.legacy_event", target = "context::delivery", level = DEBUG)]
-    #[derive(Clone, Debug)]
-    pub(crate) struct LegacyEvent {
-        pub event: String,
-    }
-
     #[signal(name = "graph.file_wait", target = "context::delivery", level = DEBUG)]
     #[derive(Clone, Debug)]
     pub(crate) struct FileWait {

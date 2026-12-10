@@ -18,6 +18,7 @@ use tracing::field::Empty;
 
 use context_format::native::{
     decode,
+    GraphMeta,
     read_meta_from,
 };
 use context_trace::positioned::PositionedGraph;
@@ -25,8 +26,6 @@ use context_trace::positioned::PositionedGraph;
 use context_api::error::ApiError;
 
 pub use context_api::util::file::write_atomic;
-pub use context_format::native::GraphMeta; // until E3
-
 /// Read only the header and metadata (no checksum or graph decode).
 pub fn read_meta(path: &Path) -> Result<GraphMeta, ApiError> {
     read_meta_from(path, BufReader::new(File::open(path)?))

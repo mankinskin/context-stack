@@ -66,8 +66,8 @@ Emission on the new base:
   request's progress cannot be seen without its token. `observe` needs the
   Query permission, works on public listeners too (it shows only the
   subscriber's own requests, no graph content), and a connection observes at
-  most 16 live requests. The legacy graph-wide
-  read feed remains until E3. Channel and subscriber callbacks drain bounded
+  most 16 live requests. The legacy graph-wide read feed was removed in E3.
+  Channel and subscriber callbacks drain bounded
   queues; a slow consumer can lose events (`lagged`) but cannot stall a read.
   The host limits open channels per tenant (default 16); excess
   tenant WebSockets close with a policy violation.
@@ -111,13 +111,16 @@ event counts down from a 5 s default estimate; `connected()` ends it.
 
 ## 4. Removals (E3, was 5.3)
 
-Removed, with a grep test that the names are gone:
+Removed in E3, with a grep test that the names are gone:
 `ReadPlan`, `plan_read`, `ProgressTracker`, `context-api/src/progress/{tracker,estimate}.rs`
 and their tests, `context-api/tests/data/read_trace_1m.csv`,
 `read_progress`/`wait`/`wait_end` events and types,
 `context-daemon/src/host/read_progress.rs`, `WaitReason::DaemonStart`,
 `Rates`, the end-offset argument of `split_each` (R5; unused after A3),
-the `util::split` re-export.
+the `util::split` and `store::file::GraphMeta` re-exports, and the
+`LegacyEvent`/`LegacyProgress` tee. The WebSocket's default graph topics no
+longer include read progress; request progress is delivered on the per-request
+route. The remaining `graph_busy` event has its own `graph_busy` topic.
 
 ## 5. Docs and live check (E4, was 5.4)
 

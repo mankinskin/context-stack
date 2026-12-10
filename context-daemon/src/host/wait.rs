@@ -12,7 +12,6 @@ use super::{
     ExecOptions,
     Inner,
     TenantId,
-    delivery::LegacyEvent,
     progress::publish,
     request::RequestEvents,
     state::{
@@ -41,11 +40,10 @@ use context_api::{
         WaitReason,
     },
     error::ApiError,
-    event::Event,
 };
 use crate::work::Work;
 
-/// A `wait` event repeats only when the estimate changes by more than
+/// A wait signal repeats only when the estimate changes by more than
 /// this share (or the reason or position changes).
 const WAIT_EVENT_CHANGE: f64 = 0.1;
 
@@ -63,7 +61,7 @@ pub(super) enum Step<T> {
     Wait(Pending),
 }
 
-/// The `wait` events of one waiting request.
+/// The state and signals of one waiting request.
 pub(super) struct Waiter {
     graph: String,
     request: Option<u64>,
@@ -71,13 +69,12 @@ pub(super) struct Waiter {
     events: Option<RequestEvents>,
     source: WaitSource,
     deadline: Option<Instant>,
-    since: Option<u64>,
     /// Whether this wait is an admission (its decisions are signals).
     admission: bool,
     queued: bool,
     /// The `host` span: the signals of the wait belong to it.
     host: Span,
-    /// When the last `wait` was sent, and its reason, position and eta.
+    /// When the last wait signal was emitted, and its reason, position and eta.
     last: Option<(Instant, WaitReason, usize, Option<u64>)>,
 }
 
@@ -100,7 +97,6 @@ impl Waiter {
             deadline: opts
                 .wait_ms
                 .map(|ms| inner.clock.now() + Duration::from_millis(ms)),
-            since: None,
             admission: false,
             queued: false,
             host: inner.span.clone(),
@@ -156,14 +152,13 @@ impl Waiter {
         self.deadline.is_some()
     }
 
-    /// The `wait` event to send for `pending`, if one is due.
+    /// Emit a wait signal for `pending` when its state or estimate changed.
     fn update(
         &mut self,
         pending: &Pending,
         now: Instant,
-        unix_ms: u64,
         interval: Duration,
-    ) -> Option<Event> {
+    ) -> bool {
         let eta = pending.eta.map(millis);
         let due = match self.last {
             None => true,
@@ -179,7 +174,7 @@ impl Waiter {
                         }),
         };
         if !due {
-            return None;
+            return false;
         }
         self.last = Some((now, pending.reason, pending.position, eta));
         self.host.in_scope(|| {
@@ -191,46 +186,23 @@ impl Waiter {
                 eta_ms: eta,
             })
         });
-        Some(Event::Wait {
-            request_id: self.request,
-            graph: self.graph.clone(),
-            reason: pending.reason,
-            holder: pending.holder.clone(),
-            position: pending.position,
-            eta_ms: eta,
-            since: *self.since.get_or_insert(unix_ms),
-        })
+        true
     }
 
-    fn end(&self) -> Option<Event> {
-        self.last.map(|_| {
+    fn end(&self) {
+        if self.last.is_some() {
             self.host.in_scope(|| {
                 emit!(HostWaitEnd {
                     request: self.request,
                     graph: self.graph.clone(),
                 })
             });
-            Event::WaitEnd {
-            request_id: self.request,
-            graph: self.graph.clone(),
-            }
-        })
-    }
-
-    fn legacy(
-        &self,
-        event: Event,
-    ) {
-        if let Some(span) = self.events.as_ref().and_then(|events| events.span.upgrade()) {
-            emit!(parent: span.as_ref(), LegacyEvent {
-                event: serde_json::to_string(&event).expect("serializable wait"),
-            });
         }
     }
 }
 
 impl Inner {
-    /// Wait until `step` is done, sending `wait` events. On a failure or
+    /// Wait until `step` is done, publishing progress. On a failure or
     /// after the deadline `cleanup` runs under the lock; a deadline gives
     /// `Busy` with the holder and estimate of the last wait.
     pub(super) fn wait_until<T>(
@@ -292,12 +264,9 @@ impl Inner {
                         blocked.installed = true;
                     }
                     let interval = state.timing.wait_events;
-                    let legacy = waiter.update(&pending, now, self.clock.unix_ms(), interval);
-                    if phase.is_some() || legacy.is_some() {
+                    let updated = waiter.update(&pending, now, interval);
+                    if phase.is_some() || updated {
                         drop(state);
-                        if let Some(event) = legacy {
-                            waiter.legacy(event);
-                        }
                         if let (Some(events), Some(phase)) = (&waiter.events, phase) {
                             publish(events, phase);
                         }
@@ -319,9 +288,7 @@ impl Inner {
         blocked.remove(&mut state);
         drop(state);
         self.changed.notify_all();
-        if let Some(event) = waiter.end() {
-            waiter.legacy(event);
-        }
+        waiter.end();
 
         struct Blocking<'a> {
             inner: &'a Inner,

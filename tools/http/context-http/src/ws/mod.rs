@@ -41,7 +41,7 @@
 //! a browser, with the subprotocol `context.bearer.<tenant_secret>`, is
 //! that tenant's **event channel**: everything the host
 //! routes to the tenant arrives without subscribing (progress, `wait` and
-//! `wait_end` of its requests; `graph_changed`, `saved` and `graph_busy` of
+//! `progress` of its requests; `graph_changed`, `saved` and `graph_busy` of
 //! the graphs it leases), and its requests run as the tenant. Subscriptions
 //! add daemon-wide events; an event that arrives both ways is sent once.
 //! Excess channels for a tenant are closed with a policy violation.

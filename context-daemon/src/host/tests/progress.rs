@@ -83,19 +83,12 @@ fn signals_do_not_take_the_host_lock() {
     let admitted = admit_read(&f, &key, Some(tenant), &request, &opts);
     let _guard = RunGuard::new(inner, &key, &admitted, Some(tenant));
     let span = inner.request_span(
-        &RequestRun { key: &key, admitted: &admitted, tenant: Some(tenant), request: request.id, opts: &opts },
+        &RequestRun { key: &key, admitted: &admitted, request: request.id, opts: &opts },
         &request,
     ).unwrap();
-    let (legacy_tx, legacy_rx) = mpsc::channel();
-    // Open after creating the span: the legacy sink must see new channels.
-    f.host.open_channel(tenant, Arc::new(move |event| {
-        if let Event::ReadProgress { chars, .. } = event {
-            legacy_tx.send(*chars).unwrap();
-        }
-    })).unwrap();
-
+    let initial = admitted.progress.remaining();
+    assert!(initial > Duration::ZERO);
     span.in_scope(begin);
-    assert_eq!(legacy_rx.recv_timeout(TIMEOUT).unwrap(), 0);
     let (go_tx, go_rx) = mpsc::channel();
     let (done_tx, done_rx) = mpsc::channel();
     let worker = spawn_in(span, "progress-with-host-locked", 2 << 20, move || {
@@ -110,7 +103,6 @@ fn signals_do_not_take_the_host_lock() {
     worker.join().unwrap();
     delivered.expect("a step must not wait for the host lock");
     assert_eq!(admitted.progress.remaining(), Duration::ZERO);
-    assert_eq!(legacy_rx.recv_timeout(TIMEOUT).unwrap(), CHARS);
 }
 
 #[test]
@@ -127,7 +119,7 @@ fn progress_of_one_request_ignores_another() {
     let _guard_a = RunGuard::new(inner, &a, &admitted_a, None);
     let _guard_b = RunGuard::new(inner, &b, &admitted_b, None);
     let span = |key, admitted, request: &Request| inner.request_span(
-        &RequestRun { key, admitted, tenant: None, request: request.id, opts: &opts },
+        &RequestRun { key, admitted, request: request.id, opts: &opts },
         request,
     ).unwrap();
     let span_a = span(&a, &admitted_a, &read_a);

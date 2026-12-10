@@ -43,6 +43,7 @@ use std::{
 };
 
 use context_trace::positioned::PositionedGraphRef;
+use context_format::native::GraphMeta;
 
 use context_api::util::sync::lock;
 
@@ -50,7 +51,6 @@ use crate::store::{
     GraphLocation,
     GraphStore,
     OpenGraph,
-    file::GraphMeta,
 };
 
 /// An open graph shared by concurrent commands.

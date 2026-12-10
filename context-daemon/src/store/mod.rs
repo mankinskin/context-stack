@@ -38,7 +38,7 @@ use context_trace::positioned::{
 };
 use fs2::FileExt;
 
-use self::file::GraphMeta;
+use context_format::native::GraphMeta;
 use context_api::{
     error::ApiError,
     types::{

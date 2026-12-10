@@ -60,6 +60,7 @@ pub use self::{
         Request,
         Response,
     },
+    display::holder_text,
     control::{
         Control,
         ControlOutcome,
@@ -89,28 +90,14 @@ pub use self::{
         ErrorKind,
         ErrorResponse,
     },
-    event::{
-        Event,
-        EventSink,
-        ReadPhase,
-        Topic,
-    },
+    event::{Event, EventSink, Topic},
     observe::{
         OBSERVE_HEADER,
         ObserveToken,
     },
     progress::{
-        Eta,
-        PlannedInput,
-        ProgressPhase,
-        ProgressSnapshot,
-        ProgressTracker,
         ProgressView,
-        ReadPlan,
-        holder_text,
-        plan_read,
         unique_request_id,
-        wait_text,
     },
 };
 

@@ -32,16 +32,40 @@ use crate::{
     state::Scope,
 };
 
-const ALL_TOPICS: [Topic; 3] =
-    [Topic::GraphChanged, Topic::ReadProgress, Topic::Saved];
+const ALL_TOPICS: [Topic; 2] = [Topic::GraphChanged, Topic::Saved];
 
 #[derive(Deserialize)]
 struct Subscribe {
     graph: String,
     #[serde(default)]
-    topics: Vec<Topic>,
+    topics: Option<Vec<Value>>,
     #[serde(default)]
     names: Vec<String>,
+}
+
+fn accepted_topics(requested: Option<Vec<Value>>) -> Vec<Topic> {
+    let Some(requested) = requested else {
+        return ALL_TOPICS.to_vec();
+    };
+    if requested.is_empty() {
+        return ALL_TOPICS.to_vec();
+    }
+    let mut accepted = Vec::new();
+    for value in requested {
+        let Some(name) = value.as_str() else { continue };
+        let topic = match name {
+            "graph_changed" => Topic::GraphChanged,
+            "progress" => Topic::Progress,
+            "saved" => Topic::Saved,
+            "trace" => Topic::Trace,
+            "graph_busy" | "wait" => Topic::GraphBusy,
+            _ => continue,
+        };
+        if !accepted.contains(&topic) {
+            accepted.push(topic);
+        }
+    }
+    accepted
 }
 
 #[derive(Deserialize)]
@@ -94,7 +118,7 @@ impl Connection {
         };
         let id = value.get("id").cloned().unwrap_or(Value::Null);
         if let Some(subscribe) = value.get("subscribe") {
-            let Subscribe { graph, topics, names } =
+            let Subscribe { graph, topics: requested, names } =
                 match Subscribe::deserialize(subscribe) {
                     Ok(subscribe) => subscribe,
                     Err(err) =>
@@ -105,6 +129,7 @@ impl Connection {
                         )
                         .await,
                 };
+            let topics = accepted_topics(requested);
             // Events carry the progress and changes of a graph: reading them
             // needs what a query of the graph needs.
             if let Err(refused) = self.access.check(Some(TokenPermission::Query)) {
@@ -120,11 +145,6 @@ impl Connection {
                 );
                 return send_text(tx, json!({ "id": id, "error": refused }).to_string()).await;
             }
-            let topics: Vec<Topic> = if topics.is_empty() {
-                ALL_TOPICS.to_vec()
-            } else {
-                topics
-            };
             lock(&subscriptions)
                 .entry(graph)
                 .or_default()

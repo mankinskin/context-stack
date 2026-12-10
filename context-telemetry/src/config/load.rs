@@ -28,9 +28,6 @@ use super::{
 
 type Env<'a> = &'a dyn Fn(&str) -> Option<String>;
 
-/// Variables of the old configuration, still understood with a warning.
-const LEGACY_FILTER: [&str; 2] = ["LOG_STDOUT_FILTER", "LOG_FILTER"];
-
 /// Load the configuration of `profile` from the process environment.
 pub fn load(
     profile: Profile,
@@ -197,13 +194,7 @@ fn apply_file(
     locations: &Locations,
     env: Env<'_>,
 ) {
-    let explicit = env("CONTEXT_TELEMETRY").map(PathBuf::from).or_else(|| {
-        let legacy = env("TRACING_CONFIG")?;
-        config
-            .warnings
-            .push(format!("TRACING_CONFIG={legacy} is deprecated; use CONTEXT_TELEMETRY (telemetry.toml)"));
-        Some(PathBuf::from(legacy))
-    });
+    let explicit = env("CONTEXT_TELEMETRY").map(PathBuf::from);
     let (path, required) = match (explicit, &locations.config_file) {
         (Some(path), _) => (path, true),
         (None, Some(path)) => (path.clone(), false),
@@ -264,7 +255,7 @@ fn apply_env(
     locations: &Locations,
     env: Env<'_>,
 ) {
-    apply_legacy(config, locations, env);
+    apply_legacy_trace(config, locations, env);
     if let Some(filter) = env("CONTEXT_LOG") {
         set_filter(config, filter, "CONTEXT_LOG");
     }
@@ -276,36 +267,14 @@ fn apply_env(
     }
 }
 
-fn apply_legacy(
+fn apply_legacy_trace(
     config: &mut TelemetryConfig,
     locations: &Locations,
     env: Env<'_>,
 ) {
-    let truthy = |name: &str| {
-        env(name).is_some_and(|value| matches!(value.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
-    };
-    let mut filtered = false;
-    for name in LEGACY_FILTER {
-        if let Some(filter) = env(name) {
-            config.warnings.push(format!("{name} is deprecated; use CONTEXT_LOG"));
-            if !filtered {
-                set_filter(config, filter, name);
-                filtered = true;
-            }
-        }
-    }
-    if truthy("LOG_STDOUT") {
-        config.warnings.push("LOG_STDOUT is deprecated; use CONTEXT_LOG=debug".to_owned());
-        if !filtered {
-            set_filter(config, "debug".to_owned(), "LOG_STDOUT");
-        }
-    }
-    if env("LOG_FILE_FILTER").is_some() {
-        config
-            .warnings
-            .push("LOG_FILE_FILTER is deprecated and ignored; the trace contains everything".to_owned());
-    }
-    if truthy("KEEP_SUCCESS_LOGS") {
+    if env("KEEP_SUCCESS_LOGS")
+        .is_some_and(|value| matches!(value.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+    {
         config.warnings.push("KEEP_SUCCESS_LOGS is deprecated; use CONTEXT_TRACE=on".to_owned());
         set_trace(config, locations, "on");
     }

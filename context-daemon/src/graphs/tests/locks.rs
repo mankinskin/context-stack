@@ -38,24 +38,11 @@ fn lock_wait_reports_the_holder_and_succeeds_after_release() {
     run(&waiter, read("g", vec![text("xyzxyz")])).unwrap();
     release.join().unwrap();
     assert_eq!(info(&waiter, "g").input_count, 2);
-    use context_api::event::Event;
-    let events: Vec<_> = span.recorder().signals::<crate::host::FileWait>().into_iter()
-        .map(|signal| crate::host::file_wait(signal, None))
-        .collect();
-    let waits: Vec<_> = events
-        .iter()
-        .filter_map(|e| match e {
-            Event::Wait { reason, holder, graph, .. } => Some((reason.clone(), holder.clone(), graph.clone())),
-            _ => None,
-        })
-        .collect();
-    assert!(!waits.is_empty());
-    for (reason, holder, graph) in waits {
-        assert_eq!(reason, context_api::control::WaitReason::FileLock);
-        assert_eq!(graph, "g");
-        assert_eq!(holder.unwrap().pid, Some(std::process::id()));
-    }
-    assert!(events.iter().any(|e| matches!(e, Event::WaitEnd { .. })));
+    let waits = span.recorder().signals::<crate::host::FileWait>();
+    assert!(waits.len() >= 2);
+    assert!(waits.iter().all(|wait| wait.graph == "g"));
+    assert!(waits.iter().filter(|wait| !wait.ended).all(|wait| wait.pid == Some(std::process::id())));
+    assert!(waits.iter().any(|wait| wait.ended));
 }
 
 #[test]

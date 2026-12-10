@@ -68,7 +68,7 @@ plan's steps.
 | F10 | `Session` implements `Backend`, so code can execute requests without admission (only tests do). | `context-daemon/src/session/backend.rs` |
 | F11 | The host lock is on the progress path beyond reader signals: 13 `with_running` calls update the tracker (load, fixed phases, save). | `host/execute.rs` (11), `host/leases.rs` (2), `host/state.rs` l. 377 |
 | F13 | The legacy crates had a viewer pipeline on `tracing` (`GraphOpEvent`, `graph-replay/v1`, JSON in a string field, `path_id` correlation, a snapshot per event); the positioned crates emit nothing a viewer can use. The log parser and `LogFileInfo` flags still target that legacy format. | `context-trace-legacy/src/graph/visualization.rs` l. 650–750; `packages/context-types/src/generated/GraphOpEvent.ts`; `context-daemon/src/logs/log_parser/mod.rs` l. 1–30 |
-| F14 | Three configuration surfaces for logging: `LOG_FILTER`/`LOG_STDOUT*`/`TRACING_CONFIG` (test tracing), `RUST_LOG` with per-binary defaults, none in the CLI. | `context-trace/src/logging/tracing_utils/config/loader.rs` l. 150–315; binaries' `main.rs` |
+| F14 | Three configuration surfaces for logging: `LOG_FILTER`/`LOG_STDOUT*`/`TRACING_CONFIG` (test tracing), `RUST_LOG` with per-binary defaults, none in the CLI. The old variables' compatibility support was removed in E3. | `context-trace/src/logging/tracing_utils/config/loader.rs` l. 150–315; binaries' `main.rs` |
 | F12 | File reading is implemented three times (daemon, MCP, CLI), each with its own UTF-8 and path checks. | `ops/read.rs` l. 157–186, `context-mcp/src/server/files.rs` l. 98–121, `context-cli/src/input.rs` l. 131–150 |
 
 ## 3. Decisions
@@ -102,7 +102,7 @@ plan's steps.
 | T25 | **The maximal trace contains everything:** all levels and targets, every span's new/enter/exit/close with ids and parents. Console, request traces and measurements are filtered views of the same events. |
 | T26 | Functional results are return values (tokens, reports); sinks only observe (progress, recorded steps, delivery, files). |
 | T27 | **Typed signals** (`signals!`): stable name, target, level; flat primitive fields; `decode` from a record; declared in the emitting crate; TS types with feature `ts` (01 §3). |
-| T28 | **One configuration:** `TelemetryConfig` with profiles `Test`, `Dev`, `Production`, `Client`; loading order profile → file → environment (`CONTEXT_LOG`, `CONTEXT_TRACE`, `CONTEXT_CAPTURE`, `CONTEXT_PROFILE`) → flags → runtime `configure`; old variables warned until E3 (01 §5). |
+| T28 | **One configuration:** `TelemetryConfig` with profiles `Test`, `Dev`, `Production`, `Client`; loading order profile → file → environment (`CONTEXT_LOG`, `CONTEXT_TRACE`, `CONTEXT_CAPTURE`, `CONTEXT_PROFILE`) → flags → runtime `configure`; legacy filter and config-path variables removed in E3 (01 §5). |
 | T29 | **Request traces:** the maximal trace of one request span in trace/v1, one file per request in `<graph>.ctx.logs/`; on in `Test`/`Dev`, opt-in in `Production` (Q6); retention per graph (08 §2, §4). |
 | T30 | **Log commands = read API of request traces** for the viewer (replay, paged) and agents (jq, search, analysis); wire names kept (Q8); live access through a `trace` subscription topic (08 §4). |
 | T31 | **Viewer contract:** `graph.*` signals at the single mutation path (edit helpers, stage commit) plus `read.*`, `search.*`, `insert.*`; a completeness test replays the `graph.*` signals of every fixture read to the same graph (08 §3). |

@@ -127,7 +127,7 @@ fn observers_end_with_the_request_or_the_subscriber() {
 fn a_subscriber_that_arrives_late_gets_the_next_timer_event() {
     let f = fixture_with_progress(Duration::from_millis(20));
     f.create("g");
-    let writer = stepper();
+    let writer = stepper(&f.host);
     let opts = ExecOptions { observe: Some(token(A)), ..writer.opts() };
     thread::scope(|scope| {
         let _release = writer.release_on_drop();

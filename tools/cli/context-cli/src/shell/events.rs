@@ -48,7 +48,7 @@ impl Shared {
         let own = lock(&self.own);
         match &event {
             // Not subscribed: progress is observed per request.
-            Event::ReadProgress { .. } | Event::Progress { .. } | Event::Trace { .. } => return,
+            Event::Progress { .. } | Event::Trace { .. } => return,
             Event::GraphChanged {
                 graph,
                 generation,
@@ -72,11 +72,8 @@ impl Shared {
                 }
             },
             Event::Lagged { .. } => {},
-            // Wait rendering comes with the daemon connection.
-            Event::Wait { .. }
-            | Event::WaitEnd { .. }
-            | Event::GraphBusy { .. }
-            | Event::Unknown => return,
+            // Graph busy events are not shown in this shell.
+            Event::GraphBusy { .. } | Event::Unknown => return,
         }
         drop(own);
         if self.events.load(Ordering::SeqCst) {
@@ -100,17 +97,6 @@ fn event_line(event: &Event) -> String {
             format!("[event] saved {graph}: generation {generation}"),
         Event::Lagged { skipped } =>
             format!("[event] lagged: {skipped} events skipped"),
-        Event::ReadProgress {
-            graph,
-            input,
-            chars,
-            total,
-            ..
-        } => format!(
-            "[event] read_progress {graph}: input {input}, {chars}/{total} chars"
-        ),
-        Event::Wait { graph, .. } => format!("[event] wait {graph}"),
-        Event::WaitEnd { graph, .. } => format!("[event] wait_end {graph}"),
         Event::GraphBusy { graph, .. } => format!("[event] graph_busy {graph}"),
         Event::Progress { graph, .. } => format!("[event] progress {graph}"),
         Event::Trace { graph, .. } => format!("[event] trace {graph}"),

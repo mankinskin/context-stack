@@ -28,7 +28,6 @@ import type { ReadSet } from "./ReadSet";
 import type { ReadStep } from "./ReadStep";
 import type { RequestCreated } from "./RequestCreated";
 import type { RequestFinished } from "./RequestFinished";
-import type { LegacyEvent } from "./LegacyEvent";
 import type { RequestProgressEvent } from "./RequestProgressEvent";
 import type { RequestSaving } from "./RequestSaving";
 import type { SearchCompare } from "./SearchCompare";
@@ -66,7 +65,6 @@ export type SignalFields = {
   "read.step": ReadStep;
   "request.created": RequestCreated;
   "request.finished": RequestFinished;
-  "request.legacy_event": LegacyEvent;
   "request.progress": RequestProgressEvent;
   "request.saving": RequestSaving;
   "search.compare": SearchCompare;
@@ -106,7 +104,6 @@ export type {
   ReadStep,
   RequestCreated,
   RequestFinished,
-  LegacyEvent,
   RequestProgressEvent,
   RequestSaving,
   SearchCompare,

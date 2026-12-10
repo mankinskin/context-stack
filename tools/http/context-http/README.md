@@ -113,7 +113,7 @@ All routes are under `/v1`. Unless noted, the body is the `Response` JSON
 | `GET /v1/graphs/{g}/search?q=&view=&limit=&label_width=` | `search` (`view`: `summary`, `path`, `parents`) |
 | `GET /v1/graphs/{g}/vertex/{ref}?label_width=&span=` | `vertex`; digits select an index, anything else the vertex text; `span=A..B` labels the vertex with its chars `A..B` |
 | `GET /v1/graphs/{g}/render?format=&root=&depth=&force=&label_width=` | `render`; raw body: `dot` → `text/vnd.graphviz`, `ascii`/`ascii_dag`/`mermaid` → `text/plain; charset=utf-8`, `json` → the `Response` JSON |
-| `POST /v1/graphs/{g}/read?label=&split=&create=&id=` | `read` of the `text/plain` body (UTF-8) as one input source (`split`: `none`, `lines`, `paragraphs`); `id` (a `u64`, optional) tags the request: its `read_progress` events and the response carry it (an invalid id → 400 `invalid_input`) |
+| `POST /v1/graphs/{g}/read?label=&split=&create=&id=` | `read` of the `text/plain` body (UTF-8) as one input source (`split`: `none`, `lines`, `paragraphs`); `id` (a `u64`, optional) tags the response (an invalid id → 400 `invalid_input`) |
 | `POST /v1/graphs/{g}/read` with `Content-Type: application/x-context-inputs` | one `read` of all inputs of a [framed body](#framed-read-body); the options are in its header, the route then takes no query parameters |
 | `POST /v1/graphs/{g}/save` | `save` |
 | `POST /v1/hello`, `POST /v1/leases`, `DELETE /v1/leases/{g}`, `POST /v1/graphs/{g}/close`, `GET /v1/status` | the controls `hello`, `lease`, `release`, `close`, `status`; the body is the control's JSON object without `control` (and without `graph` where the route names it), the reply a `ControlResponse` (`{"ok":{"reply":"lease",...}}`). On both listeners, within the token's permissions |
@@ -195,15 +195,18 @@ Text frames, one JSON message per frame. Authentication: the
 ```jsonc
 // client → server
 {"id": 1, "command": "search", "graph": "corpus", "query": "brown fox", "view": "parents"}
-{"id": 2, "subscribe": {"graph": "corpus", "topics": ["graph_changed", "read_progress"]}}
-{"id": 3, "unsubscribe": {"graph": "corpus"}}
+{"id": 2, "subscribe": {"graph": "corpus", "topics": ["graph_changed", "saved"]}}
+{"id": 3, "observe": {"token": "128-bit-token"}}
+{"id": 4, "command": "read", "graph": "corpus", "inputs": [{"kind": "text", "text": "..."}], "observe_token": "128-bit-token"}
+{"id": 5, "unsubscribe": {"graph": "corpus"}}
 
 // server → client
 {"id": 1, "ok": {"search": {...}}}
-{"id": 2, "ok": {"subscribed": ["graph_changed", "read_progress"]}}
-{"id": 3, "ok": {"unsubscribed": "corpus"}}
-{"event": "read_progress", "graph": "corpus", "request": 7, "input": 1, "chars": 120000, "total": 500000,
- "phase": "reading", "label": "chapter-02.txt", "inputs": 5, "request_chars": 210000, "request_total": 900000}
+{"id": 2, "ok": {"subscribed": ["graph_changed", "saved"]}}
+{"id": 5, "ok": {"unsubscribed": "corpus"}}
+{"event": "progress", "request_id": 7, "graph": "corpus", "phase": "reading",
+ "elapsed_ms": 1200, "remaining_ms": 3400, "amount": {"done": 120000, "total": 500000, "unit": "chars"},
+ "item": {"index": 1, "count": 5, "label": "chapter-02.txt"}}
 {"event": "graph_changed", "graph": "corpus", "generation": 42, "vertex_count": 18304, "new_inputs": [3]}
 {"event": "saved", "graph": "corpus", "generation": 42}
 {"event": "lagged", "skipped": 17}
@@ -211,16 +214,18 @@ Text frames, one JSON message per frame. Authentication: the
 
 - Requests run concurrently; responses carry the request `id` and may arrive
   out of order (a query finishes before an earlier long read).
-- `subscribe` without `topics` subscribes to all (`graph_changed`,
-  `read_progress`, `saved`); `unsubscribe` without `graph` drops all.
-- `read_progress` reports a running `read`/`create` of
-  the request with id `request` (absent for requests without id): `input`
-  (index after splitting), `chars`/`total` of that input, and — omitted by
-  older servers, so optional — `phase` (`reading`, or `saving` once before
-  the graph is saved, then followed by `saved`), `label` of the input,
-  `inputs` (items of the request), `request_chars`/`request_total` (chars
-  of the whole request). An event is sent at the start and end of every
-  non-empty input and at most every 100 ms in between.
+- `subscribe` without `topics` subscribes to all graph topics
+  (`graph_changed`, `saved`). `graph_busy` has its own opt-in topic;
+  request `progress` is never part of graph-wide subscriptions. Unknown
+  topic names are ignored, and the removed `read_progress` topic is dropped;
+  the old `wait` topic is accepted as an alias for `graph_busy`.
+- `observe` registers a 128-bit request token on this WebSocket. A command
+  carries the same value in `observe_token`; progress is then delivered only
+  to that observer. `/v1/execute` and the framed read route accept it in the
+  `X-Context-Observe` header. The event reports its phase, elapsed and
+  remaining milliseconds, optional amount and item, and blocked reason,
+  holder and queue position. A connection can observe at most 16 live
+  requests.
 - Events come from a bounded broadcast channel (1024); a subscriber that
   falls behind receives `{"event":"lagged","skipped":N}` instead of slowing
   the server.
@@ -289,7 +294,7 @@ not private).
   and send `Authorization: Bearer <tenant_secret>` on every request and on
   the WebSocket; a secret anywhere else is ignored. Without it a request is
   anonymous (an implicit lease for the request). A WebSocket of a tenant is
-  its event channel: its requests' `read_progress`/`wait`/`wait_end` and the
+  its event channel: its requests' `progress` and the
   `graph_changed`/`saved`/`graph_busy` events of graphs it leases arrive
   without subscribing. The daemon pings every 15 s and drops a peer silent
   for two intervals.

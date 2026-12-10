@@ -32,7 +32,7 @@ fn queries_during_a_read_see_a_valid_graph() {
         .map(|index| atoms[index % atoms.len()].as_str())
         .collect::<Vec<_>>()
         .join("\n");
-    let stepper = stepper();
+    let stepper = stepper(&f.host);
     let done = Arc::new(AtomicBool::new(false));
 
     thread::scope(|scope| {
@@ -62,14 +62,7 @@ fn queries_during_a_read_see_a_valid_graph() {
             (result.into_result(), elapsed)
         });
 
-        assert!(matches!(
-            stepper.next(),
-            Event::ReadProgress {
-                input: 0,
-                chars: 0,
-                ..
-            }
-        ));
+        assert_eq!(stepper.next(), 0);
 
         let (queries_tx, queries_rx) = mpsc::channel();
         let query_done = done.clone();
@@ -161,7 +154,7 @@ fn concurrent_real_fixture_lines_expose_unpublished_inputs() {
         .collect();
     let first_line = lines[0].clone();
     let text = lines.join("\n");
-    let stepper = stepper();
+    let stepper = stepper(&f.host);
     let done = Arc::new(AtomicBool::new(false));
 
     thread::scope(|scope| {
@@ -194,14 +187,7 @@ fn concurrent_real_fixture_lines_expose_unpublished_inputs() {
             (result.into_result(), elapsed)
         });
 
-        assert!(matches!(
-            stepper.next(),
-            Event::ReadProgress {
-                input: 0,
-                chars: 0,
-                ..
-            }
-        ));
+        assert_eq!(stepper.next(), 0);
         stepper.step_to_input(1);
 
         // The read is held after the first line: its root is committed but
@@ -333,7 +319,7 @@ fn validate_after_a_read_sees_the_pending_inputs_as_recorded() {
     .unwrap();
     let (a, _) = f.tenant("a");
     let (b, _) = f.tenant("b");
-    let stepper = stepper();
+    let stepper = stepper(&f.host);
     thread::scope(|scope| {
         let _release = stepper.release_on_drop();
         let host = &f.host;

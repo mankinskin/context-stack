@@ -6,7 +6,11 @@ use crate::{
         ApiError,
         ErrorKind,
     },
-    event::Event,
+    event::{
+        Blocked,
+        Event,
+        ProgressPhase,
+    },
 };
 
 mod compat;
@@ -243,27 +247,19 @@ fn replies() -> Vec<ControlReply> {
 
 fn events() -> Vec<Event> {
     vec![
-        Event::Wait {
+        Event::Progress {
             request_id: Some(3),
             graph: "g".into(),
-            reason: WaitReason::LeaseUpgrade,
-            holder: Some(holder()),
-            position: 2,
-            eta_ms: Some(1500),
-            since: 9,
-        },
-        Event::Wait {
-            request_id: None,
-            graph: "g".into(),
-            reason: WaitReason::FileLock,
-            holder: None,
-            position: 0,
-            eta_ms: None,
-            since: 9,
-        },
-        Event::WaitEnd {
-            request_id: Some(3),
-            graph: "g".into(),
+            phase: ProgressPhase::Blocked,
+            elapsed_ms: 15,
+            remaining_ms: 1500,
+            amount: None,
+            item: None,
+            blocked: Some(Blocked {
+                reason: WaitReason::WriterQueue,
+                holder: Some(holder()),
+                position: 2,
+            }),
         },
         Event::GraphBusy {
             graph: "g".into(),

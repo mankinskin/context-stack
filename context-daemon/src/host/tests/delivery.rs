@@ -113,7 +113,7 @@ fn timer_updates_blocked_estimate_without_holding_host_lock() {
             let _ = paused.recv_timeout(TIMEOUT);
         }
     }))).unwrap();
-    let writer = stepper();
+    let writer = stepper(&f.host);
     let (opts, waiting) = observer();
     thread::scope(|scope| {
         let _release = writer.release_on_drop();
@@ -223,18 +223,14 @@ fn closing_a_clean_graph_with_save_does_not_report_saving() {
 }
 
 #[test]
-fn a_blocked_subscriber_cannot_stall_read_or_query() {
+fn a_blocked_graph_subscriber_cannot_stall_read_or_query() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = HostConfig::this_process();
     let (entered, slow) = mpsc::channel();
-    let (lagged, skipped) = mpsc::channel();
     let (release, paused) = mpsc::channel();
     let paused = Mutex::new(Some(paused));
     config.events = Some(Arc::new(move |event| {
-        if let Event::Lagged { skipped } = event {
-            let _ = lagged.send(*skipped);
-        }
-        if matches!(event, Event::ReadProgress { .. })
+        if matches!(event, Event::GraphChanged { .. })
             && let Some(paused) = paused.lock().unwrap().take()
         {
             let _ = entered.send(());
@@ -261,7 +257,6 @@ fn a_blocked_subscriber_cannot_stall_read_or_query() {
         release.send(()).unwrap();
         assert!(read.expect("slow subscriber blocked the read").is_ok());
         assert!(query.expect("slow subscriber blocked the query").is_ok());
-        assert!(skipped.recv_timeout(TIMEOUT).is_ok_and(|skipped| skipped > 0));
     });
 }
 

@@ -36,13 +36,13 @@ use context_api::{
     },
     util::sync::lock,
 };
+use context_format::native::GraphMeta;
 
 use crate::{
     store::{
         GraphLocation,
         OpenGraph,
         OpenMode,
-        file::GraphMeta,
     },
 };
 

@@ -13,11 +13,7 @@ use std::{
 };
 
 use context_api::{
-    command::{
-        Command,
-        Request,
-        Response,
-    },
+    command::{Request, Response},
     error::ApiError,
     types::Input,
 };
@@ -44,18 +40,13 @@ use super::{
     TenantId,
     access::Access,
     admission::Admitted,
-    delivery::{
-        Registration,
-        Route,
-    },
-    read_progress::LegacyProgress,
+    delivery::{Registration, Route},
     state::GraphKey,
 };
 
 pub(super) struct RequestRun<'a> {
     pub(super) key: &'a GraphKey,
     pub(super) admitted: &'a Admitted,
-    pub(super) tenant: Option<TenantId>,
     pub(super) request: Option<u64>,
     pub(super) opts: &'a ExecOptions,
 }
@@ -80,11 +71,6 @@ const INTEREST: Interest = Interest {
     targets: &["context::read", "context::request"],
     level: Level::TRACE,
     spans: false,
-};
-
-const LEGACY_INTEREST: Interest = Interest {
-    targets: &["context::read", "context::request", "context::delivery"],
-    ..INTEREST
 };
 
 impl Inner {
@@ -121,8 +107,6 @@ impl Inner {
                 session.as_ref().map(|(_, channels)| channels),
                 received,
                 labels,
-                self.public_graph(key),
-                id,
                 opts.observe.clone(),
             )
         });
@@ -193,23 +177,17 @@ impl Inner {
         request: Request,
     ) -> Response {
         let span = Span::current();
-        let legacy = if self.delivery.route(span.id().map(|id| id.into_u64())).is_some() {
-            match self.attach_request_sinks(&span, run, &request) {
-                Ok(legacy) => legacy,
-                Err(error) => return Response::from_result(request.id, Err(error)),
-            }
-        } else {
-            None
-        };
+        if self.delivery.route(span.id().map(|id| id.into_u64())).is_some()
+            && let Err(error) = self.attach_request_sinks(&span, run)
+        {
+            return Response::from_result(request.id, Err(error));
+        }
         let started = Instant::now();
         let pending = match Access::of(&request.command) {
             Access::Query => self.pending_source(),
             _ => PendingInputs::none(),
         };
         let response = self.graphs.execute_with(request, pending);
-        if let Some(legacy) = legacy {
-            legacy.flush();
-        }
         emit!(RequestFinished {
             ok: response.is_ok(),
             ms: started.elapsed().as_millis() as u64,
@@ -224,14 +202,13 @@ impl Inner {
         run: &RequestRun<'_>,
         request: &Request,
     ) -> Result<Span, ApiError> {
-        let session = self.session_channels(run.tenant);
         let span = self.new_request_span(
             run.key,
             request.id,
             request.command.name(),
-            session.as_ref().map(|(name, _)| name.as_str()),
+            None,
         );
-        self.attach_request_sinks(&span, run, request)?;
+        self.attach_request_sinks(&span, run)?;
         Ok(span)
     }
 
@@ -239,18 +216,9 @@ impl Inner {
         &self,
         span: &Span,
         run: &RequestRun<'_>,
-        request: &Request,
-    ) -> Result<Option<Arc<LegacyProgress>>, ApiError> {
+    ) -> Result<(), ApiError> {
         let telemetry_error = |error| ApiError::Internal(format!("request telemetry: {error}"));
-        self.attach_progress(span, &run.admitted)?;
-        if matches!(&request.command, Command::Read { .. } | Command::Create { .. }) {
-            let channels = self.session_channels(run.tenant).map(|(_, channels)| channels);
-            let subscribers = self.delivery.subscribers.clone().filter(|_| self.public_graph(run.key));
-            let legacy = Arc::new(LegacyProgress::new(run, request, channels, subscribers));
-            attach(span, LEGACY_INTEREST, legacy.clone()).map_err(telemetry_error)?;
-            return Ok(Some(legacy));
-        }
-        Ok(None)
+        self.attach_progress(span, &run.admitted).map_err(telemetry_error)
     }
 
     pub(super) fn attach_progress(

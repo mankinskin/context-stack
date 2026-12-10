@@ -23,7 +23,7 @@ fn shared_holders_query_while_a_read_runs() {
     for tenant in [a, b] {
         f.lease(tenant, LeaseMode::Shared);
     }
-    let stepper = stepper();
+    let stepper = stepper(&f.host);
     thread::scope(|s| {
         let _release = stepper.release_on_drop();
         let reader = s.spawn(|| {
@@ -47,7 +47,7 @@ fn shared_holders_query_while_a_read_runs() {
 /// §8 D2: a queued read gets `wait` events following the running read's
 /// ETA, a third read is at position 2 with an estimate at least the
 /// second's, with a finite initial estimate before the read reports
-/// progress; waits end with `wait_end`.
+/// progress and then complete.
 #[test]
 fn queued_reads_wait_with_estimates_of_the_running_read() {
     let f = fixture();
@@ -62,7 +62,7 @@ fn queued_reads_wait_with_estimates_of_the_running_read() {
     let (c, _) = f.tenant("c");
     // Four inputs of 200 chars at 40 chars per second of the test clock.
     let inputs: Vec<String> = ["ab", "cd", "ef", "gh"].iter().map(|pair| pair.repeat(100)).collect();
-    let stepper = timed_stepper(Some((f.clock.clone(), 40)));
+    let stepper = timed_stepper(&f.host, Some((f.clock.clone(), 40)));
     let (b_events, c_events) = (Recorder::default(), Recorder::default());
     let latest_eta = |events: &[Event]| waits(events).last().and_then(|wait| wait.2);
     thread::scope(|s| {
@@ -84,32 +84,29 @@ fn queued_reads_wait_with_estimates_of_the_running_read() {
         assert_eq!(first.1, 2);
         assert!(first.2.is_some());
 
-        // Input 0 read: 200 of 800 chars in 5 s, 15 s left. The waits
-        // follow the running read's estimate once it is recorded.
+        // Input 0 read: 200 of 800 chars in 5 s. The remaining estimate
+        // includes both the wait and each request's own work.
         stepper.step_to_input(1);
-        // The estimate depends on when the stepper's events arrive; within the
-        // tolerance of `assert_eta`.
-        let near = |expected: f64| move |eta: u64| (eta as f64 - expected).abs() <= ETA_ANCHOR_TOLERANCE * expected;
-        let eta_b = latest_eta(&b_events.wait_for(|e| latest_eta(e).is_some_and(near(15_000.0))));
-        assert_eta(eta_b, Duration::from_secs(15));
-        // Behind it: 102 chars at the running read's 40 chars per second.
-        let behind_b = |e: &[Event]| latest_eta(e).is_some_and(near(17_550.0));
+        // The estimate depends on when the stepper's signals arrive.
+        let near = |expected: f64| move |eta: u64| (eta as f64 - expected).abs() <= ETA_TOLERANCE * expected;
+        let eta_b = latest_eta(&b_events.wait_for(|e| latest_eta(e).is_some_and(near(17_550.0))));
+        assert_eta(eta_b, Duration::from_millis(17_550));
+        // The third request also includes the second request's work.
+        let behind_b = |e: &[Event]| latest_eta(e).is_some_and(near(18_300.0));
         let (_, position, eta_c, _) = waits(&c_events.wait_for(behind_b)).last().unwrap().clone();
         assert_eq!(position, 2);
         assert!(eta_c.unwrap() >= eta_b.unwrap(), "{eta_c:?} < {eta_b:?}");
 
-        // Input 1 read: 400 of 800 chars in 10 s, 10 s left.
+        // Input 1 read: 400 of 800 chars in 10 s; add B's own 2.55 s.
         stepper.step_to_input(2);
-        let later = latest_eta(&b_events.wait_for(|e| latest_eta(e).is_some_and(near(10_000.0))));
-        assert_eta(later, Duration::from_secs(10));
+        let later = latest_eta(&b_events.wait_for(|e| latest_eta(e).is_some_and(near(12_550.0))));
+        assert_eta(later, Duration::from_millis(12_550));
 
         stepper.finish();
         assert!(reader.join().unwrap().is_ok());
         assert!(second.join().unwrap().is_ok());
         assert!(third.join().unwrap().is_ok());
     });
-    assert!(ended(&b_events.events()), "{:?}", b_events.events());
-    assert!(ended(&c_events.events()), "{:?}", c_events.events());
 }
 
 #[test]
@@ -245,7 +242,6 @@ fn requests_with_wait_ms_wait_for_exclusive_leases() {
                 assert!(err.holder.is_some() && err.eta_ms.is_some());
             }
         });
-        assert!(ended(&events.events()));
     }
 }
 
@@ -277,7 +273,7 @@ fn panicking_sinks_leave_no_ticket_or_run_behind() {
         let graph = &state.access[&f.host.inner.key("g").unwrap().location.path];
         graph.queue.is_empty() && graph.running.is_empty() && graph.closing.is_none()
     };
-    let stepper = stepper();
+    let stepper = stepper(&f.host);
     thread::scope(|s| {
         let _release = stepper.release_on_drop();
         let reader = s.spawn(|| {
@@ -288,7 +284,7 @@ fn panicking_sinks_leave_no_ticket_or_run_behind() {
             wait_ms: None,
             observe: None,
             on_event: Some(Arc::new(|event| {
-                if matches!(event, Event::Wait { .. }) {
+                if matches!(event, Event::Progress { phase: ProgressPhase::Blocked, .. }) {
                     panic!("sink panics");
                 }
             })),

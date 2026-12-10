@@ -207,62 +207,6 @@ fn execute_echoes_the_request_id() {
     assert!(!response.is_ok());
 }
 
-#[test]
-fn read_progress_events_are_backward_compatible() {
-    use context_api::{
-        Event,
-        ReadPhase,
-    };
-    let old = json!({"event": "read_progress", "graph": "g", "request": 3, "input": 1, "chars": 4, "total": 9});
-    let event: Event = ::serde_json::from_value(old.clone()).unwrap();
-    assert_eq!(
-        event,
-        Event::ReadProgress {
-            graph: "g".into(),
-            request: Some(3),
-            input: 1,
-            chars: 4,
-            total: 9,
-            phase: None,
-            label: None,
-            inputs: None,
-            request_chars: None,
-            request_total: None,
-        }
-    );
-    assert_eq!(::serde_json::to_value(&event).unwrap(), old);
-
-    let new = Event::ReadProgress {
-        graph: "g".into(),
-        request: None,
-        input: 1,
-        chars: 9,
-        total: 9,
-        phase: Some(ReadPhase::Saving),
-        label: Some("b.txt".into()),
-        inputs: Some(2),
-        request_chars: Some(12),
-        request_total: Some(12),
-    };
-    let value = ::serde_json::to_value(&new).unwrap();
-    assert_eq!(
-        keys(&value),
-        ["chars", "event", "graph", "input", "inputs", "label", "phase", "request_chars", "request_total", "total"]
-    );
-    assert_eq!(value["phase"], "saving");
-    assert_eq!(::serde_json::from_value::<Event>(value).unwrap(), new);
-
-    // The generated TypeScript type marks the new fields optional.
-    let ts = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../packages/context-types/src/generated/Event.ts"),
-    )
-    .unwrap();
-    for field in ["phase?: ReadPhase", "label?: string", "inputs?: number", "request_chars?: number", "request_total?: number"] {
-        assert!(ts.contains(field), "Event.ts lacks `{field}`");
-    }
-}
-
 /// Unknown command fields are errors. Older clients send the removed
 /// `"dry_run": false` with every read: it is ignored and the read commits;
 /// `true` is refused.

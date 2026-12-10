@@ -140,11 +140,9 @@ save). The width comes from `COLUMNS` (default 80): on narrow
 terminals the bar shrinks and is dropped first, then the label is
 shortened in the middle (`ch…02.txt`), then counts and elapsed time go.
 
-Remote reads show the same line from the server's `read_progress` events
-of this command only (every read is one request under its own request
-id). If the event subscription fails,
-the command still runs and stderr shows `warning: no read progress:
-<message>` (not with `-q`).
+Remote reads show the same line from the server's per-request `progress`
+events. Progress is observed with a request-scoped token, not through the
+graph-wide event subscription.
 
 | Exit code | Meaning |
 |---|---|

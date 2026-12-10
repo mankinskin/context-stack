@@ -34,8 +34,6 @@ ts_export! {
         Loading,
         /// The graph is being closed and saved.
         Closing,
-        /// The daemon is starting.
-        DaemonStart,
         /// Another process holds the graph's file lock.
         FileLock,
         /// A reason this version does not know (a newer peer).

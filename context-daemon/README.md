@@ -98,7 +98,7 @@ Clients never run a `Graphs` themselves: there is no in-process mode.
 per-graph writer slot, queries run concurrently. Every command runs on a
 thread with a large stack (the algorithms recurse over the nesting depth);
 an algorithm panic drops the graph's unsaved state and returns an
-`internal` error. Events (`read_progress`, `graph_changed`, `saved`) go to
+`internal` error. Events (`progress`, `graph_changed`, `saved`) go to
 an `EventSink`.
 
 ## Features

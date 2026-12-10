@@ -3,7 +3,6 @@
 //! id (the reader's split moved to `crate::input::split`).
 
 pub mod file;
-pub mod split;
 pub mod sync;
 pub mod time;
 pub mod unix;

@@ -2,7 +2,6 @@ mod events;
 mod leases;
 mod locks;
 mod pending;
-mod plan;
 
 use std::{
     sync::Mutex as StdMutex,

@@ -50,7 +50,7 @@ pub fn split(
         match input {
             Input::Text { text, label } => {
                 let label = label.unwrap_or_else(|| "<text>".into());
-                split::split_each(&label, &text, split, |label, text, _| {
+                split::split_each(&label, &text, split, |label, text| {
                     sequences.push(Sequence {
                         label,
                         text: text.to_string(),

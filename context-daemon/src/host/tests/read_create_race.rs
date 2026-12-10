@@ -112,7 +112,7 @@ fn create_and_read_create_reconcile_graph_changes_ahead_in_the_queue() {
             .map(|m| m.len() as f64);
         let prior_wait = Recorder::default();
         let read_wait = Recorder::default();
-        let stepper = stepper();
+        let stepper = stepper(&host);
         thread::scope(|scope| {
             let blocker = blocker;
             let _release = stepper.release_on_drop();
@@ -125,12 +125,8 @@ fn create_and_read_create_reconcile_graph_changes_ahead_in_the_queue() {
             });
             prior_wait.wait_for(|events| !waits(events).is_empty());
             let wait_sink = read_wait.opts().on_event.unwrap();
-            let step_sink = stepper.opts().on_event.unwrap();
             let opts = ExecOptions {
-                on_event: Some(Arc::new(move |event| {
-                    wait_sink(event);
-                    step_sink(event);
-                })),
+                on_event: Some(wait_sink),
                 ..Default::default()
             };
             let host_ref = &host;

@@ -24,7 +24,7 @@ use context_telemetry::{
 };
 use context_trace::positioned::PositionedGraphRef;
 
-use crate::store::file::GraphMeta;
+use context_format::native::GraphMeta;
 
 pub(crate) struct ReadOutcome {
     pub inputs: Vec<ReadInputReport>,

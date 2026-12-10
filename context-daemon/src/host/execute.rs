@@ -249,7 +249,7 @@ impl Inner {
                 opts,
             )?;
             let mut guard = RunGuard::new(self, &key, &admitted, tenant);
-            let run = RequestRun { key: &key, admitted: &admitted, tenant, request: id, opts };
+            let run = RequestRun { key: &key, admitted: &admitted, request: id, opts };
             let progress = &admitted.progress;
             if needs_load {
                 self.ensure_loaded(&run)?;
@@ -277,7 +277,7 @@ impl Inner {
             opts,
         )?;
         let mut guard = RunGuard::new(self, &key, &admitted, tenant);
-        let run = RequestRun { key: &key, admitted: &admitted, tenant, request: id, opts };
+        let run = RequestRun { key: &key, admitted: &admitted, request: id, opts };
         let progress = &admitted.progress;
         if matches!(&request.command, Command::Read { create: true, .. }) {
             let bytes = super::work_context::graph_bytes(&key)?;

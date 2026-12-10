@@ -7,13 +7,12 @@ mod tests;
 pub(super) use channel::EventChannel;
 pub use observers::RequestObserver;
 pub(crate) use signals::{
-    FileWait,
     GraphBusy,
     GraphChanged,
     GraphSaved,
-    LegacyEvent,
     RequestProgressEvent,
 };
+pub(crate) use signals::FileWait;
 
 use std::{
     cell::Cell,
@@ -34,10 +33,6 @@ use std::{
 pub type Observer = context_api::event::EventSink;
 use context_api::{
     ObserveToken,
-    control::{
-        WaitHolder,
-        WaitReason,
-    },
     event::Event,
     util::sync::lock,
 };
@@ -83,8 +78,6 @@ pub(super) struct Route {
     delivered: AtomicU64,
     pub(super) received: Instant,
     pub(super) labels: Vec<String>,
-    public_graph: bool,
-    request: Option<u64>,
     observe: Option<ObserveToken>,
 }
 
@@ -94,7 +87,7 @@ impl Route {
     }
 
     pub(super) fn invalidate(&self) {
-        // Wait cleanup can hold the host lock; don't wait for an observer.
+        // Blocked-progress cleanup can hold the host lock; don't wait for an observer.
         self.delivered.fetch_max(self.revision(), Ordering::Relaxed);
     }
 
@@ -184,8 +177,6 @@ impl Delivery {
         channels: Option<&Channels>,
         received: Instant,
         labels: Vec<String>,
-        public_graph: bool,
-        request: Option<u64>,
         observe: Option<ObserveToken>,
     ) -> Registration<'_> {
         let id = span.id().expect("the request span is enabled").into_u64();
@@ -198,8 +189,6 @@ impl Delivery {
             delivered: AtomicU64::default(),
             received,
             labels,
-            public_graph,
-            request,
             observe,
         }));
         Registration { delivery: self, id }
@@ -243,19 +232,6 @@ impl Delivery {
             sink.push(event);
         }
     }
-    fn legacy(
-        &self,
-        route: &Route,
-        event: &Event,
-    ) {
-        if route.observer.is_some() || route.channels.is_some() {
-            route.send(event);
-        } else if route.public_graph
-            && let Some(sink) = &self.subscribers
-        {
-            sink.push(event);
-        }
-    }
 }
 
 impl Sink for Delivery {
@@ -291,34 +267,6 @@ impl Sink for Delivery {
                 holder,
                 eta_ms: Some(signal.eta_ms),
             });
-        } else if let Some(signal) = LegacyEvent::decode(record) {
-            let Ok(event) = serde_json::from_str(&signal.event) else { return };
-            if let Some(route) = self.route(record.span) {
-                self.legacy(&route, &event);
-            }
-        } else if let Some(signal) = FileWait::decode(record) {
-            if let Some(route) = self.route(record.span) {
-                self.legacy(&route, &file_wait(signal, route.request));
-            }
-        }
-    }
-}
-
-pub(crate) fn file_wait(
-    signal: FileWait,
-    request_id: Option<u64>,
-) -> Event {
-    if signal.ended {
-        Event::WaitEnd { request_id, graph: signal.graph }
-    } else {
-        Event::Wait {
-            request_id,
-            graph: signal.graph,
-            reason: WaitReason::FileLock,
-            holder: Some(WaitHolder { pid: signal.pid, ..WaitHolder::default() }),
-            position: 0,
-            eta_ms: None,
-            since: signal.since,
         }
     }
 }

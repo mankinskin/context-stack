@@ -91,7 +91,6 @@ async fn status_wait_events_and_the_write_limit() {
     sock.execute(None, create("g", "the quick brown fox")).await;
     let (blocker, blocker_id) = sock.hello("blocker").await;
     let (queuer, queuer_id) = sock.hello("queuer").await;
-    let mut ws = sock.ws(Some(&queuer), "").await;
 
     let long = {
         let sock = sock.clone();
@@ -135,16 +134,11 @@ async fn status_wait_events_and_the_write_limit() {
     assert!(queue.iter().all(|e| e["reason"] == "writer_queue"), "{g:#}");
     assert!(!long.is_finished(), "the read ended before the checks");
 
-    // The waiting tenant's channel got `wait` events, then `wait_end`.
-    let wait = ws_until(&mut ws, |e| e["event"] == "wait").await;
-    assert_eq!(wait["reason"], "writer_queue", "{wait}");
-    assert_eq!(wait["holder"]["public_id"], blocker_id.as_str(), "{wait}");
     let (code, reply) = long.await.unwrap();
     assert_eq!(code, 200, "{reply}");
     for request in queued {
         let (code, reply) = request.await.unwrap();
         assert_eq!(code, 200, "{reply}");
     }
-    ws_until(&mut ws, |e| e["event"] == "wait_end").await;
     daemon.stop().await;
 }

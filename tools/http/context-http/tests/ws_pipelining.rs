@@ -53,7 +53,7 @@ async fn ws_pipelining() {
     assert_eq!(error_kind(&replies[&json!(9)]), "invalid_input");
     assert_eq!(
         replies[&json!(10)]["ok"]["subscribed"],
-        json!(["graph_changed", "read_progress", "saved"])
+        json!(["graph_changed", "saved"])
     );
     assert_eq!(error_kind(&replies[&Value::Null]), "invalid_input");
     let read_position = order.iter().position(|id| id == &json!(1)).unwrap();
@@ -87,6 +87,48 @@ async fn ws_pipelining() {
     server.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ws_subscriptions_ignore_removed_topics_and_map_wait() {
+    let server = TestServer::start().await;
+    let (status, _) = server.post_text("/v1/graphs/g/read?create=true", "abcabcab").await;
+    assert_eq!(status, StatusCode::OK);
+
+    let mut ws = server.ws().await;
+    ws.send(json!({
+        "id": 1,
+        "subscribe": {
+            "graph": "g",
+            "topics": ["graph_changed", "read_progress"]
+        }
+    }))
+    .await;
+    let (_, reply) = ws.until_id(1).await;
+    assert_eq!(reply["ok"]["subscribed"], json!(["graph_changed"]));
+
+    ws.send(json!({
+        "id": 2,
+        "command": "read",
+        "graph": "g",
+        "inputs": [{ "kind": "text", "text": "xyzxy" }]
+    }))
+    .await;
+    let (mut changed, mut replied) = (false, false);
+    while !changed || !replied {
+        let message = ws.recv().await;
+        changed |= message["event"] == "graph_changed" && message["new_inputs"] == json!([1]);
+        replied |= message["id"] == 2;
+    }
+
+    ws.send(json!({
+        "id": 3,
+        "subscribe": { "graph": "g", "topics": ["wait"] }
+    }))
+    .await;
+    let (_, reply) = ws.until_id(3).await;
+    assert_eq!(reply["ok"]["subscribed"], json!(["graph_busy"]));
+    server.stop().await;
+}
+
 /// A token without `query` cannot subscribe, so it gets no events of a graph.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ws_subscribe_needs_the_query_permission() {
@@ -105,7 +147,7 @@ async fn ws_subscribe_needs_the_query_permission() {
     let mut allowed = Ws::connect_with(&url, Some(&reader)).await;
     allowed.send(json!({ "id": 1, "subscribe": { "graph": "g" } })).await;
     let (_, reply) = allowed.until_id(1).await;
-    assert_eq!(reply["ok"]["subscribed"], json!(["graph_changed", "read_progress", "saved"]));
+    assert_eq!(reply["ok"]["subscribed"], json!(["graph_changed", "saved"]));
 
     denied
         .send(json!({ "id": 2, "command": "read", "graph": "g", "inputs": [{ "kind": "text", "text": "xyzxy" }] }))

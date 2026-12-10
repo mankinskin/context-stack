@@ -38,7 +38,7 @@ fn newer_progress_cannot_overtake_an_in_flight_delivery() {
         }
         send.send(*phase).unwrap();
     });
-    let _registered = delivery.register(&span, Some(observer), None, Instant::now(), Vec::new(), false, None, None);
+    let _registered = delivery.register(&span, Some(observer), None, Instant::now(), Vec::new(), None);
     let route = delivery.route(span.id().map(|id| id.into_u64())).unwrap();
     let older = route.revision();
     let newer = route.revision();
@@ -69,7 +69,7 @@ fn an_observer_never_gets_an_older_revision_after_a_newer_one() {
     let delivery = Delivery::new(Weak::new(), None, None, 0);
     let _tracing = context_telemetry::test::span("observer_order");
     let span = Arc::new(tracing::debug_span!("request"));
-    let _registered = delivery.register(&span, None, None, Instant::now(), Vec::new(), false, None, None);
+    let _registered = delivery.register(&span, None, None, Instant::now(), Vec::new(), None);
     let route = delivery.route(span.id().map(|id| id.into_u64())).unwrap();
     let (send, received) = mpsc::channel();
     let observer: Observer = Arc::new(move |event: &Event| {

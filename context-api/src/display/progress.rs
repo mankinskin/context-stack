@@ -6,10 +6,14 @@ use std::time::{
 };
 
 use crate::{
+    control::{
+        WaitHolder,
+        WaitReason,
+    },
     display::{
         amount::amount_text,
+        holder::holder_text,
         time::duration_text,
-        wait::reason_text,
     },
     event::ProgressPhase,
     progress::ProgressView,
@@ -41,6 +45,26 @@ pub fn progress_text(
         parts.push(format!("{} left", duration_text(remaining)));
     }
     parts.join(" · ")
+}
+
+fn reason_text(
+    reason: WaitReason,
+    holder: Option<&WaitHolder>,
+) -> String {
+    let by = |prefix: &str| {
+        holder
+            .map(|holder| format!(" {prefix} {}", holder_text(holder)))
+            .unwrap_or_default()
+    };
+    match reason {
+        WaitReason::WriterQueue => format!("write{}", by("by")),
+        WaitReason::ExclusiveLease => format!("exclusive lease{}", by("of")),
+        WaitReason::LeaseUpgrade => "running requests".into(),
+        WaitReason::Loading => "loading".into(),
+        WaitReason::Closing => "closing".into(),
+        WaitReason::FileLock => format!("file lock{}", by("held by")),
+        WaitReason::Unknown => "busy".into(),
+    }
 }
 
 fn head(view: &ProgressView) -> String {

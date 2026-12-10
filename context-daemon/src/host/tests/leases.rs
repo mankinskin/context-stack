@@ -76,7 +76,7 @@ fn running_requests_keep_their_lease() {
     let f = fixture();
     f.create("g");
     let (a, _) = f.tenant("a");
-    let stepper = stepper();
+    let stepper = stepper(&f.host);
     thread::scope(|s| {
         let _release = stepper.release_on_drop();
         let reader = s.spawn(|| {

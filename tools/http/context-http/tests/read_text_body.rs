@@ -21,10 +21,10 @@ async fn read_body_and_compare(bytes: usize) {
     let text = corpus(bytes);
 
     let mut ws = server.ws().await;
-    ws.send(json!({ "id": 1, "subscribe": { "graph": "g", "topics": ["graph_changed", "read_progress"] } }))
+    ws.send(json!({ "id": 1, "subscribe": { "graph": "g", "topics": ["graph_changed"] } }))
         .await;
     let (_, subscribed) = ws.until_id(1).await;
-    assert_eq!(subscribed["ok"]["subscribed"], json!(["graph_changed", "read_progress"]));
+    assert_eq!(subscribed["ok"]["subscribed"], json!(["graph_changed"]));
 
     let (status, read) = server
         .post_text("/v1/graphs/g/read?create=true&label=corpus.txt&split=lines", text.clone())
@@ -32,22 +32,14 @@ async fn read_body_and_compare(bytes: usize) {
     assert_eq!(status, StatusCode::OK, "{read}");
     let report = ok(&read, "read");
 
-    let mut progress = 0;
     let changed = loop {
         let event = ws.recv().await;
         match event["event"].as_str() {
-            Some("read_progress") => {
-                assert_eq!(event["graph"], "g");
-                progress += 1;
-            },
             Some("graph_changed") => break event,
-            // many short inputs emit more progress events than the channel
-            // holds while this test does not read the socket
             Some("lagged") => assert!(event["skipped"].as_u64().unwrap() > 0),
             other => panic!("unexpected message {other:?}: {event}"),
         }
     };
-    assert!(progress > 0, "no read_progress events");
     assert_eq!(changed["graph"], "g");
     assert_eq!(changed["vertex_count"], report["vertex_count_after"]);
     assert_eq!(
@@ -121,13 +113,12 @@ async fn large_bodies() {
     server.stop().await;
 }
 
-/// `?id=` tags the read: its progress events (including the `saving`
-/// phase before the `saved` event) and the response carry the id.
+/// `?id=` tags the response; graph notifications remain independent of it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn read_text_with_id() {
     let server = TestServer::start().await;
     let mut ws = server.ws().await;
-    ws.send(json!({ "id": 1, "subscribe": { "graph": "g", "topics": ["read_progress", "saved"] } }))
+    ws.send(json!({ "id": 1, "subscribe": { "graph": "g", "topics": ["saved"] } }))
         .await;
     ws.until_id(1).await;
 
@@ -138,27 +129,14 @@ async fn read_text_with_id() {
     assert_eq!(status, StatusCode::OK, "{read}");
     assert_eq!(read["id"], 42);
     let report = ok(&read, "read");
-    let chars: u64 = report["inputs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|input| input["chars"].as_u64().unwrap())
-        .sum();
-
-    let mut saving = false;
     loop {
         let event = ws.recv().await;
         match event["event"].as_str() {
-            Some("read_progress") => {
-                assert_eq!(event["request"], 42, "{event}");
-                assert_eq!(event["request_total"], chars, "{event}");
-                saving |= event["phase"] == "saving";
-            },
             Some("saved") => break,
             other => panic!("unexpected message {other:?}: {event}"),
         }
     }
-    assert!(saving, "no saving progress before saved");
+    assert_eq!(report["inputs"].as_array().unwrap().len(), 3);
 
     let (status, invalid) = server.post_text("/v1/graphs/g/read?id=x", "abc").await;
     assert_eq!((status, error_kind(&invalid)), (StatusCode::BAD_REQUEST, "invalid_input"));

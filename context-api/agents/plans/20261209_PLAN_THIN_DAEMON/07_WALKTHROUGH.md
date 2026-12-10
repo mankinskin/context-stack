@@ -282,7 +282,7 @@ users (`session/tests/events.rs` tests of legacy `read_progress` move to
 
 **Clean-up:** `rg 'SignalSink|observed:|ReadSignal' context-daemon/src`
 empty; `graphs/read.rs` without `allow`; event snapshots of
-`host/tests/read_progress.rs` unchanged (the legacy event stays until E3).
+`host/tests/read_progress.rs` kept the legacy event until E3 removed it.
 
 ### C2 · request-local progress (GPT 6.2 Sol)
 
@@ -380,8 +380,8 @@ let config = context_telemetry::load(Profile::for_build(), &Locations::daemon(&p
 let _telemetry = context_telemetry::init(config)?;     // handle kept for `configure`
 ```
 
-`init_test_tracing!()` becomes a wrapper of `test::span(test_name)`
-(until E3); per-test files appear only on failure or with
+The thin-stack crates use `test::span(test_name)`; the legacy crates keep
+their wrapper. Per-test files appear only on failure or with
 `CONTEXT_TRACE=1` (Q7).
 
 **Remove:** the three `tracing_subscriber::fmt()` builders, `filter()`,
@@ -438,7 +438,7 @@ type outside `context-telemetry`).
 | new `host/timer.rs` | — | 05 §2 |
 | `context-api/src/event.rs` | no `Progress` | `Event::Progress` (redesign 02 §5) |
 
-**Clean-up:** the legacy `ReadProgress` sink stays until E3; the timer
+**Clean-up:** the legacy `ReadProgress` sink stayed until E3; the timer
 thread joins on `Host` drop (test: no thread left after drop); a guard
 bans `EventSink` outside `host/delivery.rs` and `context-api`.
 
@@ -450,13 +450,12 @@ bans `EventSink` outside `host/delivery.rs` and `context-api`.
 
 ### E3 · removals (GPT 6 Luna)
 
-The names and files of 05 §4, plus from this plan: `host/read_progress.rs`
-and the `legacy` tee in `host/execute.rs`, the `pub use` re-exports marked
-`// until E3` (`util::split`, `store::file::GraphMeta`), `split_each`'s
-end offset (`input/split.rs`), `Event::ReadProgress`, `Wait`, `WaitEnd`
-and their users in the file list of `rg -l 'plan_read|ProgressTracker|ReadPlan|DaemonStart|read_progress'`
-(31 files at `f70551f`). Test: `context-daemon/tests/guard.rs` gains the
-removed names.
+Removed the names and files of 05 §4, plus `host/read_progress.rs`,
+`LegacyProgress`/`LegacyEvent`, the legacy event tee, `split_each`'s end
+offset, and the obsolete `ReadProgress`, `Wait`, and `WaitEnd` events.
+The `util::split` and `store::file::GraphMeta` re-exports were removed.
+The guard scans source files for removed identifiers, excluding plan docs
+and itself.
 
 ### E4 · docs and live check (GPT 6 Luna + coordinator)
 

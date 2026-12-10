@@ -20,6 +20,7 @@ use context_trace::positioned::{
     PositionedGraph,
     PositionedGraphRef,
 };
+use context_format::native::GraphMeta;
 use fs2::FileExt;
 
 use super::{
@@ -28,10 +29,7 @@ use super::{
     FileStamp,
     OpenGraph,
     OpenMode,
-    file::{
-        self,
-        GraphMeta,
-    },
+    file,
     is_path_ref,
     lock_holder,
     summary,

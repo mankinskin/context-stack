@@ -3,7 +3,7 @@
 use super::*;
 
 #[test]
-fn read_progress_reaches_its_reader_and_a_queued_read_reports_the_wait() {
+fn request_progress_reaches_its_reader_and_reports_blocking() {
     let store = Store::new();
     let mut a = Mcp::spawn(store.path(), &[]);
     let mut b = Mcp::spawn(store.path(), &[]);
@@ -79,7 +79,7 @@ fn unloading_waits_for_the_other_servers_running_request() {
 /// strictly increasing elapsed seconds, `total` never below them, and the
 /// result has no `id` (moved from the CLI's MCP proxy suite).
 #[test]
-fn read_progress_through_the_daemon_is_increasing() {
+fn request_progress_through_the_daemon_is_increasing() {
     let store = Store::new();
     let mut mcp = Mcp::spawn(store.path(), &[]);
     // The daemon runs and the graph exists: no start wait in the read.

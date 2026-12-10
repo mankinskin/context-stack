@@ -27,6 +27,26 @@ const BANNED: [&str; 9] = [
 
 /// Progress plumbing that graph code no longer takes as a parameter.
 const NO_CALLBACKS: [&str; 3] = ["EventSink", "SignalSink", "Observer"];
+const REMOVED_E3: [&str; 18] = [
+    "ReadPlan",
+    "plan_read",
+    "ProgressTracker",
+    "ReadProgress",
+    "ReadPhase",
+    "Event::Wait",
+    "Event::WaitEnd",
+    "Topic::ReadProgress",
+    "Topic::Wait",
+    "wait_text",
+    "WaitReason::DaemonStart",
+    "LegacyProgress",
+    "LegacyEvent",
+    "Rates",
+    "util::split",
+    "TRACING_CONFIG",
+    "LOG_FILTER",
+    "LOG_STDOUT",
+];
 
 fn sources(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
@@ -50,6 +70,30 @@ fn src() -> Vec<(PathBuf, String)> {
             (path, text)
         })
         .collect()
+}
+
+fn workspace_sources(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            if path.file_name().is_some_and(|name| {
+                let name = name.to_string_lossy().to_ascii_lowercase();
+                name == ".git" || name == "target" || name == "node_modules"
+                    || name == "plans" || name.contains("changelog")
+            }) {
+                continue;
+            }
+            out.extend(workspace_sources(&path));
+        } else if path.extension().is_some_and(|ext| {
+            matches!(ext.to_str(), Some("rs" | "ts" | "tsx" | "js" | "jsx"))
+        }) && !path.ends_with("context-daemon/tests/guard.rs")
+        {
+            out.push(path);
+        }
+    }
+    out.sort();
+    out
 }
 
 /// Occurrences of `needle` not preceded by an identifier character.
@@ -123,4 +167,28 @@ fn event_sink_is_owned_by_delivery() {
         .map(|(path, _)| path)
         .collect();
     assert!(hits.is_empty(), "EventSink used outside delivery: {hits:#?}");
+}
+
+#[test]
+fn e3_removed_identifiers_stay_out_of_source() {
+    let workspace = Path::new(ROOT).parent().unwrap();
+    let hits: Vec<_> = workspace_sources(workspace)
+        .into_iter()
+        .filter_map(|path| {
+            let text = fs::read_to_string(&path).unwrap();
+            REMOVED_E3
+                .iter()
+                .find(|name| text.contains(**name))
+                .map(|name| format!("{}: {name}", path.display()))
+        })
+        .collect();
+    assert!(hits.is_empty(), "E3 identifiers reappeared: {hits:#?}");
+    assert!(
+        !workspace
+            .join("context-api/tests/data/read_trace_1m.csv")
+            .exists(),
+        "removed read trace fixture remains"
+    );
+    let split = fs::read_to_string(workspace.join("context-api/src/input/split.rs")).unwrap();
+    assert!(!split.contains("FnMut(String, &str, usize)"), "split_each exposes its old end offset");
 }

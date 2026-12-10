@@ -3,7 +3,7 @@
 use super::*;
 
 #[tokio::test(flavor = "multi_thread")]
-async fn read_progress_notifications() {
+async fn progress_notifications() {
     let (dir, config) = store();
     let docs = dir.path().join("docs");
     fs::create_dir_all(&docs).unwrap();

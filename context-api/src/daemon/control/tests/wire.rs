@@ -67,21 +67,6 @@ fn wire_shapes() {
         serde_json::to_value(TenantKind::McpHttp).unwrap(),
         json!("mcp-http")
     );
-    assert_eq!(
-        serde_json::to_value(Event::Wait {
-            request_id: None,
-            graph: "g".into(),
-            reason: WaitReason::WriterQueue,
-            holder: None,
-            position: 1,
-            eta_ms: None,
-            since: 5,
-        })
-        .unwrap(),
-        json!({"event": "wait", "graph": "g", "reason": "writer_queue",
-               "position": 1, "since": 5}),
-        "an unknown estimate is absent, not null"
-    );
 }
 
 #[test]

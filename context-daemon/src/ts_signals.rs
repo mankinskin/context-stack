@@ -18,7 +18,6 @@ use crate::{
         GraphBusy,
         GraphChanged,
         GraphSaved,
-        LegacyEvent,
         RequestProgressEvent,
     },
     signals::*,
@@ -99,7 +98,6 @@ fn ts_signals() {
         GraphChanged,
         GraphSaved,
         GraphBusy,
-        LegacyEvent,
         FileWait,
     ];
     all.sort();

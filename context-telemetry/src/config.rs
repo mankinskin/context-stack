@@ -3,8 +3,7 @@
 //! The values come, in this order, from the defaults of the [`Profile`],
 //! the file `CONTEXT_TELEMETRY` (else [`Locations::config_file`]), the
 //! environment (`CONTEXT_LOG`, `CONTEXT_TRACE`, `CONTEXT_CAPTURE`,
-//! `CONTEXT_PROFILE`; the old `LOG_*`, `KEEP_SUCCESS_LOGS` and
-//! `TRACING_CONFIG` map to them with a warning until E3) and the
+//! `CONTEXT_PROFILE`, `RUST_LOG` and `KEEP_SUCCESS_LOGS`) and the
 //! command-line flags ([`Overrides`]). Loading is pure apart from reading
 //! the file: [`load_with`] takes the environment as a function.
 

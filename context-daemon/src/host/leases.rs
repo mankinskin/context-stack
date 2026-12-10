@@ -306,7 +306,7 @@ impl Inner {
                 opts,
             )?
         };
-        let run = RequestRun { key: &key, admitted: &admitted, tenant: Some(tenant), request, opts };
+        let run = RequestRun { key: &key, admitted: &admitted, request, opts };
         let progress = &admitted.progress;
         let mut guard = RunGuard::new(self, &key, &admitted, Some(tenant));
         guard.rollback = true;
@@ -403,7 +403,7 @@ impl Inner {
             opts,
         )?;
         let mut guard = RunGuard::new(self, &key, &admitted, tenant);
-        self.ensure_loaded(&RequestRun { key: &key, admitted: &admitted, tenant, request, opts })?;
+        self.ensure_loaded(&RequestRun { key: &key, admitted: &admitted, request, opts })?;
         guard.loaded = Some(self.graphs.is_open(&key.location));
         guard.success = true;
         Ok(ControlReply::Loaded {

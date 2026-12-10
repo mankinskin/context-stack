@@ -110,23 +110,10 @@ fn context_profile_selects_the_profile() {
 }
 
 #[test]
-fn old_variables_map_to_the_new_settings_with_a_warning() {
-    let cases: [(&[(&str, &str)], &str, bool); 4] = [
-        (&[("LOG_FILTER", "context_trace=debug")], "context_trace=debug", false),
-        (&[("LOG_STDOUT_FILTER", "info"), ("LOG_FILTER", "error")], "info", false),
-        (&[("LOG_STDOUT", "1")], "debug", false),
-        (&[("KEEP_SUCCESS_LOGS", "true")], "warn", true),
-    ];
-    for (vars, filter, always) in cases {
-        let config = load_in(Profile::Test, vars, Overrides::default());
-        assert_eq!(config.console.filter, filter, "{vars:?}");
-        assert_eq!(config.trace.always, always, "{vars:?}");
-        assert!(config.warnings.len() >= vars.len(), "{vars:?}: {:?}", config.warnings);
-        assert!(config.warnings.iter().all(|warning| warning.contains("deprecated")), "{:?}", config.warnings);
-    }
-    // The new variable wins over the old one, which still warns.
-    let config = load_in(Profile::Test, &[("LOG_FILTER", "error"), ("CONTEXT_LOG", "debug")], Overrides::default());
-    assert_eq!((config.console.filter.as_str(), config.warnings.len()), ("debug", 1));
+fn keep_success_logs_enables_trace() {
+    let config = load_in(Profile::Test, &[("KEEP_SUCCESS_LOGS", "true")], Overrides::default());
+    assert!(config.trace.always);
+    assert_eq!(config.warnings.len(), 1);
 }
 
 #[test]

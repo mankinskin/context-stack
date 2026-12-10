@@ -52,7 +52,7 @@ fn close_finishes_running_requests_and_fails_queued_writers() {
     let (a, _) = f.tenant("a");
     let (b, _) = f.tenant("b");
     let (c, _) = f.tenant("c");
-    let stepper = stepper();
+    let stepper = stepper(&f.host);
     let (closer, writer) = (Recorder::default(), Recorder::default());
     thread::scope(|s| {
         let _release = stepper.release_on_drop();
@@ -72,7 +72,6 @@ fn close_finishes_running_requests_and_fails_queued_writers() {
         assert!(matches!(close.join().unwrap(), Ok(ControlReply::Closed { .. })));
         assert_eq!(queued.join().unwrap().into_result().unwrap_err().kind, ErrorKind::Closed);
     });
-    assert!(ended(&writer.events()) && ended(&closer.events()));
     assert!(f.loaded().is_empty());
     assert!(f.file_lock_free("g"));
     assert!(f.leases("g").is_empty());
@@ -164,7 +163,7 @@ fn closes_that_time_out_leave_the_queue_behind_them() {
             &ExecOptions::default(),
         ).unwrap();
         let query = RunGuard::new(&f.host.inner, &key, &run, Some(a));
-        let stepper = stepper();
+        let stepper = stepper(&f.host);
         let (closer, behind) = (Recorder::default(), Recorder::default());
         let close_opts = ExecOptions {
             wait_ms: Some(1000),
@@ -202,7 +201,6 @@ fn closes_that_time_out_leave_the_queue_behind_them() {
                 drop(query);
             }
         });
-        assert!(ended(&behind.events()));
         f.host.close(Caller::Tenant(b), "g", true, false, &ExecOptions::default()).unwrap();
         assert!(f.loaded().is_empty() && f.file_lock_free("g"));
     }
@@ -217,7 +215,7 @@ fn a_close_queued_behind_a_close_gets_closed() {
     let (a, _) = f.tenant("a");
     let (b, _) = f.tenant("b");
     let (c, _) = f.tenant("c");
-    let stepper = stepper();
+    let stepper = stepper(&f.host);
     let (first, second) = (Recorder::default(), Recorder::default());
     thread::scope(|s| {
         let _release = stepper.release_on_drop();

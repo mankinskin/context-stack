@@ -36,17 +36,6 @@ fn unknown_fields_are_ignored() {
     }))
     .unwrap();
     assert_eq!(reply, ControlReply::Released { graph: "g".into() });
-    let event: Event = serde_json::from_value(json!({
-        "event": "wait_end", "graph": "g", "request_id": 1, "future": []
-    }))
-    .unwrap();
-    assert_eq!(
-        event,
-        Event::WaitEnd {
-            request_id: Some(1),
-            graph: "g".into()
-        }
-    );
     let error: ErrorResponse = serde_json::from_value(json!({
         "kind": "io", "message": "m", "future": 1
     }))
@@ -62,6 +51,23 @@ fn unknown_variants_become_unknown() {
     }))
     .unwrap();
     assert_eq!(event, Event::Unknown);
+    let progress: Event = serde_json::from_value(json!({
+        "event": "progress",
+        "request_id": 3,
+        "graph": "g",
+        "phase": "blocked",
+        "elapsed_ms": 10,
+        "remaining_ms": 20,
+        "blocked": {"reason": "from_the_future", "position": 0}
+    }))
+    .unwrap();
+    assert!(matches!(
+        progress,
+        Event::Progress {
+            blocked: Some(crate::event::Blocked { reason: WaitReason::Unknown, .. }),
+            ..
+        }
+    ));
     let reply: ControlReply = serde_json::from_value(json!({
         "reply": "from_the_future", "n": 1
     }))
@@ -73,18 +79,6 @@ fn unknown_variants_become_unknown() {
     .unwrap();
     assert_eq!(error.kind, ErrorKind::Unknown);
     assert_eq!(error.hints, ["h"]);
-    let wait: Event = serde_json::from_value(json!({
-        "event": "wait", "graph": "g", "reason": "from_the_future",
-        "position": 0, "since": 1
-    }))
-    .unwrap();
-    assert!(matches!(
-        wait,
-        Event::Wait {
-            reason: WaitReason::Unknown,
-            ..
-        }
-    ));
     let holder: WaitHolder =
         serde_json::from_value(json!({"kind": "from_the_future"})).unwrap();
     assert_eq!(holder.kind, Some(TenantKind::Unknown));

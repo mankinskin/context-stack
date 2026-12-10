@@ -3,63 +3,13 @@ import type { Amount } from "./Amount";
 import type { Blocked } from "./Blocked";
 import type { ItemProgress } from "./ItemProgress";
 import type { ProgressPhase } from "./ProgressPhase";
-import type { ReadPhase } from "./ReadPhase";
 import type { TraceRecord } from "./TraceRecord";
 import type { WaitHolder } from "./WaitHolder";
-import type { WaitReason } from "./WaitReason";
 
 /**
  * An event about a graph.
  */
-export type Event = { "event": "read_progress", graph: string, 
-/**
- * Id of the request that runs the read.
- */
-request: number | null, 
-/**
- * Index of the input within the request.
- */
-input: number, 
-/**
- * Chars of this input consumed so far.
- */
-chars: number, 
-/**
- * Chars of this input.
- */
-total: number, 
-/**
- * Phase of the read; absent (old servers) means reading.
- */
-phase?: ReadPhase, 
-/**
- * Label of `input`.
- */
-label?: string, 
-/**
- * Items of the request (after splitting).
- */
-inputs?: number, 
-/**
- * Chars of the whole request read so far.
- */
-request_chars?: number, 
-/**
- * Chars of all items of the request.
- */
-request_total?: number, } | { "event": "graph_changed", graph: string, generation: number, vertex_count: number, new_inputs: Array<number>, } | { "event": "saved", graph: string, generation: number, } | { "event": "lagged", skipped: number, } | { "event": "wait", request_id: number | null, graph: string, reason: WaitReason, holder?: WaitHolder, 
-/**
- * Writers ahead of this request in the graph's queue.
- */
-position: number, 
-/**
- * Estimated wait in milliseconds; absent when unknown.
- */
-eta_ms: number | null, 
-/**
- * When the wait began (Unix milliseconds).
- */
-since: number, } | { "event": "wait_end", request_id: number | null, graph: string, } | { "event": "graph_busy", graph: string, holder: WaitHolder, eta_ms: number | null, } | { "event": "progress", request_id: number | null, graph: string, phase: ProgressPhase, elapsed_ms: number, remaining_ms: number, amount?: Amount, item?: ItemProgress, blocked?: Blocked, } | { "event": "trace", graph: string, 
+export type Event = { "event": "graph_changed", graph: string, generation: number, vertex_count: number, new_inputs: Array<number>, } | { "event": "saved", graph: string, generation: number, } | { "event": "lagged", skipped: number, } | { "event": "graph_busy", graph: string, holder: WaitHolder, eta_ms: number | null, } | { "event": "progress", request_id: number | null, graph: string, phase: ProgressPhase, elapsed_ms: number, remaining_ms: number, amount?: Amount, item?: ItemProgress, blocked?: Blocked, } | { "event": "trace", graph: string, 
 /**
  * The request id of the caller (not unique: HTTP routes have
  * none, WebSocket clients choose theirs).

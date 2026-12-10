@@ -99,8 +99,9 @@ the span's records, footer; spec in `08_TRACES.md`).
 | `CONTEXT_PROFILE` | `test`, `dev`, `production` or `client` |
 | `CONTEXT_TELEMETRY` | path of a telemetry TOML file |
 
-`LOG_FILTER`, `LOG_STDOUT_FILTER`, `LOG_STDOUT`, `KEEP_SUCCESS_LOGS` and
-`TRACING_CONFIG` still work with a warning until E3. The file has the
+The legacy `LOG_*` and `TRACING_CONFIG` variables are no longer read.
+Use the `CONTEXT_*` variables above. `KEEP_SUCCESS_LOGS` remains a
+deprecated alias for `CONTEXT_TRACE=on`. The file has the
 tables `[console]` (`filter`, `ansi`), `[trace]` (`enabled`, `dir`,
 `max_files`, `max_bytes`, `enter_exit`), `[capture]` (`level`, `retention`)
 and the key `measure`.
@@ -108,8 +109,8 @@ and the key `measure`.
 For tests, `test::init` installs the `Test` profile once; `test::span`
 enters a dedicated span and attaches an in-memory recorder. The trace of a
 test is written to `target/test-logs/<crate>/<test>.jsonl` if the test
-panics, or always with `CONTEXT_TRACE=1`. `init_test_tracing!` of
-`context-trace` wraps `test::span` until E3.
+panics, or always with `CONTEXT_TRACE=1`. Legacy crates retain the
+`context-trace` `init_test_tracing!` helper.
 
 `tests/guard.rs` fails on `tracing_subscriber` builders (`fmt()`,
 `registry()`, …) outside this crate (legacy crates and the editor are

@@ -179,9 +179,8 @@ pub struct ConnectOptions {
     pub daemon_args: Vec<OsString>,
     /// The front end's command name, used in hints.
     pub program: String,
-    /// Receives waits that belong to no observed request: the daemon
-    /// starting (`wait` with reason `daemon_start`, graph `""`), ended by
-    /// `wait_end`.
+    /// Receives progress that belongs to no observed request, including the
+    /// daemon starting.
     pub events: Option<EventSink>,
     /// Use a daemon of another protocol anyway (with a note), for the
     /// controls that manage it: `status`, `shutdown`.
