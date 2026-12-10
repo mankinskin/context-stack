@@ -5,7 +5,10 @@
 use crate::edit::EditExt as _;
 use context_trace::positioned::GraphRead;
 use std::{
-    collections::BTreeSet,
+    collections::{
+        BTreeMap,
+        BTreeSet,
+    },
     panic::{
         AssertUnwindSafe,
         catch_unwind,
@@ -91,7 +94,33 @@ fn check_case(case: InsertCase) -> Publication {
 /// Insert gate (§12 3.4, §13): every insert case equals its oracle graph.
 #[test]
 fn insert_gate() {
-    let cases = insert_cases();
+    run_insert_gate(sample_insert_cases(insert_cases()));
+}
+
+#[test]
+#[ignore = "full insert-lane sweep; normal gate samples each base at three query positions"]
+fn insert_gate_full() {
+    run_insert_gate(insert_cases());
+}
+
+fn sample_insert_cases(cases: Vec<InsertCase>) -> Vec<InsertCase> {
+    let mut by_base: BTreeMap<String, Vec<InsertCase>> = BTreeMap::new();
+    for case in cases {
+        by_base.entry(case.base.name.clone()).or_default().push(case);
+    }
+    by_base
+        .into_values()
+        .flat_map(|cases| {
+            let last = cases.len() - 1;
+            let selected: BTreeSet<_> = [0, cases.len() / 2, last].into_iter().collect();
+            cases.into_iter().enumerate().filter_map(move |(index, case)| {
+                selected.contains(&index).then_some(case)
+            })
+        })
+        .collect()
+}
+
+fn run_insert_gate(cases: Vec<InsertCase>) {
     let total = cases.len();
     let mut failed = Vec::new();
     let mut created = 0;

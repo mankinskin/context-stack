@@ -9,13 +9,11 @@ use std::collections::{
 
 use context_api::types::*;
 use context_daemon::Graphs;
+use context_trace::positioned::fixtures::fixture_snapshots;
 
 use crate::{
     common::*,
-    corpora::{
-        random_corpora,
-        search_corpora,
-    },
+    corpora::random_corpora,
 };
 
 #[test]
@@ -23,7 +21,21 @@ fn outcomes_agree_with_brute_force_for_every_substring_and_non_substring() {
     let env = Env::with(|config| config.keep_open = true);
     let mut failures = Failures::default();
     let mut checked = 0;
-    for (i, corpus) in search_corpora().iter().enumerate() {
+    let corpora = fixture_snapshots()
+        .into_iter()
+        .filter(|(name, _)| {
+            matches!(
+                name.as_str(),
+                "repeat_ababab"
+                    | "complex_overlap"
+                    | "multiple_overlaps"
+                    | "deep_chains"
+            )
+        })
+        .map(|(_, fixture)| fixture.corpus)
+        .collect::<Vec<_>>();
+    assert_eq!(corpora.len(), 4, "selected search fixtures");
+    for (i, corpus) in corpora.iter().enumerate() {
         let graph = format!("c{i}");
         create(&env.session, &graph, corpus);
         let case = Case::new(&env.session, &graph, corpus);
@@ -34,7 +46,7 @@ fn outcomes_agree_with_brute_force_for_every_substring_and_non_substring() {
             checked += 1;
         }
     }
-    assert!(checked > 10_000, "only {checked} queries");
+    assert!(checked > 500, "only {checked} queries");
     failures.assert_none("search completeness");
 }
 

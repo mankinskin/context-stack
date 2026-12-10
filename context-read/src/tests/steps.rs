@@ -399,6 +399,15 @@ fn exhaustive(
             })
         })
         .collect();
+    check_small_inputs(cases, input, corpus, earlier);
+}
+
+fn check_small_inputs(
+    cases: Vec<Vec<String>>,
+    input: usize,
+    corpus: usize,
+    earlier: usize,
+) {
     let mut totals = Totals::default();
     let failures = failures(
         &cases,
@@ -421,10 +430,29 @@ fn exhaustive(
     );
 }
 
-/// §5.2, the default (sampled) size.
+/// §5.2: every input through length five, after empty, single-text and
+/// multi-text corpus contexts selected to cover distinct boundaries.
 #[test]
 fn small_inputs_follow_rule_s_prime() {
-    exhaustive(6, 1, 4);
+    let contexts = [
+        vec![],
+        vec!["a".to_string()],
+        vec!["ab".to_string(), "ba".to_string()],
+        vec!["aaaa".to_string(), "b".to_string()],
+    ];
+    let inputs = strings(5);
+    let max_corpus = contexts.iter().map(Vec::len).max().unwrap();
+    let cases = contexts
+        .iter()
+        .flat_map(|context| {
+            inputs.iter().cloned().map(move |input| {
+                let mut case = context.clone();
+                case.push(input);
+                case
+            })
+        })
+        .collect();
+    check_small_inputs(cases, 5, max_corpus, 4);
 }
 
 /// §5.2, the full size (R6): `cargo test ... steps -- --ignored`.

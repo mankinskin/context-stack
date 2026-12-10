@@ -16,8 +16,6 @@ use context_trace::{
     positioned::fixtures::{fixture_graphs, FixtureGraph},
     Token,
 };
-use pretty_assertions::assert_eq;
-
 use super::{
     util::chars,
     validate::{cache_edges, validate, Oracle},
@@ -27,6 +25,8 @@ use crate::{
     search::stats::{last_search_stats, SearchStats},
     Find, Response, SearchError,
 };
+
+mod sampled;
 
 /// Deterministic SplitMix64 (no extra dependency).
 struct Rng(u64);
@@ -221,54 +221,6 @@ impl Depth {
     }
 }
 
-/// Every atom query of 2.6 matches the brute-force expectation; ascending
-/// and descending tie orders give identical responses (paths and trace
-/// caches included); the uniqueness counter is 0 on every fixture.
-#[test]
-fn atom_queries_match_brute_force() {
-    let mut counts = [0usize; 4];
-    let (mut probed, mut fixtures) = (0, 0);
-    let mut depth = Depth::default();
-    for f in fixture_graphs() {
-        let oracle = Oracle::new(&f);
-        let mut unique = 0;
-        for (i, (category, queries)) in atom_queries(&f).into_iter().enumerate() {
-            for query in &queries {
-                let context = format!("{} ({category}): {query}", f.name);
-                let result = f.graph.find_ancestor(query.chars());
-                let stats = last_search_stats();
-                counts[i] += 1;
-                if query.chars().count() == 1 {
-                    assert_eq!(
-                        result,
-                        Err(SearchError::SingleIndex(f.names[query])),
-                        "{context}"
-                    );
-                    continue;
-                }
-                let response = result.unwrap_or_else(|error| panic!("{context}: {error}"));
-                validate(&oracle, query, 0, &response);
-                depth.record(&response, &stats);
-                probed += stats.equal_width_candidates;
-                unique += stats.equal_width_first_matches;
-                for order in [TieOrder::Ascending, TieOrder::Descending] {
-                    let other = with_tie_order(order, || f.graph.find_ancestor(query.chars()));
-                    assert_eq!(other.as_ref(), Ok(&response), "{context} ({order:?})");
-                }
-            }
-        }
-        assert_eq!(unique, 0, "{}: uniqueness counter", f.name);
-        fixtures += 1;
-    }
-    eprintln!(
-        "atom queries on {fixtures} fixtures: {} substrings, {} extended, {} deep, {} random; \
-         {probed} equal-width candidates probed, none matching at the first comparison",
-        counts[0], counts[1], counts[2], counts[3]
-    );
-    depth.report("atom queries");
-    depth.check(&ATOM_FLOOR);
-}
-
 /// Minimal depth some search of a suite must reach.
 struct Floor {
     start: usize,
@@ -423,211 +375,9 @@ fn composite_queries(f: &FixtureGraph) -> [(&'static str, BTreeSet<(String, Vec<
     ]
 }
 
-/// Composite queries (Decision 6 b) give the same root, span, coverage,
-/// paths and trace-cache edges as the equivalent atom query, chained to the
-/// query end (continuations may start inside a composite query token).
-/// Includes an unmatched composite first token (2.6 finding: it used to be
-/// `EntireRoot` without paths).
-#[test]
-fn composite_queries_equal_atom_queries() {
-    let mut counts = [0usize; 5];
-    let (mut searches, mut inside, mut unmatched_first) = (0, 0, 0);
-    let mut depth = Depth::default();
-    for f in fixture_graphs() {
-        let oracle = Oracle::new(&f);
-        for (i, (category, queries)) in composite_queries(&f).into_iter().enumerate() {
-            for (text, query) in queries {
-                counts[i] += 1;
-                let text = chars(&text);
-                let context = format!("{} ({category}): {query:?}", f.name);
-                let mut composite = f.graph.find_ancestor(query.clone());
-                let mut stats = last_search_stats();
-                let mut atom = f
-                    .graph
-                    .find_ancestor(text.iter().copied().collect::<String>().chars());
-                let mut offset = 0;
-                loop {
-                    let context = format!("{context} at {offset}");
-                    let (c, a) = match (composite, atom) {
-                        (Ok(c), Ok(a)) => (c, a),
-                        // The rest is one query token: legacy rejects it.
-                        (Err(SearchError::SingleIndex(t)), a) => {
-                            if t.width.0 == 1 {
-                                assert_eq!(a, Err(SearchError::SingleIndex(t)), "{context}");
-                            } else {
-                                let a = a.unwrap();
-                                assert_eq!(a.root_token(), t, "{context}");
-                                assert!(a.query_exhausted() && a.is_entire_root(), "{context}");
-                            }
-                            break;
-                        }
-                        (c, a) => panic!("{context}: {c:?} vs {a:?}"),
-                    };
-                    let rest: String = text[offset..].iter().collect();
-                    validate(&oracle, &rest, offset, &c);
-                    depth.record(&c, &stats);
-                    assert_eq!(c.path(), a.path(), "{context}: paths");
-                    assert_eq!(
-                        c.checkpoint_position(),
-                        a.checkpoint_position(),
-                        "{context}"
-                    );
-                    assert_eq!(cache_edges(&c, 0), cache_edges(&a, 0), "{context}: cache");
-                    searches += 1;
-                    unmatched_first += usize::from(
-                        c.root_token().width.0 > 1
-                            && c.is_entire_root()
-                            && c.cache.edges().next().is_none()
-                            && c.root_token() == c.query_cursor().path().query().get(0).unwrap()
-                            && offset == 0,
-                    );
-                    if c.query_exhausted() {
-                        break;
-                    }
-                    offset = *c.checkpoint_position();
-                    inside += usize::from(!c.query_cursor().path().is_empty());
-                    composite = f.graph.find_ancestor(c.query_cursor());
-                    stats = last_search_stats();
-                    atom = f.graph.find_ancestor(a.query_cursor());
-                }
-            }
-        }
-    }
-    eprintln!(
-        "composite queries: {} splits, {} mixed, {} extended, {} key pairs, {} deep cuts; \
-         {searches} searches, {inside} continuations inside a query token, {unmatched_first} \
-         with an unmatched composite first token",
-        counts[0], counts[1], counts[2], counts[3], counts[4]
-    );
-    depth.report("composite queries");
-    assert!(unmatched_first > 0);
-    depth.check(&COMPOSITE_FLOOR);
-}
-
-/// Continuation (2.5): chained searches from each checkpoint over every
-/// corpus text (and every concatenation of two texts or of two deep spans,
-/// [`deep_spans`], so that continuations start inside deep tokens) equal
-/// fresh searches
-/// of the rest at the same positions, and compare only positions after the
-/// checkpoint, exactly those of the fresh search.
-#[test]
-fn chained_searches_equal_fresh_searches() {
-    let (mut texts, mut chains) = (0, 0);
-    for f in fixture_graphs() {
-        let oracle = Oracle::new(&f);
-        let pairs = f
-            .corpus
-            .iter()
-            .flat_map(|a| f.corpus.iter().map(move |b| format!("{a}{b}")));
-        let spans: Vec<String> = deep_spans(&f)
-            .into_iter()
-            .take(8)
-            .map(|span| span.into_iter().collect())
-            .collect();
-        let deep: BTreeSet<String> = spans
-            .iter()
-            .flat_map(|a| spans.iter().map(move |b| format!("{a}{b}")))
-            .collect();
-        for text in f.corpus.clone().into_iter().chain(pairs).chain(deep) {
-            texts += 1;
-            let atoms = chars(&text);
-            let mut response = f.graph.find_ancestor(text.chars()).unwrap();
-            validate(&oracle, &text, 0, &response);
-            while !response.query_exhausted() {
-                let offset = *response.checkpoint_position();
-                let rest: String = atoms[offset..].iter().collect();
-                let context = format!("{}: {text} at {offset}", f.name);
-                let fresh = f.graph.find_ancestor(rest.chars());
-                let fresh_compared = last_search_stats().compared_positions;
-                let next = f.graph.find_ancestor(response.query_cursor());
-                let stats = last_search_stats();
-                let (next, fresh) = match (next, fresh) {
-                    (Ok(next), Ok(fresh)) => (next, fresh),
-                    (next, fresh) => {
-                        // A single remaining atom: both reject it.
-                        assert_eq!(next, fresh, "{context}");
-                        assert_eq!(atoms.len() - offset, 1, "{context}");
-                        break;
-                    }
-                };
-                validate(&oracle, &rest, offset, &next);
-                assert_eq!(stats.equal_width_first_matches, 0, "{context}");
-                assert_eq!(next.path().coverage(), fresh.path().coverage(), "{context}");
-                assert_eq!(
-                    next.path().range().map(|r| &r.path),
-                    fresh.path().range().map(|r| &r.path),
-                    "{context}"
-                );
-                assert_eq!(
-                    cache_edges(&next, offset),
-                    cache_edges(&fresh, 0),
-                    "{context}: cache"
-                );
-                assert!(
-                    stats.compared_positions.iter().all(|&p| *p >= offset),
-                    "{context}: re-compared {:?}",
-                    stats.compared_positions
-                );
-                assert_eq!(
-                    stats
-                        .compared_positions
-                        .iter()
-                        .map(|&p| *p - offset)
-                        .collect::<Vec<_>>(),
-                    fresh_compared.iter().map(|&p| *p).collect::<Vec<_>>(),
-                    "{context}: compared positions"
-                );
-                chains += 1;
-                response = next;
-            }
-        }
-    }
-    eprintln!("chained: {texts} texts, {chains} continuations");
-}
-
 /// FNV-1a over `bytes`, folded into `hash`.
 fn fnv(hash: &mut u64, bytes: &[u8]) {
     for &b in bytes {
         *hash = (*hash ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
     }
-}
-
-/// Differential test of the queue storage: the popped queue keys (root
-/// width, tie key, push counter) of every atom query in every tie order,
-/// and the search counters, are pinned to the values of the by-value heap
-/// (commit 5feb99b).
-#[test]
-fn queue_pop_order_is_pinned() {
-    let mut hash = 0xcbf2_9ce4_8422_2325;
-    let (mut searches, mut pops) = (0usize, 0usize);
-    for f in fixture_graphs() {
-        for (_, queries) in atom_queries(&f) {
-            for query in &queries {
-                for order in [
-                    TieOrder::Insertion,
-                    TieOrder::Ascending,
-                    TieOrder::Descending,
-                ] {
-                    crate::r#match::take_pop_trace();
-                    let result = with_tie_order(order, || f.graph.find_ancestor(query.chars()));
-                    let trace = crate::r#match::take_pop_trace();
-                    searches += 1;
-                    pops += trace.len();
-                    fnv(
-                        &mut hash,
-                        format!("{trace:?}{:?}", last_search_stats()).as_bytes(),
-                    );
-                    fnv(
-                        &mut hash,
-                        format!("{:?}", result.map(|r| r.path().clone())).as_bytes(),
-                    );
-                }
-            }
-        }
-    }
-    eprintln!("queue order: {searches} searches, {pops} pops, digest {hash:#x}");
-    assert_eq!(
-        (searches, pops, hash),
-        (191_499, 785_316, 0x3478_ea47_220a_0a42)
-    );
 }
