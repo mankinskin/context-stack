@@ -36,8 +36,10 @@ use context_api::{
     },
 };
 
+/// `pending` are the vertices of finished sequences of a running read.
 pub fn inputs(
     view: &GraphView<'_>,
+    pending: &[usize],
     limits: &Limits,
 ) -> InputList {
     let limit = limits.limit.unwrap_or(usize::MAX);
@@ -55,7 +57,22 @@ pub fn inputs(
                 ..input.clone()
             })
             .collect(),
+        pending: unrecorded(view, pending),
     }
+}
+
+/// The `pending` vertices that are not recorded inputs, without repeats.
+pub fn unrecorded(
+    view: &GraphView<'_>,
+    pending: &[usize],
+) -> Vec<usize> {
+    let recorded: BTreeSet<usize> = view.inputs.iter().map(|input| input.token).collect();
+    let mut seen = BTreeSet::new();
+    pending
+        .iter()
+        .copied()
+        .filter(|token| !recorded.contains(token) && seen.insert(*token))
+        .collect()
 }
 
 /// The first `limit` parents of a vertex with all offsets, ordered by
@@ -127,7 +144,11 @@ pub fn vertex(
     })
 }
 
-pub fn validate(view: &GraphView<'_>) -> ValidationReport {
+/// Finished sequences of a running read (`pending`) count as inputs.
+pub fn validate(
+    view: &GraphView<'_>,
+    pending: &[usize],
+) -> ValidationReport {
     let errors: Vec<String> = view
         .graph
         .validate()
@@ -137,7 +158,13 @@ pub fn validate(view: &GraphView<'_>) -> ValidationReport {
         .collect();
     let retention_violations: Vec<_> = view
         .graph
-        .retention_violations(view.inputs.iter().map(|input| VertexIndex(input.token)))
+        .retention_violations(
+            view.inputs
+                .iter()
+                .map(|input| input.token)
+                .chain(pending.iter().copied())
+                .map(VertexIndex),
+        )
         .into_iter()
         .map(|index| text::token_info(view.graph, index, text::DEFAULT_LABEL_WIDTH))
         .collect();
@@ -145,6 +172,7 @@ pub fn validate(view: &GraphView<'_>) -> ValidationReport {
         valid: errors.is_empty() && retention_violations.is_empty(),
         errors,
         retention_violations,
+        pending_inputs: unrecorded(view, pending),
     }
 }
 
@@ -206,13 +234,31 @@ mod tests {
                 graph: &graph,
                 inputs: &meta,
             };
-            let report = validate(&view);
+            let report = validate(&view, &[]);
             let indices: Vec<usize> =
                 report.retention_violations.iter().map(|vertex| vertex.index).collect();
             assert_eq!(indices, reference_violations(&view));
             assert_eq!(report.valid, indices.is_empty());
             assert_eq!(indices.is_empty(), kept.len() == roots.len());
         }
+    }
+
+    #[test]
+    fn pending_inputs_count_as_inputs_and_are_marked() {
+        let (graph, roots) = graph(&["abcabca", "bcabcab", "abab"]);
+        let meta = meta(&graph, &roots[..1]);
+        let view = GraphView {
+            name: "g",
+            graph: &graph,
+            inputs: &meta,
+        };
+        let pending: Vec<usize> = roots.iter().map(|root| root.0).collect();
+        let report = validate(&view, &pending);
+        assert!(report.valid, "{report:?}");
+        let marked: Vec<usize> = roots[1..].iter().map(|root| root.0).collect();
+        assert_eq!(report.pending_inputs, marked);
+        assert_eq!(inputs(&view, &pending, &Limits::default()).pending, marked);
+        assert!(!validate(&view, &[]).valid);
     }
 
     #[test]
@@ -224,7 +270,7 @@ mod tests {
             graph: &graph,
             inputs: &meta,
         };
-        let plain = inputs(&view, &Limits::default());
+        let plain = inputs(&view, &[], &Limits::default());
         assert!(plain.items.iter().all(|item| item.vertex.is_none()));
         assert_eq!(plain.items, meta);
         let full = Limits {
@@ -232,7 +278,7 @@ mod tests {
             limit: Some(1),
             ..Limits::default()
         };
-        let labelled = inputs(&view, &full);
+        let labelled = inputs(&view, &[], &full);
         assert_eq!(labelled.items.len(), 1);
         let vertex = labelled.items[0].vertex.as_ref().unwrap();
         assert_eq!((vertex.label.as_str(), vertex.index), ("hello world", roots[0].0));
@@ -240,7 +286,7 @@ mod tests {
             label_width: Some(LabelWidth::Chars(3)),
             ..Limits::default()
         };
-        let vertex = inputs(&view, &short).items[0].vertex.clone().unwrap();
+        let vertex = inputs(&view, &[], &short).items[0].vertex.clone().unwrap();
         assert_eq!((vertex.label.as_str(), vertex.label_truncated), ("hel", true));
     }
 

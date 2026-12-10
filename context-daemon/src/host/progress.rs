@@ -12,8 +12,10 @@ use std::{
 };
 
 use context_api::util::sync::lock;
+use context_read::ReadDone;
 use context_telemetry::{
     Record,
+    Signal,
     Sink,
     emit,
 };
@@ -41,6 +43,10 @@ pub(super) struct RequestProgress {
     /// Transitions caused by signals. A subscriber cannot emit while it
     /// dispatches, so the next host call reports them.
     deferred: Arc<Mutex<Vec<Phase>>>,
+    /// Roots of the sequences a read finished (`read.done`), until its
+    /// results are recorded as inputs. Its own lock: queries read it under
+    /// the host lock, the sink writes it.
+    finished: Arc<Mutex<Vec<usize>>>,
 }
 
 impl RequestProgress {
@@ -55,6 +61,7 @@ impl RequestProgress {
             clock,
             request: None,
             deferred: Default::default(),
+            finished: Default::default(),
         }
     }
 
@@ -108,6 +115,10 @@ impl RequestProgress {
                 phase: format!("{phase:?}"),
             });
         }
+    }
+
+    pub(super) fn finished_tokens(&self) -> Vec<usize> {
+        lock(&self.finished).clone()
     }
 
     pub(super) fn remaining(&self) -> Duration {
@@ -226,6 +237,9 @@ fn kind_name(kind: crate::work::Kind) -> &'static str {
 
 impl Sink for RequestProgress {
     fn record(&self, record: &Record) {
+        if let Some(done) = ReadDone::decode(record) {
+            lock(&self.finished).extend(done.token);
+        }
         if let Some(event) = Event::decode(record)
             && let Some(phase) = self.with_tracker(|tracker| tracker.update(event, self.clock.now()))
         {

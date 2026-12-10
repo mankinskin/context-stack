@@ -7,7 +7,7 @@ use context_trace::{
 };
 
 use crate::{
-    read::read_steps,
+    read::read_steps_then,
     signals::{
         ReadSequence,
         ReadSet,
@@ -69,10 +69,13 @@ impl<'g> Reader<'g> {
             sequence: index,
             chars,
         });
-        let token = read_steps(self.graph, sequence.chars(), |view| {
-            emit_step(index, &view.step)
-        });
-        emit_done(index, token);
-        token
+        // `read.done` is emitted under the graph's write lock: a query that
+        // sees the root of the sequence can already see it as finished.
+        read_steps_then(
+            self.graph,
+            sequence.chars(),
+            |view| emit_step(index, &view.step),
+            |token| emit_done(index, token),
+        )
     }
 }

@@ -20,6 +20,8 @@ use context_trace::positioned::{
 use super::{
     LoadedGraph,
     Graphs,
+    PendingInputs,
+    PendingSource,
     WriteAccess,
 };
 use context_render::GraphView;
@@ -286,7 +288,7 @@ impl Graphs {
             graph: &guard,
             inputs: &meta.inputs,
         };
-        Self::live_summary(&view, &meta, slot)
+        Self::live_summary(&view, &meta, slot, &[])
     }
 
     pub(super) fn with_view<T>(
@@ -294,21 +296,38 @@ impl Graphs {
         graph: &str,
         f: impl FnOnce(&GraphView<'_>, &GraphMeta, &LoadedGraph) -> Result<T, ApiError>,
     ) -> Result<T, ApiError> {
+        self.with_view_pending(graph, &PendingInputs::none(), |view, meta, slot, _| f(view, meta, slot))
+    }
+
+    /// Like [`Self::with_view`], with the pending inputs of running reads.
+    /// Order: graph guard, pending inputs, metadata. The reader emits
+    /// `read.done` of a root under the write lock of its commit, so a root
+    /// in the graph is pending, or recorded in the metadata read after it.
+    /// The host lock is taken under the graph guard; nothing takes a graph
+    /// while holding the host lock.
+    pub(super) fn with_view_pending<T>(
+        &self,
+        graph: &str,
+        source: &PendingSource,
+        f: impl FnOnce(&GraphView<'_>, &GraphMeta, &LoadedGraph, &PendingInputs) -> Result<T, ApiError>,
+    ) -> Result<T, ApiError> {
         let slot = self.loaded(graph, OpenMode::Shared)?;
-        let meta = slot.meta();
         let guard = slot.graph.read();
+        let pending = source();
+        let meta = slot.meta();
         let view = GraphView {
             name: &slot.location.name,
             graph: &guard,
             inputs: &meta.inputs,
         };
-        f(&view, &meta, &slot)
+        f(&view, &meta, &slot, &pending)
     }
 
     fn live_summary(
         view: &GraphView<'_>,
         meta: &GraphMeta,
         slot: &LoadedGraph,
+        pending: &[usize],
     ) -> GraphSummary {
         let vertex_count = view.graph.vertex_count();
         let atom_count = view
@@ -323,6 +342,7 @@ impl Graphs {
             atom_count,
             composite_count: vertex_count - atom_count,
             input_count: meta.inputs.len(),
+            pending_inputs: context_render::info::unrecorded(view, pending).len(),
             total_input_chars: meta.total_input_chars(),
             generation: view.graph.generation().base,
             created_at: meta.created_at.clone(),
@@ -336,10 +356,14 @@ impl Graphs {
     pub(super) fn summary(
         &self,
         graph: &str,
+        pending: &PendingSource,
     ) -> Result<GraphSummary, ApiError> {
         let location = self.store.resolve(graph)?;
         match self.find_loaded(&location) {
-            Some(_) => self.with_view(graph, |view, meta, slot| Ok(Self::live_summary(view, meta, slot))),
+            Some(_) => self.with_view_pending(graph, pending, |view, meta, slot, pending| {
+                let pending = pending.of(&slot.location.path);
+                Ok(Self::live_summary(view, meta, slot, pending))
+            }),
             None => self.store.summary(graph),
         }
     }

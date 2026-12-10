@@ -90,6 +90,20 @@ pub trait StageHandle: HasGraphMut<Index = StageIndex> {
     fn commit(
         self,
         root: Token<StageIndex>,
+    ) -> Result<(Token<CommittedIndex>, Translation), CommitError>
+    where
+        Self: Sized,
+    {
+        self.commit_with(root, |_| {})
+    }
+
+    /// [`Self::commit`], running `committed` with the translated root while
+    /// the committed graph is still locked for writing, so a reader of the
+    /// graph that sees the root also sees what `committed` published.
+    fn commit_with(
+        self,
+        root: Token<StageIndex>,
+        committed: impl FnOnce(Token<CommittedIndex>),
     ) -> Result<(Token<CommittedIndex>, Translation), CommitError>;
 }
 

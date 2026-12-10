@@ -6,9 +6,14 @@ mod lifecycle;
 mod read;
 mod run;
 mod loaded;
+mod pending;
 #[cfg(test)]
 mod tests;
 
+pub use self::pending::{
+    PendingInputs,
+    PendingSource,
+};
 pub use self::config::{
     SaveMode,
     GraphsConfig,

@@ -24,12 +24,16 @@ use tracing::{
     Span,
 };
 
-use crate::signals::RequestFinished;
+use crate::{
+    graphs::PendingInputs,
+    signals::RequestFinished,
+};
 
 use super::{
     ExecOptions,
     Inner,
     TenantId,
+    access::Access,
     admission::Admitted,
     read_progress::LegacyProgress,
     state::GraphKey,
@@ -58,7 +62,11 @@ impl Inner {
         match self.request_span(run, &request) {
             Ok(span) => span.in_scope(|| {
                 let started = Instant::now();
-                let response = self.graphs.execute(request);
+                let pending = match Access::of(&request.command) {
+                    Access::Query => self.pending_source(),
+                    _ => PendingInputs::none(),
+                };
+                let response = self.graphs.execute_with(request, pending);
                 emit!(RequestFinished {
                     ok: response.is_ok(),
                     ms: started.elapsed().as_millis() as u64,

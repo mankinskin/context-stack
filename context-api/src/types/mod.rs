@@ -269,6 +269,10 @@ ts_export! {
         pub atom_count: usize,
         pub composite_count: usize,
         pub input_count: usize,
+        /// Roots of finished sequences of a running read that are not
+        /// recorded as inputs yet.
+        #[serde(default)]
+        pub pending_inputs: usize,
         pub total_input_chars: usize,
         #[cfg_attr(feature = "ts-gen", ts(type = "number"))]
         pub generation: u64,
@@ -311,6 +315,10 @@ ts_export! {
     pub struct InputList {
         pub total: usize,
         pub items: Vec<InputRecord>,
+        /// Vertices of finished sequences of a running read that are not
+        /// recorded as inputs yet.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub pending: Vec<usize>,
     }
 
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -321,6 +329,10 @@ ts_export! {
         /// Composites that are not inputs and have fewer than two parent
         /// occurrences (retention invariant G6).
         pub retention_violations: Vec<TokenInfo>,
+        /// Vertices of finished sequences of a running read, which count as
+        /// inputs in the retention check but are not recorded yet.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub pending_inputs: Vec<usize>,
     }
 
     // ---------------------------------------------------------------

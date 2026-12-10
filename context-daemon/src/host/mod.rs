@@ -64,6 +64,7 @@ mod guards;
 mod leases;
 mod lifecycle;
 mod list;
+mod pending;
 mod progress;
 mod read_progress;
 mod request;
@@ -247,6 +248,7 @@ struct Inner {
     max_queued: usize,
     events: Option<EventSink>,
     state: Mutex<State>,
+    me: std::sync::Weak<Inner>,
     changed: Condvar,
 }
 
@@ -289,6 +291,7 @@ impl Host {
         let inner = Arc::new_cyclic(|weak: &std::sync::Weak<Inner>| {
             let mut graphs = Graphs::new(config);
             let external = host.events.clone();
+            let me = weak.clone();
             let weak = weak.clone();
             graphs.set_event_sink(Arc::new(move |event: &Event| {
                 if let Some(sink) = &external {
@@ -318,6 +321,7 @@ impl Host {
                     draining: false,
                     calls: HashMap::new(),
                 }),
+                me,
                 changed: Condvar::new(),
             }
         });

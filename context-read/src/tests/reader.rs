@@ -83,24 +83,25 @@ fn the_committed_graph_changes_only_at_done() {
         let graph = graph.clone();
         let observed = observed.clone();
         move |record| {
+            // read.done is emitted under the graph's write lock: the next
+            // record sees the commit.
             if ReadSet::decode(record).is_none()
                 && ReadSequence::decode(record).is_none()
                 && ReadStep::decode(record).is_none()
-                && ReadDone::decode(record).is_none()
             {
                 return;
             }
             let generation = graph.read().generation().base;
             let allowed_change = ReadStep::decode(record)
                 .is_some_and(|step| step.kind == StepKind::Unknown)
-                || ReadDone::decode(record).is_some();
+                || ReadSequence::decode(record).is_some_and(|sequence| sequence.sequence > 0);
             observed.lock().unwrap().push((generation, allowed_change));
         }
     });
     test::init();
     let span = tracing::info_span!("committed_graph_generation");
     attach(&span, Interest::signal::<ReadStep>(), Arc::new(sink)).unwrap();
-    span.in_scope(|| Reader::new(&graph).read_set(&["abab"]));
+    span.in_scope(|| Reader::new(&graph).read_set(&["abab", "ab"]));
 
     let observed = observed.lock().unwrap();
     assert!(!observed.is_empty());
@@ -110,7 +111,7 @@ fn the_committed_graph_changes_only_at_done() {
     );
     assert!(
         observed.windows(2).all(|pair| pair[0].0 == pair[1].0 || pair[1].1),
-        "generation changed outside an unknown step or read.done: {observed:?}"
+        "generation changed outside an unknown step or after read.done: {observed:?}"
     );
 }
 

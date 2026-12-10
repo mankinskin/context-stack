@@ -143,9 +143,10 @@ impl<G: GraphKind> StageHandle for OverlayHandle<'_, G> {
     fn stage(&mut self) -> OverlayView<'_, G> {
         self.view()
     }
-    fn commit(
+    fn commit_with(
         self,
         root: Token<StageIndex>,
+        committed: impl FnOnce(Token<CommittedIndex>),
     ) -> Result<(Token<CommittedIndex>, Translation), CommitError> {
         let stage = self.stage.into_inner();
         let mut base = self.base.write();
@@ -183,6 +184,8 @@ impl<G: GraphKind> StageHandle for OverlayHandle<'_, G> {
                 committed: None,
             });
         }
-        Ok((translation.token(root), translation))
+        let token = translation.token(root);
+        committed(token);
+        Ok((token, translation))
     }
 }

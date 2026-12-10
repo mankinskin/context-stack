@@ -231,9 +231,18 @@ impl<'g> ReadStage<'g> {
     }
 
     /// Commit the stage; the root translated (`None` for empty input).
+    #[cfg(test)]
     pub(crate) fn finish(self) -> Option<(Token, Translation)> {
+        self.finish_with(|_| {})
+    }
+
+    /// [`Self::finish`], running `committed` while the graph is write-locked.
+    pub(crate) fn finish_with(
+        self,
+        committed: impl FnOnce(Token),
+    ) -> Option<(Token, Translation)> {
         let root = self.root?;
-        Some(self.handle.commit(root).unwrap_or_else(|error| {
+        Some(self.handle.commit_with(root, committed).unwrap_or_else(|error| {
             panic!("committing the read failed: {}", error)
         }))
     }

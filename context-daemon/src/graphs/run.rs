@@ -2,7 +2,10 @@
 
 use std::path::PathBuf;
 
-use super::Graphs;
+use super::{
+    Graphs,
+    PendingSource,
+};
 use context_api::{
     command::{
         Command,
@@ -30,6 +33,7 @@ impl Graphs {
     pub(super) fn run(
         &self,
         command: Command,
+        pending: &PendingSource,
     ) -> Result<CommandResult, ApiError> {
         match command {
             Command::New { graph, overwrite } => {
@@ -41,13 +45,13 @@ impl Graphs {
                 for summary in &mut graphs {
                     if let Ok(location) = self.store.resolve(&summary.name) {
                         if self.find_loaded(&location).is_some() {
-                            *summary = self.summary(&summary.name)?;
+                            *summary = self.summary(&summary.name, pending)?;
                         }
                     }
                 }
                 Ok(CommandResult::Graphs { graphs })
             },
-            Command::Info { graph } => Ok(CommandResult::Graph(self.summary(&graph)?)),
+            Command::Info { graph } => Ok(CommandResult::Graph(self.summary(&graph, pending)?)),
             Command::Delete { graph } => {
                 self.release(&self.store.resolve(&graph)?)?;
                 self.store.delete(&graph)?;
@@ -138,12 +142,16 @@ impl Graphs {
             } => self.with_view(&graph, |view, _, _| {
                 context_render::info::vertex(view, &vertex, &limits).map(CommandResult::Vertex)
             }),
-            Command::Inputs { graph, limits } => self.with_view(&graph, |view, _, _| {
-                Ok(CommandResult::Inputs(context_render::info::inputs(view, &limits)))
-            }),
-            Command::Validate { graph } => self.with_view(&graph, |view, _, _| {
-                Ok(CommandResult::Validation(context_render::info::validate(view)))
-            }),
+            Command::Inputs { graph, limits } =>
+                self.with_view_pending(&graph, pending, |view, _, slot, pending| {
+                    let pending = pending.of(&slot.location.path);
+                    Ok(CommandResult::Inputs(context_render::info::inputs(view, pending, &limits)))
+                }),
+            Command::Validate { graph } =>
+                self.with_view_pending(&graph, pending, |view, _, slot, pending| {
+                    let pending = pending.of(&slot.location.path);
+                    Ok(CommandResult::Validation(context_render::info::validate(view, pending)))
+                }),
             Command::Render {
                 graph,
                 format,

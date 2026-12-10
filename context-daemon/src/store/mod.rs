@@ -109,6 +109,7 @@ fn summary(
         atom_count: meta.atom_count,
         composite_count: meta.vertex_count - meta.atom_count,
         input_count: meta.inputs.len(),
+        pending_inputs: 0,
         total_input_chars: meta.total_input_chars(),
         generation: meta.generation,
         created_at: meta.created_at.clone(),

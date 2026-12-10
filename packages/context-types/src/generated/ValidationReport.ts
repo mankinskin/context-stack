@@ -10,4 +10,9 @@ errors: Array<string>,
  * Composites that are not inputs and have fewer than two parent
  * occurrences (retention invariant G6).
  */
-retention_violations: Array<TokenInfo>, };
+retention_violations: Array<TokenInfo>, 
+/**
+ * Vertices of finished sequences of a running read, which count as
+ * inputs in the retention check but are not recorded yet.
+ */
+pending_inputs: Array<number>, };

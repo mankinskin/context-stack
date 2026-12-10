@@ -2,7 +2,11 @@
 
 use tracing::Span;
 
-use super::Graphs;
+use super::{
+    Graphs,
+    PendingInputs,
+    PendingSource,
+};
 use context_api::{
     command::{
         Request,
@@ -28,6 +32,16 @@ impl Graphs {
         &self,
         request: Request,
     ) -> Response {
+        self.execute_with(request, PendingInputs::none())
+    }
+
+    /// [`Self::execute`] for a request that runs beside reads of the graph:
+    /// `pending` yields the roots those reads finished so far.
+    pub fn execute_with(
+        &self,
+        request: Request,
+        pending: PendingSource,
+    ) -> Response {
         let Request { id, command } = request;
         self.evict_idle();
         let graph = command.graph().map(str::to_string);
@@ -50,7 +64,7 @@ impl Graphs {
         // grows with repetitive input, so commands run on a thread with a
         // large (lazily committed) stack; a panic there is caught by `join`.
         let graphs = self.clone();
-        let joined = spawn_in(span, "context-command", COMMAND_STACK_SIZE, move || graphs.run(command))
+        let joined = spawn_in(span, "context-command", COMMAND_STACK_SIZE, move || graphs.run(command, &pending))
             .map(|handle| handle.join());
         let result = match joined {
             Ok(Ok(result)) => result,

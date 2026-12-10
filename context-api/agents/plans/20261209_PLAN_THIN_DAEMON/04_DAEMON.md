@@ -175,6 +175,16 @@ Tests:
   and `Command::Search` for line 1 until A ends. Every report has no
   errors and no retention violations; once line 1 is found as a vertex,
   every later search finds it again.
+- Pending inputs (C4): `RequestProgress` keeps the `read.done` tokens of
+  its read; queries and `list` get a `PendingInputs` snapshot from the host
+  (`Graphs::execute_with`), retention counts them as inputs, and reports
+  list them (`ValidationReport.pending_inputs`, `InputList.pending`,
+  `GraphSummary.pending_inputs`). They end with the request, after the
+  inputs are recorded. `concurrent.rs`
+  `concurrent_real_fixture_lines_expose_unpublished_inputs` validates while
+  the read is held after line 1;
+  `validate_after_a_read_sees_the_pending_inputs_as_recorded` compares them
+  with the recorded inputs.
 - `context-read/src/tests/reader.rs`
   `the_committed_graph_changes_only_at_done`: single-threaded, a
   `from_fn` sink records `graph.read().generation()` at every read

@@ -88,7 +88,18 @@ pub(crate) struct StepView<'a, 'g> {
 pub(crate) fn read_steps(
     graph: &PositionedGraphRef,
     input: impl IntoIterator<Item = char>,
+    observe: impl FnMut(&StepView<'_, '_>),
+) -> Option<Token> {
+    read_steps_then(graph, input, observe, |_| {})
+}
+
+/// [`read_steps`], running `done` with the root (`None` for empty input)
+/// while the committed graph is still write-locked.
+pub(crate) fn read_steps_then(
+    graph: &PositionedGraphRef,
+    input: impl IntoIterator<Item = char>,
     mut observe: impl FnMut(&StepView<'_, '_>),
+    done: impl FnOnce(Option<Token>),
 ) -> Option<Token> {
     let mut root = ReadStage::open(graph);
     // Commit `span`, then settle the candidates of the step: the records of
@@ -159,5 +170,12 @@ pub(crate) fn read_steps(
             commit(&mut root, kind, span, inserted);
         }
     }
-    root.finish().map(|(token, _)| token)
+    let mut done = Some(done);
+    let token = root
+        .finish_with(|token| done.take().expect("one commit")(Some(token)))
+        .map(|(token, _)| token);
+    if let Some(done) = done {
+        done(None);
+    }
+    token
 }

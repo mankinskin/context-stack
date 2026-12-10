@@ -1,5 +1,4 @@
 use super::*;
-use context_telemetry::Signal;
 use std::sync::atomic::{
     AtomicBool,
     Ordering,
@@ -140,7 +139,6 @@ fn queries_during_a_read_see_a_valid_graph() {
 }
 
 #[test]
-#[ignore = "Multi-character roots are not published to GraphMeta until the full read_set returns; Validate reports retention violations."]
 fn concurrent_real_fixture_lines_expose_unpublished_inputs() {
     let f = fixture();
     f.run(
@@ -206,104 +204,27 @@ fn concurrent_real_fixture_lines_expose_unpublished_inputs() {
         ));
         stepper.step_to_input(1);
 
-        let mut first_report = None;
+        // The read is held after the first line: its root is committed but
+        // not recorded, and the host reports it as pending.
         let mut found = false;
-        let mut inspect = || {
-            let (report, outcome) = validate_and_search(&f, b, &first_line);
-            if first_report.is_none()
-                && (!report.errors.is_empty() || !report.retention_violations.is_empty())
-            {
-                first_report = Some(report.clone());
-            }
-            assert!(report.errors.is_empty(), "{report:?}");
-            if matches!(outcome, context_api::types::SearchOutcome::Vertex { .. }) {
-                found = true;
-            } else {
-                assert!(!found, "line 1 disappeared: {outcome:?}");
-            }
-        };
-
+        let mut pending = Vec::new();
         for _ in 0..3 {
-            inspect();
+            let (report, outcome) = validate_and_search(&f, b, &first_line);
+            assert!(report.valid, "{report:?}");
+            assert_eq!(report.pending_inputs.len(), 1, "{report:?}");
+            pending = report.pending_inputs;
+            found |= matches!(outcome, context_api::types::SearchOutcome::Vertex { .. });
         }
+        assert!(found, "line 1 should be found after its read.done");
         stepper.finish();
         while !done.load(Ordering::Acquire) {
-            inspect();
+            let (report, _) = validate_and_search(&f, b, &first_line);
+            assert!(report.valid, "{report:?}");
         }
-        drop(inspect);
-        assert!(found, "line 1 should be found after its read.done");
 
         let (result, elapsed) = reading.join().unwrap();
         result.unwrap();
         assert!(elapsed < Duration::from_secs(1), "read took {elapsed:?}");
-
-        f.run(
-            Caller::Anonymous,
-            Command::New {
-                graph: "serial_batch".into(),
-                overwrite: false,
-            },
-        )
-        .unwrap();
-        let done_reports = Arc::new(Mutex::new(Vec::new()));
-        // Validate synchronously on each done signal, without another thread.
-        let span = context_telemetry::test::span("validate_at_read_done");
-        let sink = context_telemetry::from_fn({
-            let host = f.host.clone();
-            let reports = done_reports.clone();
-            move |record| {
-                let Some(done) = context_read::ReadDone::decode(record) else {
-                    return;
-                };
-                let CommandResult::Validation(report) = host
-                    .execute(
-                        Caller::Tenant(b),
-                        Request::new(Command::Validate {
-                            graph: "serial_batch".into(),
-                        }),
-                        &ExecOptions::default(),
-                    )
-                    .into_result()
-                    .unwrap()
-                else {
-                    panic!("validate returned the wrong result");
-                };
-                reports.lock().unwrap().push((done.sequence, report));
-            }
-        });
-        context_telemetry::attach(
-            span.span(),
-            context_telemetry::Interest::signal::<context_read::ReadDone>(),
-            Arc::new(sink),
-        )
-        .unwrap();
-        f.run(
-            Caller::Anonymous,
-            Command::Read {
-                graph: "serial_batch".into(),
-                inputs: vec![Input::Text {
-                    text: lines.join("\n"),
-                    label: None,
-                }],
-                split: Split::Lines,
-                create: false,
-                save: SavePolicy::Defer,
-                steps: false,
-            },
-        )
-        .unwrap();
-        drop(span);
-        let done_reports = done_reports.lock().unwrap();
-        assert_eq!(done_reports.len(), lines.len());
-        assert!(done_reports.iter().all(|(_, report)| report.errors.is_empty()));
-        let first_done = &done_reports[0].1;
-        assert_eq!(first_done.retention_violations.len(), 1, "{first_done:?}");
-        let first_violation = &first_done.retention_violations[0];
-        assert_eq!(
-            (first_violation.index, first_violation.width, first_violation.label.as_str()),
-            (3, 3, "abc")
-        );
-        drop(done_reports);
 
         f.run(
             Caller::Anonymous,
@@ -341,11 +262,10 @@ fn concurrent_real_fixture_lines_expose_unpublished_inputs() {
             assert!(report.retention_violations.is_empty(), "{report:?}");
         }
 
-        let first_report = first_report.expect("an in-flight report should be recorded");
-        assert!(
-            first_report.retention_violations.is_empty(),
-            "first in-flight report after a completed sequence: {first_report:?}"
-        );
+        let (report, _) = validate_and_search(&f, b, &first_line);
+        assert!(report.valid && report.pending_inputs.is_empty(), "{report:?}");
+        let recorded = input_tokens(&f, b);
+        assert!(recorded.contains(&pending[0]), "{pending:?} not in {recorded:?}");
     });
 }
 
@@ -378,4 +298,89 @@ fn validate_and_search(
         panic!("search returned the wrong result");
     };
     (report, result.outcome)
+}
+
+fn input_tokens(
+    fixture: &Fixture,
+    tenant: TenantId,
+) -> Vec<usize> {
+    let CommandResult::Inputs(list) = fixture
+        .run(
+            Caller::Tenant(tenant),
+            Command::Inputs {
+                graph: "g".into(),
+                limits: Default::default(),
+            },
+        )
+        .unwrap()
+    else {
+        panic!("inputs returned the wrong result");
+    };
+    assert!(list.pending.is_empty(), "{list:?}");
+    list.items.iter().map(|input| input.token).collect()
+}
+
+#[test]
+fn validate_after_a_read_sees_the_pending_inputs_as_recorded() {
+    let f = fixture();
+    f.run(
+        Caller::Anonymous,
+        Command::New {
+            graph: "g".into(),
+            overwrite: false,
+        },
+    )
+    .unwrap();
+    let (a, _) = f.tenant("a");
+    let (b, _) = f.tenant("b");
+    let stepper = stepper();
+    thread::scope(|scope| {
+        let _release = stepper.release_on_drop();
+        let host = &f.host;
+        let options = stepper.opts();
+        let reading = scope.spawn(move || {
+            host.execute(
+                Caller::Tenant(a),
+                Request::with_id(
+                    1,
+                    Command::Read {
+                        graph: "g".into(),
+                        inputs: vec![Input::Text {
+                            text: "ab\ncd\nef".into(),
+                            label: None,
+                        }],
+                        split: Split::Lines,
+                        create: false,
+                        save: SavePolicy::Defer,
+                        steps: false,
+                    },
+                ),
+                &options,
+            )
+            .into_result()
+        });
+        stepper.next();
+        stepper.step_to_input(2);
+        let (report, _) = validate_and_search(&f, b, "ab");
+        assert!(report.valid, "{report:?}");
+        let mut pending = report.pending_inputs;
+        assert_eq!(pending.len(), 2, "{pending:?}");
+        let CommandResult::Graph(info) = f
+            .run(Caller::Tenant(b), Command::Info { graph: "g".into() })
+            .unwrap()
+        else {
+            panic!("info returned the wrong result");
+        };
+        assert_eq!((info.input_count, info.pending_inputs), (0, 2));
+
+        stepper.finish();
+        reading.join().unwrap().unwrap();
+        let (report, _) = validate_and_search(&f, b, "ab");
+        assert!(report.valid && report.pending_inputs.is_empty(), "{report:?}");
+        let mut recorded = input_tokens(&f, b);
+        recorded.truncate(2);
+        recorded.sort();
+        pending.sort();
+        assert_eq!(recorded, pending);
+    });
 }
