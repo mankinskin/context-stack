@@ -1,19 +1,7 @@
-use context_trace::positioned::PositionedGraphRef;
-
 use super::*;
 use context_api::types::LabelWidth;
 
-use crate::store::file::GraphMeta;
-
-pub(crate) fn graph(inputs: &[&str]) -> (PositionedGraph, Vec<VertexIndex>) {
-    let graph = PositionedGraphRef::new(PositionedGraph::default());
-    let roots = inputs
-        .iter()
-        .map(|input| context_read::read(&graph, input.chars()).unwrap().index)
-        .collect();
-    let graph = graph.read().clone();
-    (graph, roots)
-}
+use crate::testing::graph;
 
 fn gate(
     max_vertices: Option<usize>,
@@ -74,8 +62,7 @@ fn depth_limited_root_subgraph() {
 #[test]
 fn ascii_names_leaves_cut_by_depth() {
     let (graph, roots) = graph(&["abcd", "abcdx"]);
-    let meta = GraphMeta::new("g");
-    let view = View { name: "g", graph: &graph, meta: &meta };
+    let view = GraphView { name: "g", graph: &graph, inputs: &[] };
     let limits = Limits::default();
     let root = VertexRef::Index(roots[1].0);
     let run = |depth| {
@@ -96,8 +83,7 @@ fn ascii_names_leaves_cut_by_depth() {
 #[test]
 fn formats() {
     let (graph, _) = graph(&["a\"b", "a\"bx"]);
-    let meta = GraphMeta::new("g");
-    let view = View { name: "g", graph: &graph, meta: &meta };
+    let view = GraphView { name: "g", graph: &graph, inputs: &[] };
     let limits = Limits::default();
     let run = |format| render(&view, format, None, None, &Gate::default(), &limits, None).unwrap();
     let dot = run(RenderFormat::Dot).text.unwrap();
@@ -128,7 +114,7 @@ fn formats() {
     assert_eq!(atom.unwrap().graph.unwrap().vertices[0].label, "x");
 
     let (empty, _) = self::graph(&[]);
-    let view = View { name: "e", graph: &empty, meta: &meta };
+    let view = GraphView { name: "e", graph: &empty, inputs: &[] };
     let ascii = render(&view, RenderFormat::Ascii, None, None, &Gate::default(), &limits, None);
     assert_eq!(ascii.unwrap().text.unwrap(), "(empty graph)");
 }

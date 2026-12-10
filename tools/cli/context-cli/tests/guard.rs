@@ -257,7 +257,9 @@ fn client_sources(tools: &Path) -> Vec<(String, String)> {
 /// path of `context_daemon` or `context_http` (their test modules may, as
 /// dev-dependencies), they do not depend on `context-daemon`, the CLI is a
 /// pure client (D2: no `context-http`, no `context-mcp`), and `context-api`
-/// does not depend on the graph crates.
+/// does not depend on the graph crates, `context-render` and
+/// `context-format`, and `context-render` does not depend on
+/// `context-format`.
 #[test]
 fn clients_and_the_api_do_not_reach_the_graphs() {
     let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
@@ -309,9 +311,20 @@ fn clients_and_the_api_do_not_reach_the_graphs() {
         assert!(!cli.iter().any(|dep| dep == server), "context-cli depends on {server}: {cli:?}");
     }
     let api = normal_dependencies("context-api");
-    for graph in ["context-trace", "context-search", "context-read"] {
+    for graph in [
+        "context-trace",
+        "context-search",
+        "context-read",
+        "context-render",
+        "context-format",
+    ] {
         assert!(!api.iter().any(|dep| dep == graph), "context-api depends on {graph}: {api:?}");
     }
+    let render = normal_dependencies("context-render");
+    assert!(
+        !render.iter().any(|dep| dep == "context-format"),
+        "context-render depends on context-format: {render:?}"
+    );
 }
 
 /// Every `.rs` file under `dir`, test modules included.

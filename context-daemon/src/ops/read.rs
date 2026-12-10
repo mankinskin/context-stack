@@ -35,7 +35,7 @@ use tracing::{
 };
 use tracing_subscriber::layer::SubscriberExt;
 
-use super::text;
+use context_render::text;
 use context_api::{
     input::Sequence,
     types::{
@@ -46,10 +46,8 @@ use context_api::{
     },
 };
 
-use crate::store::file::{
-    GraphMeta,
-    now,
-};
+use crate::store::file::GraphMeta;
+use context_format::native::now;
 
 /// Reader progress, independent of the transport's event format.
 #[derive(Debug, Clone, PartialEq, Eq)]

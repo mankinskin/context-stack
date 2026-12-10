@@ -266,10 +266,10 @@ impl OpenGraph {
             )));
         }
         self.update_counts();
-        self.meta.modified_at = file::now();
+        self.meta.modified_at = context_format::native::now();
         let bytes = {
             let graph = self.graph.read();
-            file::encode(&self.meta, &graph)?
+            context_format::native::encode(&self.meta, &graph)?
         };
         file::write_atomic(&self.location.path, &bytes)?;
         self.stamp = FileStamp::of(&self.location.path);

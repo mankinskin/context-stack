@@ -7,9 +7,9 @@ It has two parts:
   `context_api::Request`s of every client on a store of graphs
   (`<store>/<name>.ctx`): it reads text into them with
   `context_read::read` (the only mutation), searches them with
-  `context-search` and renders small graphs (`src/graphs/`, `src/ops/`,
-  graph files in `src/store/`, trace logs in `src/logs/`,
-  `src/ascii_graph.rs`).
+  `context-search`, presents them with `context-render` and encodes them with
+  `context-format` (`src/graphs/`, `src/ops/`, graph files in `src/store/`,
+  trace logs in `src/logs/`).
 - **Hosting** — `context_daemon::Host` keeps one `Graphs` registry and adds tenants
   (registered by `hello`), their event channels, leases per graph (shared
   or exclusive, implicit or pinned), FIFO writer queues, closes, idle

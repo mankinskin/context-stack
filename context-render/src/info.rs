@@ -15,8 +15,8 @@ use context_trace::{
     },
 };
 
-use super::{
-    View,
+use crate::{
+    GraphView,
     text::{
         self,
         label_width,
@@ -36,16 +36,15 @@ use context_api::{
     },
 };
 
-pub(crate) fn inputs(
-    view: &View<'_>,
+pub fn inputs(
+    view: &GraphView<'_>,
     limits: &Limits,
 ) -> InputList {
     let limit = limits.limit.unwrap_or(usize::MAX);
     let label_width = limits.label_width.is_some().then(|| label_width(limits));
     InputList {
-        total: view.meta.inputs.len(),
+        total: view.inputs.len(),
         items: view
-            .meta
             .inputs
             .iter()
             .take(limit)
@@ -63,7 +62,7 @@ pub(crate) fn inputs(
 /// parent width, index, and the number of distinct parents. Only the kept
 /// parents are labelled.
 pub(crate) fn parents(
-    view: &View<'_>,
+    view: &GraphView<'_>,
     index: VertexIndex,
     label_width: usize,
     limit: usize,
@@ -88,8 +87,8 @@ pub(crate) fn parents(
     (kept, total)
 }
 
-pub(crate) fn vertex(
-    view: &View<'_>,
+pub fn vertex(
+    view: &GraphView<'_>,
     vertex: &VertexRef,
     limits: &Limits,
 ) -> Result<VertexInfo, ApiError> {
@@ -120,7 +119,6 @@ pub(crate) fn vertex(
         parents,
         parents_total,
         inputs: view
-            .meta
             .inputs
             .iter()
             .filter(|input| input.token == index.0)
@@ -129,7 +127,7 @@ pub(crate) fn vertex(
     })
 }
 
-pub(crate) fn validate(view: &View<'_>) -> ValidationReport {
+pub fn validate(view: &GraphView<'_>) -> ValidationReport {
     let errors: Vec<String> = view
         .graph
         .validate()
@@ -139,7 +137,7 @@ pub(crate) fn validate(view: &View<'_>) -> ValidationReport {
         .collect();
     let retention_violations: Vec<_> = view
         .graph
-        .retention_violations(view.meta.inputs.iter().map(|input| VertexIndex(input.token)))
+        .retention_violations(view.inputs.iter().map(|input| VertexIndex(input.token)))
         .into_iter()
         .map(|index| text::token_info(view.graph, index, text::DEFAULT_LABEL_WIDTH))
         .collect();
@@ -164,17 +162,13 @@ mod tests {
         Span,
     };
 
-    use crate::{
-        ops::render::tests::graph,
-        store::file::GraphMeta,
-    };
+    use crate::testing::graph;
 
     fn meta(
         graph: &PositionedGraph,
         roots: &[VertexIndex],
-    ) -> GraphMeta {
-        let mut meta = GraphMeta::new("g");
-        meta.inputs = roots
+    ) -> Vec<InputRecord> {
+        roots
             .iter()
             .enumerate()
             .map(|(i, &root)| InputRecord {
@@ -185,14 +179,13 @@ mod tests {
                 read_at: String::new(),
                 vertex: None,
             })
-            .collect();
-        meta
+            .collect()
     }
 
     /// The retention check `validate` had before it used
     /// `retention_violations`.
-    fn reference_violations(view: &View<'_>) -> Vec<usize> {
-        let inputs: BTreeSet<usize> = view.meta.inputs.iter().map(|input| input.token).collect();
+    fn reference_violations(view: &GraphView<'_>) -> Vec<usize> {
+        let inputs: BTreeSet<usize> = view.inputs.iter().map(|input| input.token).collect();
         view.graph
             .vertices()
             .filter(|vertex| matches!(vertex.node(), NodeRef::Composite(_)))
@@ -208,10 +201,10 @@ mod tests {
         // Dropping inputs from the log turns their vertices into violations.
         for kept in [&roots[..], &roots[..2], &roots[1..3], &[]] {
             let meta = meta(&graph, kept);
-            let view = View {
+            let view = GraphView {
                 name: "g",
                 graph: &graph,
-                meta: &meta,
+                inputs: &meta,
             };
             let report = validate(&view);
             let indices: Vec<usize> =
@@ -226,14 +219,14 @@ mod tests {
     fn inputs_label_their_vertex_only_when_asked() {
         let (graph, roots) = graph(&["hello world", "abc"]);
         let meta = meta(&graph, &roots);
-        let view = View {
+        let view = GraphView {
             name: "g",
             graph: &graph,
-            meta: &meta,
+            inputs: &meta,
         };
         let plain = inputs(&view, &Limits::default());
         assert!(plain.items.iter().all(|item| item.vertex.is_none()));
-        assert_eq!(plain.items, meta.inputs);
+        assert_eq!(plain.items, meta);
         let full = Limits {
             label_width: Some("full".parse().unwrap()),
             limit: Some(1),
@@ -255,10 +248,10 @@ mod tests {
     fn parent_limits_keep_the_total() {
         let (graph, roots) = graph(&["xab", "yab", "zab", "abw", "abv"]);
         let meta = meta(&graph, &roots);
-        let view = View {
+        let view = GraphView {
             name: "g",
             graph: &graph,
-            meta: &meta,
+            inputs: &meta,
         };
         let ab = VertexRef::Text("ab".into());
         let all = vertex(&view, &ab, &Limits::default()).unwrap();
@@ -279,10 +272,10 @@ mod tests {
     fn vertex_span_labels() {
         let (graph, roots) = graph(&["hello world"]);
         let meta = meta(&graph, &roots);
-        let view = View {
+        let view = GraphView {
             name: "g",
             graph: &graph,
-            meta: &meta,
+            inputs: &meta,
         };
         let at = |span| {
             let limits = Limits {

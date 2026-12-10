@@ -6,11 +6,9 @@
 //! context-cli / shell ─┐
 //! context-mcp ─────────┼──► context-http ──► Host ──► Graphs::execute(Request) -> Response
 //!                      │                                  │
-//!                      │            context-read · context-search · context-trace
+//!                      │      context-read · context-search · context-render · context-format
 //! ```
 
-pub mod ascii_graph;
-mod base64;
 pub mod host;
 mod ops;
 pub mod graphs;

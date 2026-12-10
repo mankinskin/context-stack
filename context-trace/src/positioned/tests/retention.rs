@@ -44,7 +44,7 @@ fn previous_validate_retention(
     Ok(())
 }
 
-/// The retention check of `context-api`'s `validate` (`ops/info.rs`).
+/// The retention check of `context-api`'s `validate` (`info.rs` of `context-render`).
 fn api_retention_violations(
     graph: &PositionedGraph,
     inputs: &[CommittedIndex],

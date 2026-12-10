@@ -5,7 +5,6 @@
 use context_search::{
     Lookup,
     Response,
-    lookup,
     state::matched::PathCoverage,
 };
 use context_trace::{
@@ -15,8 +14,8 @@ use context_trace::{
     },
 };
 
-use super::{
-    View,
+use crate::{
+    GraphView,
     info,
     text::{
         self,
@@ -24,32 +23,29 @@ use super::{
         label_width,
     },
 };
-use context_api::{
-    error::ApiError,
-    types::{
-        Coverage,
-        Limits,
-        ParentInfo,
-        PathInfo,
-        PathStep,
-        SearchOutcome,
-        SearchResult,
-        SearchView,
-        Span,
-    },
+use context_api::types::{
+    Coverage,
+    Limits,
+    ParentInfo,
+    PathInfo,
+    PathStep,
+    SearchOutcome,
+    SearchResult,
+    SearchView,
+    Span,
 };
 
-pub(crate) fn search(
-    view: &View<'_>,
+/// The result of searching `query`, which classified as `found`.
+pub fn search_result(
+    view: &GraphView<'_>,
     query: &str,
+    found: &Lookup,
     search_view: SearchView,
     limits: &Limits,
-) -> Result<SearchResult, ApiError> {
+) -> SearchResult {
     let graph = view.graph;
     let label_width = label_width(limits);
-    let found = lookup(graph, query)
-        .map_err(|error| ApiError::Internal(format!("search failed: {error}")))?;
-    let outcome = outcome(graph, &found, query.chars().count(), label_width);
+    let outcome = outcome(graph, found, query.chars().count(), label_width);
     let mut result = SearchResult {
         graph: view.name.to_string(),
         query: query.to_string(),
@@ -67,7 +63,7 @@ pub(crate) fn search(
                 .map(|response| path_info(graph, response, label_width));
         },
         SearchView::Parents => {
-            let (parents, total) = match &found {
+            let (parents, total) = match found {
                 Lookup::Vertex { token, .. } => info::parents(view, *token, label_width, limit),
                 Lookup::Contained { response } if limit > 0 => {
                     let span = response.span();
@@ -84,7 +80,7 @@ pub(crate) fn search(
             result.parents_total = Some(total);
         },
     }
-    Ok(result)
+    result
 }
 
 fn outcome(

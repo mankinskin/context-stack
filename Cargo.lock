@@ -2206,15 +2206,14 @@ dependencies = [
 name = "context-daemon"
 version = "0.1.0"
 dependencies = [
- "ascii-dag",
- "bincode",
  "chrono",
  "context-api",
+ "context-format",
  "context-read",
+ "context-render",
  "context-search",
  "context-telemetry",
  "context-trace",
- "crc32fast",
  "fs2",
  "jaq-core",
  "jaq-interpret",
@@ -2255,6 +2254,21 @@ dependencies = [
  "spacetimedb-sdk",
  "web-sys",
  "wgpu",
+]
+
+[[package]]
+name = "context-format"
+version = "0.1.0"
+dependencies = [
+ "bincode",
+ "chrono",
+ "context-api",
+ "context-read",
+ "context-render",
+ "context-trace",
+ "crc32fast",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2438,6 +2452,18 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+]
+
+[[package]]
+name = "context-render"
+version = "0.1.0"
+dependencies = [
+ "ascii-dag",
+ "context-api",
+ "context-read",
+ "context-search",
+ "context-trace",
+ "thiserror 2.0.18",
 ]
 
 [[package]]

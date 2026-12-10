@@ -25,14 +25,14 @@ use context_api::{
     },
 };
 
-pub(crate) const DEFAULT_LABEL_WIDTH: usize = 80;
+pub const DEFAULT_LABEL_WIDTH: usize = 80;
 pub(crate) const DEFAULT_LIMIT: usize = 50;
 
 pub(crate) fn label_width(limits: &Limits) -> usize {
     limits.label_width.map_or(DEFAULT_LABEL_WIDTH, LabelWidth::chars)
 }
 
-pub(crate) fn width(
+pub fn width(
     graph: &PositionedGraph,
     index: VertexIndex,
 ) -> usize {
@@ -54,14 +54,14 @@ pub(crate) fn text_range(
 }
 
 /// The whole text of a vertex.
-pub(crate) fn text(
+pub fn text(
     graph: &PositionedGraph,
     index: VertexIndex,
 ) -> String {
     text_range(graph, index, 0..width(graph, index))
 }
 
-pub(crate) fn token_info(
+pub fn token_info(
     graph: &PositionedGraph,
     index: VertexIndex,
     label_width: usize,
@@ -99,7 +99,7 @@ pub(crate) fn span_info(
 }
 
 /// Resolve a vertex reference; text must be a vertex itself.
-pub(crate) fn resolve_vertex(
+pub fn resolve_vertex(
     graph: &PositionedGraph,
     vertex: &VertexRef,
 ) -> Result<VertexIndex, ApiError> {

@@ -22,6 +22,8 @@ use super::{
     Graphs,
     WriteAccess,
 };
+use context_render::GraphView;
+
 use context_api::{
     error::ApiError,
     types::{
@@ -33,11 +35,11 @@ use context_api::{
 };
 
 use crate::{
-    ops::View,
     store::{
         GraphLocation,
         OpenGraph,
         OpenMode,
+        file::GraphMeta,
     },
 };
 
@@ -277,32 +279,33 @@ impl Graphs {
     pub(super) fn summary_of(slot: &LoadedGraph) -> GraphSummary {
         let meta = slot.meta();
         let guard = slot.graph.read();
-        let view = View {
+        let view = GraphView {
             name: &slot.location.name,
             graph: &guard,
-            meta: &meta,
+            inputs: &meta.inputs,
         };
-        Self::live_summary(&view, slot)
+        Self::live_summary(&view, &meta, slot)
     }
 
     pub(super) fn with_view<T>(
         &self,
         graph: &str,
-        f: impl FnOnce(&View<'_>, &LoadedGraph) -> Result<T, ApiError>,
+        f: impl FnOnce(&GraphView<'_>, &GraphMeta, &LoadedGraph) -> Result<T, ApiError>,
     ) -> Result<T, ApiError> {
         let slot = self.loaded(graph, OpenMode::Shared)?;
         let meta = slot.meta();
         let guard = slot.graph.read();
-        let view = View {
+        let view = GraphView {
             name: &slot.location.name,
             graph: &guard,
-            meta: &meta,
+            inputs: &meta.inputs,
         };
-        f(&view, &slot)
+        f(&view, &meta, &slot)
     }
 
     fn live_summary(
-        view: &View<'_>,
+        view: &GraphView<'_>,
+        meta: &GraphMeta,
         slot: &LoadedGraph,
     ) -> GraphSummary {
         let vertex_count = view.graph.vertex_count();
@@ -317,11 +320,11 @@ impl Graphs {
             vertex_count,
             atom_count,
             composite_count: vertex_count - atom_count,
-            input_count: view.meta.inputs.len(),
-            total_input_chars: view.meta.total_input_chars(),
+            input_count: meta.inputs.len(),
+            total_input_chars: meta.total_input_chars(),
             generation: view.graph.generation().base,
-            created_at: view.meta.created_at.clone(),
-            modified_at: view.meta.modified_at.clone(),
+            created_at: meta.created_at.clone(),
+            modified_at: meta.modified_at.clone(),
             file_size: fs::metadata(&slot.location.path).ok().map(|m| m.len()),
             open: true,
             dirty: slot.dirty.load(Ordering::SeqCst),
@@ -334,7 +337,7 @@ impl Graphs {
     ) -> Result<GraphSummary, ApiError> {
         let location = self.store.resolve(graph)?;
         match self.find_loaded(&location) {
-            Some(_) => self.with_view(graph, |view, slot| Ok(Self::live_summary(view, slot))),
+            Some(_) => self.with_view(graph, |view, meta, slot| Ok(Self::live_summary(view, meta, slot))),
             None => self.store.summary(graph),
         }
     }

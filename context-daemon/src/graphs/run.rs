@@ -19,7 +19,7 @@ use context_api::{
 };
 
 use crate::{
-    ops::self,
+    ops,
     ops::read::{
         ReadSignal,
         SignalSink,
@@ -128,22 +128,22 @@ impl Graphs {
                 query,
                 view: search_view,
                 limits,
-            } => self.with_view(&graph, |view, _| {
-                ops::search::search(view, &query, search_view, &limits)
+            } => self.with_view(&graph, |view, _, _| {
+                ops::search(view, &query, search_view, &limits)
                     .map(CommandResult::Search)
             }),
             Command::Vertex {
                 graph,
                 vertex,
                 limits,
-            } => self.with_view(&graph, |view, _| {
-                ops::info::vertex(view, &vertex, &limits).map(CommandResult::Vertex)
+            } => self.with_view(&graph, |view, _, _| {
+                context_render::info::vertex(view, &vertex, &limits).map(CommandResult::Vertex)
             }),
-            Command::Inputs { graph, limits } => self.with_view(&graph, |view, _| {
-                Ok(CommandResult::Inputs(ops::info::inputs(view, &limits)))
+            Command::Inputs { graph, limits } => self.with_view(&graph, |view, _, _| {
+                Ok(CommandResult::Inputs(context_render::info::inputs(view, &limits)))
             }),
-            Command::Validate { graph } => self.with_view(&graph, |view, _| {
-                Ok(CommandResult::Validation(ops::info::validate(view)))
+            Command::Validate { graph } => self.with_view(&graph, |view, _, _| {
+                Ok(CommandResult::Validation(context_render::info::validate(view)))
             }),
             Command::Render {
                 graph,
@@ -152,8 +152,8 @@ impl Graphs {
                 depth,
                 gate,
                 limits,
-            } => self.with_view(&graph, |view, _| {
-                ops::render::render(
+            } => self.with_view(&graph, |view, _, _| {
+                context_render::render::render(
                     view,
                     format,
                     root.as_ref(),
@@ -168,8 +168,8 @@ impl Graphs {
                 graph,
                 format,
                 gate,
-            } => self.with_view(&graph, |view, _| {
-                ops::export::export(view, format, &gate, self.config.render_cap)
+            } => self.with_view(&graph, |view, meta, _| {
+                context_format::export(view, meta, format, &gate, self.config.render_cap)
                     .map(CommandResult::Export)
             }),
             Command::Import {
@@ -178,7 +178,7 @@ impl Graphs {
                 overwrite,
             } => {
                 let location = self.store.resolve(&graph)?;
-                let (meta, imported) = ops::export::import(&location.name, data)?;
+                let (meta, imported) = context_format::import(&location.name, data)?;
                 let slot = self.create(&graph, overwrite)?;
                 let mut open = self.write_access(&slot)?;
                 *slot.graph.write() = imported;

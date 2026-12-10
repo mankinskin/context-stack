@@ -21,8 +21,8 @@ use context_trace::{
     },
 };
 
-use super::{
-    View,
+use crate::{
+    GraphView,
     text::{
         self,
         label_width,
@@ -41,7 +41,7 @@ use context_api::{
     },
 };
 
-use crate::ascii_graph::{
+use crate::ascii::{
     AsciiLeaves,
     AsciiOwnedRule,
     AsciiRenderMode,
@@ -52,7 +52,7 @@ pub(crate) const DEFAULT_MAX_VERTICES: usize = 64;
 pub(crate) const DEFAULT_MAX_LABEL_CHARS: usize = 4096;
 
 /// Vertices and composition edges selected for rendering.
-pub(crate) struct Subgraph {
+pub struct Subgraph {
     pub vertices: BTreeSet<usize>,
     /// Sorted by `(parent, offset, child)`.
     pub edges: Vec<RenderEdge>,
@@ -86,7 +86,7 @@ fn children(
 
 /// The whole graph, or `root` and its descendants down to `depth` child
 /// steps (`None`: unlimited).
-pub(crate) fn subgraph(
+pub fn subgraph(
     graph: &PositionedGraph,
     root: Option<VertexIndex>,
     depth: Option<usize>,
@@ -124,7 +124,7 @@ pub(crate) fn subgraph(
 
 /// The size gate (D7). `force` lifts the limits except the session's hard
 /// `render_cap` on vertices.
-pub(crate) fn check_gate(
+pub fn check_gate(
     vertices: usize,
     label_chars: usize,
     gate: &Gate,
@@ -151,8 +151,8 @@ pub(crate) fn check_gate(
 }
 
 /// `render_cap`: the session's hard vertex cap that `gate.force` cannot lift.
-pub(crate) fn render(
-    view: &View<'_>,
+pub fn render(
+    view: &GraphView<'_>,
     format: RenderFormat,
     root: Option<&VertexRef>,
     depth: Option<usize>,
@@ -387,4 +387,4 @@ fn ascii(
 }
 
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;
