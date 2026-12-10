@@ -1,8 +1,8 @@
 # Plan: thin daemon, read-set API, unified telemetry
 
 **Date:** 2026-12-09 · **Status:** ✅ done (A1–E4, F1/F2/F2b, V1–V4,
-C4, D4, E2b, S1 complete; live check 2026-12-10 done, see 06 §4 E4;
-open: T1 callsite interest race; all decisions locked, T1–T32) ·
+C4, D4, E2b, S1 complete; live check 2026-12-10 done, see 06 §4 E4; T1 done;
+all decisions locked, T1–T32) ·
 **Continues:** [20261207_PLAN_DAEMON_REDESIGN](../20261207_PLAN_DAEMON_REDESIGN/README.md)
 (phases 1–3 and 4.1–4.3 done here; 4.4 and Phase 5 completed in this plan).
 
