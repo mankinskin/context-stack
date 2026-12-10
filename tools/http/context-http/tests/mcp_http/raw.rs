@@ -1,11 +1,13 @@
 //! A raw MCP client over `POST`, `GET` and `DELETE`.
 
+use std::path::Path;
+
 use super::*;
 
 /// A raw MCP client: JSON-RPC over `POST`, `GET` and `DELETE`.
 pub(crate) struct Raw {
-    pub(crate) http: reqwest::Client,
-    pub(crate) url: String,
+    http: reqwest::Client,
+    url: String,
     pub(crate) token: Option<String>,
     pub(crate) session: Option<String>,
     pub(crate) next: u64,
@@ -48,8 +50,30 @@ impl Raw {
         url: String,
         token: Option<&str>,
     ) -> Self {
+        Self::with_client(url, token, Self::client_builder())
+    }
+
+    pub(crate) fn unix(socket: &Path) -> Self {
+        Self::with_client(
+            "http://localhost/v1/mcp".into(),
+            None,
+            Self::client_builder().unix_socket(socket.to_path_buf()),
+        )
+    }
+
+    fn client_builder() -> reqwest::ClientBuilder {
+        // Reusing an HTTP/1 connection while a response body is still held can
+        // stall the next request. These protocol tests don't need connection reuse.
+        reqwest::Client::builder().pool_max_idle_per_host(0)
+    }
+
+    fn with_client(
+        url: String,
+        token: Option<&str>,
+        builder: reqwest::ClientBuilder,
+    ) -> Self {
         Self {
-            http: reqwest::Client::new(),
+            http: builder.build().unwrap(),
             url,
             token: token.map(String::from),
             session: None,

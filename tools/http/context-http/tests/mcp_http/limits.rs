@@ -121,8 +121,7 @@ async fn initialize_over_the_limit_is_429_and_delete_frees_a_slot() {
     assert_eq!(first.initialize().await.status, StatusCode::TOO_MANY_REQUESTS);
 
     // The socket is not limited.
-    let mut socket = Raw::new("http://localhost/v1/mcp".into(), None);
-    socket.http = reqwest::Client::builder().unix_socket(harness.sock.0.clone()).build().unwrap();
+    let mut socket = Raw::unix(&harness.sock.0);
     for _ in 0..4 {
         assert_eq!(socket.initialize().await.status, StatusCode::OK);
     }

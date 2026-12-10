@@ -70,8 +70,7 @@ async fn status_and_holder_texts_name_the_kind_once() {
     let mut code = Raw::new(harness.url(), Some(&token));
     assert_eq!(code.initialize_as(json!("Visual Studio Code")).await.status, StatusCode::OK);
     // Without a token (on the socket) the name is the client's alone.
-    let mut agent = Raw::new("http://localhost/v1/mcp".into(), None);
-    agent.http = reqwest::Client::builder().unix_socket(harness.sock.0.clone()).build().unwrap();
+    let mut agent = Raw::unix(&harness.sock.0);
     assert_eq!(agent.initialize_as(json!("agent")).await.status, StatusCode::OK);
     let status = harness.sock.status().await;
     let mut texts = mcp_holder_texts(&status);

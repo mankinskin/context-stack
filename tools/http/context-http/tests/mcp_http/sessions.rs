@@ -5,11 +5,8 @@ use super::*;
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ending_a_session_releases_its_leases_at_once() {
     let harness = Harness::start().await;
-    let mut raw = Raw::new(harness.url(), None);
     // On the store socket: no token.
-    raw.url = "http://localhost/v1/mcp".into();
-    let socket_http = reqwest::Client::builder().unix_socket(harness.sock.0.clone()).build().unwrap();
-    raw.http = socket_http;
+    let mut raw = Raw::unix(&harness.sock.0);
     assert_eq!(raw.initialize().await.status, StatusCode::OK);
     raw.tool("context_create_graph", json!({ "graph": "g", "texts": ["abc"] })).await;
     let (opened, is_error) = raw.tool("context_open_graph", json!({ "graph": "g", "mode": "exclusive" })).await;
