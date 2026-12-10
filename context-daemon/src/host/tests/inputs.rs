@@ -60,16 +60,18 @@ fn a_reads_work_lists_the_exact_chars_of_its_sequences_at_admission() {
     let id = host
         .inner
         .queue_write(
-            None,
-            &key,
-            Access::Write,
-            Work::single(Phase::Running, Kind::New, 1.0),
-            None,
-            None,
+            AdmitRequest {
+                key: &key,
+                tenant: None,
+                access: Access::Write,
+                work: Work::single(Phase::Running, Kind::New, 1.0),
+                lease: None,
+                request: None,
+            },
             &ExecOptions::default(),
         )
         .unwrap();
-    let blocker = RunGuard::new(&host.inner, &key, id, None);
+    let blocker = RunGuard::new(&host.inner, &key, &id, None);
     let waiting = Recorder::default();
     let inputs = vec![
         Input::Text { text: "ä\n\nxyz\n".into(), label: Some("a".into()) },

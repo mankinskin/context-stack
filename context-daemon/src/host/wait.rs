@@ -28,6 +28,7 @@ use context_api::{
         Event,
         EventSink,
     },
+    util::sync::lock,
 };
 
 /// A `wait` event repeats only when the estimate changes by more than
@@ -176,7 +177,7 @@ impl Inner {
             .lock()
             .sessions
             .get(&tenant)
-            .map(|t| t.channels.values().cloned().collect())
+            .map(|t| lock(&t.channels).values().cloned().collect())
             .unwrap_or_default();
         for sink in sinks {
             emit(&sink, event);
@@ -215,7 +216,7 @@ impl Inner {
                 .flat_map(|graph| graph.leases.keys())
                 .filter(|tenant| Some(**tenant) != except)
                 .filter_map(|tenant| state.sessions.get(tenant))
-                .flat_map(|tenant| tenant.channels.values().cloned())
+                .flat_map(|tenant| lock(&tenant.channels).values().cloned().collect::<Vec<_>>())
                 .collect()
         };
         for sink in sinks {

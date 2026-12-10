@@ -6,6 +6,7 @@ mod model;
 mod models;
 mod new_graph;
 mod reading;
+mod tracker;
 mod transition;
 
 pub(crate) use curve::CostCurve;
@@ -20,11 +21,11 @@ pub(crate) use models::{
     Models,
     Sample,
 };
+pub(crate) use tracker::WorkTracker;
 pub(crate) use transition::{
     Event,
     Fixed,
     Progress,
-    ReadEvent,
     apply,
     loading_remaining,
     remaining,

@@ -4,18 +4,9 @@ mod plan;
 mod tracker;
 mod transition;
 
-use std::time::{
-    Duration,
-    Instant,
-};
-
-use crate::{
-    host::work_tracker::WorkTracker,
-    work::ReadEvent,
-};
+use std::time::Duration;
 
 use super::{
-    Event,
     Kind,
     Models,
     Sample,
@@ -28,12 +19,4 @@ fn train(
     seconds: f64,
 ) {
     models.train(Sample::new(kind, size, Duration::from_secs_f64(seconds)));
-}
-
-fn signal(
-    tracker: &mut WorkTracker,
-    signal: &ReadEvent,
-    now: Instant,
-) {
-    tracker.update(Event::Read(signal), now);
 }

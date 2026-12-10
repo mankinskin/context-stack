@@ -1,5 +1,9 @@
-//! The coordination state under `Inner::state`: tenants, leases, graphs
-//! with their running requests and queues.
+//! The host mutex guards calls, sessions, graph admission (leases, running
+//! requests, queues and lifecycle), and the current model snapshots.
+//! Each request mutex guards only its work tracker; a telemetry record never
+//! needs the host mutex. Each tenant channel mutex guards legacy event
+//! subscriptions, which may change during a request. The host can take either
+//! local lock, but neither can take the host lock or call a client sink.
 
 use std::{
     collections::{
@@ -8,6 +12,11 @@ use std::{
     },
     fs,
     path::PathBuf,
+    sync::{
+        Arc,
+        Mutex,
+        MutexGuard,
+    },
     time::{
         Duration,
         Instant,
@@ -19,8 +28,11 @@ use super::{
     TenantId,
     access::Access,
     clock::HostTiming,
+    progress::{
+        RequestProgress,
+        assert_no_request_lock,
+    },
     wait::Pending,
-    work_tracker::WorkTracker,
 };
 use context_api::{
     control::{
@@ -29,6 +41,7 @@ use context_api::{
         WaitHolder,
     },
     event::EventSink,
+    util::sync::lock,
 };
 
 use crate::store::GraphLocation;
@@ -37,13 +50,15 @@ use crate::work::{
     Work,
 };
 
+pub(super) type Channels = Arc<Mutex<HashMap<u64, EventSink>>>;
+
 pub(super) struct TenantSession {
     pub(super) secret: String,
     pub(super) public_id: String,
     pub(super) name: String,
     pub(super) kind: TenantKind,
     pub(super) pid: u32,
-    pub(super) channels: HashMap<u64, EventSink>,
+    pub(super) channels: Channels,
     pub(super) last_active: Instant,
     /// Calls in progress (running or waiting).
     pub(super) active: usize,
@@ -55,7 +70,7 @@ impl TenantSession {
         now: Instant,
         timing: &HostTiming,
     ) -> bool {
-        !self.channels.is_empty()
+        !lock(&self.channels).is_empty()
             || self.active > 0
             || now.saturating_duration_since(self.last_active) < timing.lease_idle
     }
@@ -157,7 +172,7 @@ pub(super) struct Running {
     pub(super) tenant: Option<TenantId>,
     pub(super) request: Option<u64>,
     pub(super) access: Access,
-    pub(super) work_tracker: WorkTracker,
+    pub(super) progress: RequestProgress,
     /// The caller's lease before this request pinned or upgraded it
     /// (restored if the request is rolled back).
     pub(super) replaced: Option<Lease>,
@@ -193,7 +208,7 @@ pub(super) struct GraphAccess {
     /// `Closed`.
     pub(super) epoch: u64,
     /// The reaper's unload, if any.
-    pub(super) unloading: Option<WorkTracker>,
+    pub(super) unloading: Option<RequestProgress>,
     pub(super) last_used: Instant,
 }
 
@@ -231,13 +246,6 @@ impl GraphAccess {
             && self.unloading.is_none()
     }
 
-    pub(super) fn run_mut(
-        &mut self,
-        id: u64,
-    ) -> Option<&mut Running> {
-        self.running.iter_mut().find(|run| run.id == id)
-    }
-
     pub(super) fn run(
         &self,
         id: u64,
@@ -268,7 +276,7 @@ impl GraphAccess {
     ) -> Option<(&Running, Duration)> {
         self.running.iter()
             .filter(|run| matches(run))
-            .map(|run| (run, run.work_tracker.remaining(now)))
+            .map(|run| (run, run.progress.remaining_at(now)))
             .max_by_key(|&(_, eta)| eta)
     }
 
@@ -305,7 +313,7 @@ impl GraphAccess {
         models: &Models,
     ) -> Option<Duration> {
         if let Some(run) = self.writer().filter(|run| run.access == Access::Close) {
-            return Some(run.work_tracker.remaining(now));
+            return Some(run.progress.remaining_at(now));
         }
         let closing = self.closing?;
         let ticket = self.queue.iter().find(|ticket| ticket.id == closing)?;
@@ -357,7 +365,7 @@ pub(super) struct State {
     pub(super) sessions: HashMap<TenantId, TenantSession>,
     pub(super) secrets: HashMap<String, TenantId>,
     pub(super) access: HashMap<PathBuf, GraphAccess>,
-    pub(super) models: HashMap<ModelKey, Models>,
+    pub(super) models: HashMap<ModelKey, Arc<Models>>,
     /// A shutdown stops admitting requests: new calls get
     /// `DaemonUnavailable`, while those in `calls` finish.
     pub(super) draining: bool,
@@ -374,18 +382,9 @@ impl State {
 }
 
 impl Inner {
-    pub(super) fn with_running<R>(
-        &self,
-        key: &GraphKey,
-        run: u64,
-        f: impl FnOnce(&mut Running) -> R,
-    ) -> Option<R> {
-        let mut state = self.lock();
-        state
-            .access
-            .get_mut(&key.location.path)
-            .and_then(|graph| graph.run_mut(run))
-            .map(f)
+    pub(super) fn lock(&self) -> MutexGuard<'_, State> {
+        assert_no_request_lock();
+        lock(&self.state)
     }
 }
 

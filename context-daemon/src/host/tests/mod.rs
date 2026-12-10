@@ -24,7 +24,11 @@ use super::{
     Reaped,
     Registration,
     TenantId,
-    admission::LeaseAction,
+    admission::{
+        AdmitQuery,
+        AdmitRequest,
+        LeaseAction,
+    },
     clock::{
         Clock,
         HostTiming,
@@ -74,18 +78,18 @@ use crate::{
     },
 };
 
+mod inputs;
 mod leases;
 mod lifecycle;
-mod inputs;
 mod list;
+mod progress;
 mod queue;
-mod read_progress;
-mod read_create_race;
 #[cfg(unix)]
 mod read_create_metadata;
+mod read_create_race;
+mod read_progress;
 mod tenants;
 mod training;
-mod work_tracker;
 
 /// Upper bound of every synchronization in these tests.
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -330,7 +334,7 @@ fn stepper() -> Stepper {
 
 /// A stepper that also sets the test clock to the time the read
 /// reaches each event at `chars_per_sec`, so every progress sample lies
-/// on one rate (the host records an event after its sink returns).
+/// on one rate.
 fn timed_stepper(clock: Option<(Arc<ManualClock>, u64)>) -> Stepper {
     let (events_tx, events) = mpsc::channel();
     let (go, go_rx) = mpsc::channel::<()>();

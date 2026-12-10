@@ -16,6 +16,7 @@ use super::{
     TenantId,
     access::Access,
     guards::Admission,
+    progress::RequestProgress,
     state::{
         GraphAccess,
         GraphKey,
@@ -32,7 +33,6 @@ use super::{
         Step,
         Waiter,
     },
-    work_tracker::WorkTracker,
 };
 use context_api::{
     control::{
@@ -49,18 +49,38 @@ pub(super) enum LeaseAction {
     Pin(Lease),
 }
 
+pub(super) struct AdmitQuery<'a> {
+    pub(super) key: &'a GraphKey,
+    pub(super) tenant: Option<TenantId>,
+    pub(super) action: LeaseAction,
+    pub(super) work: Option<Work>,
+    pub(super) request: Option<u64>,
+}
+
+pub(super) struct AdmitRequest<'a> {
+    pub(super) key: &'a GraphKey,
+    pub(super) tenant: Option<TenantId>,
+    pub(super) access: Access,
+    pub(super) work: Work,
+    pub(super) lease: Option<Lease>,
+    pub(super) request: Option<u64>,
+}
+
+#[derive(Clone)]
+pub(super) struct Admitted {
+    pub(super) run: u64,
+    pub(super) progress: RequestProgress,
+}
+
 impl Inner {
     /// Admit a query (or a lease or load) on `key`: it runs concurrently
     /// with other queries and with a write.
     pub(super) fn admit_query(
         &self,
-        tenant: Option<TenantId>,
-        key: &GraphKey,
-        action: LeaseAction,
-        work: Option<Work>,
-        request: Option<u64>,
+        query: AdmitQuery<'_>,
         opts: &ExecOptions,
-    ) -> Result<u64, ApiError> {
+    ) -> Result<Admitted, ApiError> {
+        let AdmitQuery { key, tenant, action, work, request } = query;
         let path = key.location.path.clone();
         let mut waiter = Waiter::new(self, key, tenant, request, opts);
         let admission = Admission::new(self, key, tenant, None, matches!(action, LeaseAction::Pin(_)));
@@ -68,12 +88,14 @@ impl Inner {
         self.wait_until(
             &mut waiter,
             |state, now, patient| {
-                let models = state.models.get(&ModelKey::graph(&path)).cloned().unwrap_or_default();
+                let model_key = ModelKey::graph(&path);
+                let models = state.models.get(&model_key).cloned().unwrap_or_default();
                 let id = state.next_id();
                 let State {
                     timing,
                     sessions: tenants,
                     access: graphs,
+                    models: snapshots,
                     ..
                 } = state;
                 let graph = graphs.entry(path.clone()).or_insert_with(|| GraphAccess::new(key, now));
@@ -88,7 +110,7 @@ impl Inner {
                         reason: WaitReason::Closing,
                         holder: None,
                         position: 0,
-                        eta: Some(unload.remaining(now)),
+                        eta: Some(unload.remaining_at(now)),
                     });
                 }
                 if let Some((holder, lease)) = graph.exclusive_holder(tenant) {
@@ -113,7 +135,7 @@ impl Inner {
                 let exclusive_run = graph
                     .writer()
                     .filter(|run| run.access.exclusive())
-                    .map(|run| (run.tenant, run.request, run.work_tracker.remaining(now)));
+                    .map(|run| (run.tenant, run.request, run.progress.remaining_at(now)));
                 let draining = graph
                     .queue
                     .iter()
@@ -155,16 +177,22 @@ impl Inner {
                 let request_work = work.clone().unwrap_or_else(|| {
                     Work::single(crate::work::Phase::Running, crate::work::Kind::Open, 1.0)
                 }).reconcile_load(graph.loaded);
+                let progress = RequestProgress::new(
+                    request_work,
+                    snapshots.entry(model_key).or_insert(models).clone(),
+                    self.clock.clone(),
+                    now,
+                );
                 graph.running.push(Running {
                     id,
                     tenant,
                     request,
                     access: Access::Query,
-                    work_tracker: WorkTracker::new(request_work, now, models),
+                    progress: progress.clone(),
                     replaced,
                 });
-                admission.grant(id);
-                Step::Done(id)
+                admission.grant(&Admitted { run: id, progress });
+                Step::Done(())
             },
             |_| {},
         )?;
@@ -172,18 +200,13 @@ impl Inner {
     }
 
     /// Queue a write, an exclusive operation or a lease upgrade on `key`
-    /// and wait for its turn. Returns the run id.
-    #[allow(clippy::too_many_arguments)]
+    /// and wait for its turn.
     pub(super) fn queue_write(
         &self,
-        tenant: Option<TenantId>,
-        key: &GraphKey,
-        access: Access,
-        work: Work,
-        lease: Option<Lease>,
-        request: Option<u64>,
+        request: AdmitRequest<'_>,
         opts: &ExecOptions,
-    ) -> Result<u64, ApiError> {
+    ) -> Result<Admitted, ApiError> {
+        let AdmitRequest { key, tenant, access, work, lease, request } = request;
         let path = key.location.path.clone();
         let rollback = lease.is_some();
         let ticket = {
@@ -235,8 +258,8 @@ impl Inner {
             &mut waiter,
             |state, now, patient| {
                 let step = self.ticket_step(state, &path, ticket, now, patient);
-                if let Step::Done(run) = &step {
-                    admission.grant(*run);
+                if let Step::Done(admitted) = &step {
+                    admission.grant(admitted);
                 }
                 step
             },
@@ -256,13 +279,15 @@ impl Inner {
         ticket: u64,
         now: Instant,
         patient: bool,
-    ) -> Step<u64> {
-        let models = state.models.get(&ModelKey::graph(path)).cloned().unwrap_or_default();
+    ) -> Step<Admitted> {
+        let model_key = ModelKey::graph(path);
+        let models = state.models.get(&model_key).cloned().unwrap_or_default();
         let id = state.next_id();
         let State {
             timing,
             sessions: tenants,
             access: graphs,
+            models: snapshots,
             ..
         } = state;
         let graph = graphs.get_mut(path).expect("a queued ticket keeps its graph");
@@ -298,7 +323,7 @@ impl Inner {
                 reason: WaitReason::Closing,
                 holder: None,
                 position: 0,
-                eta: Some(unload.remaining(now)),
+                eta: Some(unload.remaining_at(now)),
             });
         }
         if let Some((holder, lease)) = graph.exclusive_holder(me) {
@@ -326,7 +351,7 @@ impl Inner {
             .collect();
         let writer = graph.writer();
         if writer.is_some() || !ahead.is_empty() {
-            let writer_eta = writer.map_or(Duration::ZERO, |run| run.work_tracker.remaining(now));
+            let writer_eta = writer.map_or(Duration::ZERO, |run| run.progress.remaining_at(now));
             let eta = ahead.iter().fold(writer_eta, |eta, &i| {
                 let ticket = &graph.queue[i];
                 let drain = graph.drain_for(ticket.access, ticket.tenant, now)
@@ -373,12 +398,18 @@ impl Inner {
             lease.last_used = now;
             replaced = graph.leases.insert(tenant, lease);
         }
+        let progress = RequestProgress::new(
+            ticket.work.reconcile_load(graph.loaded),
+            snapshots.entry(model_key).or_insert(models).clone(),
+            self.clock.clone(),
+            now,
+        );
         graph.running.push(Running {
             id,
             tenant: me,
             request: ticket.request,
             access,
-            work_tracker: WorkTracker::new(ticket.work.reconcile_load(graph.loaded), now, models),
+            progress: progress.clone(),
             replaced,
         });
         if access != Access::Upgrade {
@@ -388,7 +419,7 @@ impl Inner {
         if let Some(lease) = me.and_then(|tenant| graph.leases.get_mut(&tenant)) {
             lease.last_used = now;
         }
-        Step::Done(id)
+        Step::Done(Admitted { run: id, progress })
     }
 
     /// Record the wait of the ticket at `index` (for `status`).

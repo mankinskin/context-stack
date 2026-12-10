@@ -1,10 +1,7 @@
 //! Registration, authentication, channels and expiry of tenants.
 
 use std::{
-    collections::{
-        HashMap,
-        HashSet,
-    },
+    collections::HashSet,
     fs,
     io::Read,
     time::{
@@ -36,6 +33,7 @@ use context_api::{
     },
     error::ApiError,
     event::EventSink,
+    util::sync::lock,
 };
 
 impl Host {
@@ -104,7 +102,7 @@ impl Host {
         self.inner.sweep(&mut state, now);
         let id = state.next_id();
         let entry = state.sessions.get_mut(&tenant).ok_or(ApiError::UnknownTenant)?;
-        entry.channels.insert(id, sink);
+        lock(&entry.channels).insert(id, sink);
         entry.last_active = now;
         for lease in state.access.values_mut().filter_map(|graph| graph.leases.get_mut(&tenant)) {
             lease.channel_cap = None;
@@ -130,9 +128,13 @@ impl Host {
             ..
         } = &mut *state;
         let Some(entry) = tenants.get_mut(&tenant) else { return };
-        let closed = entry.channels.remove(&channel.0).is_some();
+        let (closed, empty) = {
+            let mut channels = lock(&entry.channels);
+            let closed = channels.remove(&channel.0);
+            (closed, channels.is_empty())
+        };
         entry.last_active = now;
-        if closed && entry.channels.is_empty() {
+        if closed.is_some() && empty {
             let cap = now + timing.lease_idle;
             for lease in graphs.values_mut().filter_map(|graph| graph.leases.get_mut(&tenant)) {
                 if lease.pinned {
@@ -166,7 +168,7 @@ impl Host {
                 name: t.name.clone(),
                 kind: t.kind,
                 pid: t.pid,
-                channel_open: !t.channels.is_empty(),
+                channel_open: !lock(&t.channels).is_empty(),
                 idle_ms: millis(now.saturating_duration_since(t.last_active)),
             })
             .collect();
@@ -214,7 +216,7 @@ impl Inner {
             name: name.to_string(),
             kind,
             pid,
-            channels: HashMap::new(),
+            channels: Default::default(),
             last_active: now,
             active: 0,
         });
@@ -230,6 +232,7 @@ impl Inner {
         tenant: TenantId,
     ) -> Option<String> {
         let removed = state.sessions.remove(&tenant)?;
+        let _channels = std::mem::take(&mut *lock(&removed.channels));
         state.secrets.remove(&removed.secret);
         for graph in state.access.values_mut() {
             graph.leases.remove(&tenant);

@@ -4,23 +4,22 @@
 use std::{
     cell::Cell,
     path::PathBuf,
-    sync::MutexGuard,
+    sync::Arc,
 };
 
 use super::{
     Inner,
     TenantId,
     access::Access,
+    admission::Admitted,
+    progress::RequestProgress,
     state::{
         GraphKey,
         ModelKey,
         State,
     },
 };
-use context_api::{
-    error::ApiError,
-    util::sync::lock,
-};
+use context_api::error::ApiError;
 
 /// A host call admitted while not draining; dropping it lets a drain
 /// go on.
@@ -54,6 +53,7 @@ pub(super) struct RunGuard<'a> {
     path: PathBuf,
     run: u64,
     tenant: Option<TenantId>,
+    progress: RequestProgress,
     /// Whether the session holds the graph afterwards (`None`: unknown).
     pub(super) loaded: Option<bool>,
     /// The graph was closed or deleted: its leases end.
@@ -69,14 +69,15 @@ impl<'a> RunGuard<'a> {
     pub(super) fn new(
         inner: &'a Inner,
         key: &GraphKey,
-        run: u64,
+        admitted: &Admitted,
         tenant: Option<TenantId>,
     ) -> Self {
         Self {
             inner,
             path: key.location.path.clone(),
-            run,
+            run: admitted.run,
             tenant,
+            progress: admitted.progress.clone(),
             loaded: None,
             removed: false,
             rollback: false,
@@ -100,7 +101,7 @@ pub(super) struct Admission<'a> {
     key: &'a GraphKey,
     tenant: Option<TenantId>,
     ticket: Option<u64>,
-    run: Cell<Option<u64>>,
+    run: Cell<Option<Admitted>>,
     /// The request pins or upgrades the caller's lease.
     rollback: bool,
 }
@@ -126,13 +127,13 @@ impl<'a> Admission<'a> {
     /// Record the run granted inside the wait.
     pub(super) fn grant(
         &self,
-        run: u64,
+        admitted: &Admitted,
     ) {
-        self.run.set(Some(run));
+        self.run.set(Some(admitted.clone()));
     }
 
     /// Disarm: the caller takes the run into a [`RunGuard`].
-    pub(super) fn granted(mut self) -> u64 {
+    pub(super) fn granted(mut self) -> Admitted {
         self.ticket = None;
         self.run.take().expect("a granted request")
     }
@@ -140,8 +141,8 @@ impl<'a> Admission<'a> {
 
 impl Drop for Admission<'_> {
     fn drop(&mut self) {
-        if let Some(run) = self.run.take() {
-            let mut guard = RunGuard::new(self.inner, self.key, run, self.tenant);
+        if let Some(admitted) = self.run.take() {
+            let mut guard = RunGuard::new(self.inner, self.key, &admitted, self.tenant);
             guard.rollback = self.rollback;
         } else if let Some(ticket) = self.ticket {
             if let Some(graph) = self.inner.lock().access.get_mut(&self.key.location.path) {
@@ -153,10 +154,6 @@ impl Drop for Admission<'_> {
 }
 
 impl Inner {
-    pub(super) fn lock(&self) -> MutexGuard<'_, State> {
-        lock(&self.state)
-    }
-
     /// Admit a host call of `tenant`; `DaemonUnavailable` while a shutdown
     /// drains the host.
     pub(super) fn enter(
@@ -195,6 +192,7 @@ impl Inner {
         &self,
         guard: &RunGuard<'_>,
     ) {
+        let samples = guard.progress.finish(guard.success);
         let mut state = self.lock();
         let now = self.clock.now();
         let State {
@@ -232,7 +230,7 @@ impl Inner {
                 lease.last_used = now;
             }
             graph.last_used = now;
-            if let Some(mut run) = run {
+            if let Some(run) = run {
                 if run.access == Access::Close {
                     graph.closing = None;
                     if guard.removed {
@@ -240,8 +238,10 @@ impl Inner {
                         graph.epoch += 1;
                     }
                 }
-                let graph_models = models.entry(ModelKey::graph(&guard.path)).or_default();
-                graph_models.train(run.work_tracker.finish(now, guard.success));
+                if !samples.is_empty() {
+                    let graph_models = models.entry(ModelKey::graph(&guard.path)).or_default();
+                    Arc::make_mut(graph_models).train(samples);
+                }
             }
         }
         if let Some(tenant) = guard.tenant.and_then(|tenant| tenants.get_mut(&tenant)) {

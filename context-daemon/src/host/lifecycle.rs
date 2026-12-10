@@ -3,6 +3,7 @@
 use std::{
     collections::HashSet,
     path::PathBuf,
+    sync::Arc,
     time::Duration,
 };
 
@@ -12,6 +13,7 @@ use super::{
     Inner,
     Reaped,
     TenantId,
+    progress::RequestProgress,
     state::{
         ModelKey,
         State,
@@ -19,7 +21,6 @@ use super::{
     },
     wait::assert_not_in_sink,
     work_context::graph_bytes,
-    work_tracker::WorkTracker,
 };
 use context_api::{
     command::Command,
@@ -209,21 +210,18 @@ impl Inner {
                         ..WorkContext::default()
                     });
                     let models = models.get(&ModelKey::graph(path)).cloned().unwrap_or_default();
-                    graph.unloading = Some(WorkTracker::new(work, now, models));
-                    idle.push(graph.key.clone());
+                    let progress = RequestProgress::new(work, models, self.clock.clone(), now);
+                    graph.unloading = Some(progress.clone());
+                    idle.push((graph.key.clone(), progress));
                 }
             }
             (tenants, idle)
         };
         let mut unloaded = Vec::new();
         let mut failed = Vec::new();
-        for key in idle {
+        for (key, progress) in idle {
             let start = self.clock.now();
-            if let Some(tracker) = self.lock().access.get_mut(&key.location.path)
-                .and_then(|graph| graph.unloading.as_mut())
-            {
-                tracker.update(Event::CloseSaving, start);
-            }
+            progress.apply_at(Event::CloseSaving, start);
             let result = self.graphs.unload(&key.reference, true);
             let elapsed = self.clock.now().saturating_duration_since(start);
             let loaded = self.graphs.is_open(&key.location);
@@ -231,11 +229,8 @@ impl Inner {
             if let Ok(Some(saved)) = &result
                 && elapsed > Duration::ZERO
             {
-                state
-                    .models
-                    .entry(ModelKey::graph(&key.location.path))
-                    .or_default()
-                    .train(Sample::new(Kind::Save, saved.bytes as f64, elapsed));
+                let models = state.models.entry(ModelKey::graph(&key.location.path)).or_default();
+                Arc::make_mut(models).train(Sample::new(Kind::Save, saved.bytes as f64, elapsed));
             }
             if let Some(graph) = state.access.get_mut(&key.location.path) {
                 graph.unloading = None;

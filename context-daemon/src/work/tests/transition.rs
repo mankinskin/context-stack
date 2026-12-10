@@ -1,6 +1,9 @@
-use std::time::{
-    Duration,
-    Instant,
+use std::{
+    sync::Arc,
+    time::{
+        Duration,
+        Instant,
+    },
 };
 
 use context_api::{
@@ -9,11 +12,6 @@ use context_api::{
         Input,
         SavePolicy,
     },
-};
-
-use crate::{
-    host::work_tracker::WorkTracker,
-    work::ReadEvent,
 };
 
 use super::super::{
@@ -26,12 +24,13 @@ use super::super::{
     Sample,
     Work,
     WorkContext,
+    WorkTracker,
     apply,
     remaining,
     start,
 };
 use super::{
-    signal,
+    tracker::read_work,
     train,
 };
 
@@ -52,7 +51,7 @@ impl Run {
     fn event(
         &mut self,
         seconds: u64,
-        event: Event<'_>,
+        event: Event,
     ) -> Vec<Sample> {
         let (progress, samples) = apply(
             &self.work,
@@ -99,7 +98,7 @@ fn read_plan(
     )
 }
 
-fn complete(phase: Fixed) -> Event<'static> {
+fn complete(phase: Fixed) -> Event {
     Event::CompleteFixed { phase, size: None, elapsed: Duration::from_secs(1) }
 }
 
@@ -144,28 +143,27 @@ fn reader_transitions_use_slots_even_with_repeated_running_labels() {
     work.phases[1].phase = Phase::Running;
     let mut run = Run::new(work);
     train(&mut run.models, Kind::Read, 4.0, 10.0);
-    let created = ReadEvent::Created;
-    let items = ReadEvent::Items { items: vec![("one".into(), 4)] };
-    let item = ReadEvent::Item { index: 0 };
+    let created = Event::Created;
+    let items = Event::Set { sequences: 1, chars: 4 };
+    let item = Event::ItemStart { index: 0, chars: 4 };
     assert_eq!(run.kind(), Some(Kind::ReadCreate));
-    assert!(run.event(2, Event::Read(&items)).is_empty());
+    assert!(run.event(2, items).is_empty());
     assert_eq!(run.kind(), Some(Kind::ReadCreate));
-    assert_eq!(run.event(3, Event::Read(&created))[0].kind, Kind::ReadCreate);
+    assert_eq!(run.event(3, created)[0].kind, Kind::ReadCreate);
     assert_eq!(run.kind(), Some(Kind::Read));
-    assert!(run.event(4, Event::Read(&created)).is_empty());
-    run.event(4, Event::Read(&items));
-    run.event(4, Event::Read(&item));
+    assert!(run.event(4, created).is_empty());
+    run.event(4, items);
+    run.event(4, item);
     let before = run.remaining(5);
-    assert!(run.event(5, Event::Read(&item)).is_empty());
+    assert!(run.event(5, item).is_empty());
     assert_eq!(run.remaining(5), before);
-    let chars = ReadEvent::Chars { done: 3 };
-    run.event(5, Event::Read(&chars));
+    run.event(5, Event::Chars { index: 0, done: 3 });
     assert!(run.remaining(5) < before);
     assert_eq!(run.kind(), Some(Kind::Read));
     let samples = run.event(6, Event::Finish);
     assert_eq!(samples[0].kind, Kind::Read);
     assert!(run.event(7, Event::Finish).is_empty());
-    assert!(run.event(8, Event::Read(&created)).is_empty());
+    assert!(run.event(8, created).is_empty());
     assert_eq!(run.remaining(8), Duration::ZERO);
 }
 
@@ -212,12 +210,11 @@ fn finish_without_saving_flushes_last_item_only_on_success() {
     for success in [true, false] {
         let work = read_plan(false, SavePolicy::Now);
         let start = Instant::now();
-        let mut tracker = WorkTracker::new(work, start, Models::default());
+        let mut tracker = WorkTracker::new(work, start, Arc::default());
         let at = start + Duration::from_secs(1);
-        signal(&mut tracker, &ReadEvent::Items { items: vec![("item".into(), 4)] }, at);
-        signal(&mut tracker, &ReadEvent::Item { index: 0 }, at);
+        tracker.update(Event::ItemStart { index: 0, chars: 4 }, at);
         let end = at + Duration::from_secs(1);
-        signal(&mut tracker, &ReadEvent::Chars { done: 4 }, end);
+        tracker.update(Event::Chars { index: 0, done: 4 }, end);
         let samples = tracker.finish(end, success);
         let kinds: Vec<_> = samples.into_iter().map(|sample| sample.kind).collect();
         assert_eq!(kinds, if success { vec![Kind::Read] } else { vec![] });
@@ -228,24 +225,19 @@ fn finish_without_saving_flushes_last_item_only_on_success() {
 
 #[test]
 fn read_samples_do_not_recalibrate_the_current_request() {
-    let work = Work::single(Phase::Reading, Kind::Read, 200.0);
+    let work = read_work(&[100, 100], SavePolicy::Now);
     let start = Instant::now();
     let mut models = Models::default();
     train(&mut models, Kind::Read, 100.0, 1.0);
-    let mut tracker = WorkTracker::new(work, start, models.clone());
-    signal(
-        &mut tracker,
-        &ReadEvent::Items { items: vec![("first".into(), 100), ("second".into(), 100)] },
-        start,
-    );
-    signal(&mut tracker, &ReadEvent::Item { index: 0 }, start);
+    let mut tracker = WorkTracker::new(work, start, Arc::new(models.clone()));
+    tracker.update(Event::ItemStart { index: 0, chars: 100 }, start);
     let next = start + Duration::from_secs(5);
     let pending_second = tracker.remaining(next);
-    signal(&mut tracker, &ReadEvent::Item { index: 1 }, next);
+    tracker.update(Event::ItemStart { index: 1, chars: 100 }, next);
     assert_eq!(tracker.remaining(next), pending_second);
     let end = next + Duration::from_secs(5);
-    signal(&mut tracker, &ReadEvent::Saving, end);
-    signal(&mut tracker, &ReadEvent::Saving, end + Duration::from_secs(1));
+    tracker.update(Event::Saving, end);
+    tracker.update(Event::Saving, end + Duration::from_secs(1));
     let samples = tracker.finish(end + Duration::from_secs(1), true);
     assert_eq!(samples.len(), 2);
     assert_eq!(models.sample_count(Kind::Read), 1);

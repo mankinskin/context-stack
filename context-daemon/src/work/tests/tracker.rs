@@ -1,6 +1,9 @@
-use std::time::{
-    Duration,
-    Instant,
+use std::{
+    sync::Arc,
+    time::{
+        Duration,
+        Instant,
+    },
 };
 
 use super::super::{
@@ -9,21 +12,39 @@ use super::super::{
     Kind,
     Models,
     Phase,
+    Sample,
     Work,
     WorkContext,
+    WorkTracker,
 };
-use super::{
-    signal,
-    train,
-};
-use crate::{
-    host::work_tracker::WorkTracker,
-    work::ReadEvent,
-};
+use super::train;
 use context_api::{
     command::Command,
-    types::Input,
+    types::{
+        Input,
+        SavePolicy,
+    },
 };
+
+pub(super) fn read_work(
+    sizes: &[usize],
+    save: SavePolicy,
+) -> Work {
+    Work::for_command_with_context(
+        &Command::Read {
+            graph: "g".into(),
+            inputs: sizes.iter().map(|&size| Input::Text {
+                text: "a".repeat(size),
+                label: None,
+            }).collect(),
+            split: Default::default(),
+            create: false,
+            save,
+            steps: false,
+        },
+        WorkContext::default(),
+    )
+}
 
 #[test]
 fn synthetic_read_trace_remaining_is_finite_and_reaches_zero() {
@@ -36,20 +57,13 @@ fn synthetic_read_trace_remaining_is_finite_and_reaches_zero() {
     let (actual_total, total_chars) = *rows.last().unwrap();
     let start = Instant::now();
     let work = Work::single(Phase::Reading, Kind::Read, total_chars);
-    let mut tracker = WorkTracker::new(work, start, Models::default());
-    signal(
-        &mut tracker,
-        &ReadEvent::Items {
-            items: vec![("trace".into(), total_chars as usize)],
-        },
-        start,
-    );
-    signal(&mut tracker, &ReadEvent::Item { index: 0 }, start);
+    let mut tracker = WorkTracker::new(work, start, Arc::default());
+    tracker.update(Event::ItemStart { index: 0, chars: total_chars as usize }, start);
     for (elapsed, chars) in rows {
         let at = start + Duration::from_secs_f64(elapsed);
-        signal(
-            &mut tracker,
-            &ReadEvent::Chars {
+        tracker.update(
+            Event::Chars {
+                index: 0,
                 done: chars as usize,
             },
             at,
@@ -63,55 +77,32 @@ fn synthetic_read_trace_remaining_is_finite_and_reaches_zero() {
     );
 }
 #[test]
-fn actual_split_signals_refine_item_estimates_and_ignore_empty_samples() {
+fn item_boundaries_sample_exact_sizes_and_ignore_empty_items() {
     let now = Instant::now();
-    let work = Work::for_command(
-        &Command::Read {
-            graph: "g".into(),
-            inputs: vec![Input::Text {
-                text: "ab".into(),
-                label: None,
-            }],
-            split: Default::default(),
-            create: false,
-            save: Default::default(),
-            steps: false,
-        },
-        1_000,
-    );
+    let work = read_work(&[4, 0, 8], SavePolicy::Now);
     let mut models = Models::default();
-    let mut tracker = WorkTracker::new(work, now, models.clone());
-    tracker.load_ready(None, now);
-    signal(
-        &mut tracker,
-        &ReadEvent::Items {
-            items: vec![("a".into(), 4), ("empty".into(), 0), ("b".into(), 8)],
-        },
-        now,
-    );
-    signal(&mut tracker, &ReadEvent::Item { index: 0 }, now);
-    signal(
-        &mut tracker,
-        &ReadEvent::Chars { done: 4 },
-        now + Duration::from_secs(2),
-    );
-    signal(
-        &mut tracker,
-        &ReadEvent::Item { index: 2 },
-        now + Duration::from_secs(2),
-    );
+    let mut tracker = WorkTracker::new(work, now, Arc::default());
+    tracker.update(Event::Set { sequences: 3, chars: 12 }, now);
+    tracker.update(Event::ItemStart { index: 0, chars: 4 }, now);
+    let middle = now + Duration::from_secs(2);
+    tracker.update(Event::ItemEnd { index: 0 }, middle);
+    tracker.update(Event::ItemStart { index: 1, chars: 0 }, middle);
+    tracker.update(Event::ItemEnd { index: 1 }, middle);
+    tracker.update(Event::ItemStart { index: 2, chars: 8 }, middle);
     assert_eq!(models.curve(Kind::Read).sample_count(), 0);
-    signal(
-        &mut tracker,
-        &ReadEvent::Chars { done: 12 },
-        now + Duration::from_secs(6),
+    let end = now + Duration::from_secs(6);
+    tracker.update(Event::ItemEnd { index: 2 }, end);
+    tracker.update(Event::ItemEnd { index: 2 }, end);
+    tracker.update(Event::Saving, end + Duration::from_secs(1));
+    let samples = tracker.finish(end + Duration::from_secs(1), true);
+    assert_eq!(
+        samples,
+        [
+            Sample { kind: Kind::Read, size: 4.0, elapsed: Duration::from_secs(2) },
+            Sample { kind: Kind::Read, size: 8.0, elapsed: Duration::from_secs(4) },
+        ],
     );
-    signal(
-        &mut tracker,
-        &ReadEvent::Saving,
-        now + Duration::from_secs(6),
-    );
-    models.train(tracker.finish(now + Duration::from_secs(6), true));
+    models.train(samples);
     assert_eq!(models.curve(Kind::Read).sample_count(), 2);
     assert!(
         tracker
@@ -127,19 +118,12 @@ fn read_partial_remaining_uses_nonlinear_difference_and_queued_items() {
     train(&mut models, Kind::Read, 400.0, 16.0);
     let now = Instant::now();
     let mut tracker = WorkTracker::new(
-        Work::single(Phase::Reading, Kind::Read, 1_000.0),
+        read_work(&[1_000, 2_000], SavePolicy::Defer),
         now,
-        models.clone(),
+        models.into(),
     );
-    signal(
-        &mut tracker,
-        &ReadEvent::Items {
-            items: vec![("one".into(), 1_000), ("two".into(), 2_000)],
-        },
-        now,
-    );
-    signal(&mut tracker, &ReadEvent::Item { index: 0 }, now);
-    signal(&mut tracker, &ReadEvent::Chars { done: 500 }, now);
+    tracker.update(Event::ItemStart { index: 0, chars: 1_000 }, now);
+    tracker.update(Event::Chars { index: 0, done: 500 }, now);
     // c=.0001,p=2: t(1000)-t(500) + t(2000) = 75 + 400 seconds.
     assert!((tracker.remaining(now).as_secs_f64() - 475.0).abs() < 1e-8);
 }
@@ -151,30 +135,24 @@ fn read_remaining_counts_down_between_character_signals() {
     let mut tracker = WorkTracker::new(
         Work::single(Phase::Reading, Kind::Read, 100.0),
         start,
-        models.clone(),
+        models.into(),
     );
-    signal(
-        &mut tracker,
-        &ReadEvent::Items { items: vec![("input".into(), 100)] },
-        start,
-    );
-    signal(&mut tracker, &ReadEvent::Item { index: 0 }, start);
+    tracker.update(Event::ItemStart { index: 0, chars: 100 }, start);
     let at = start + Duration::from_secs(2);
-    signal(&mut tracker, &ReadEvent::Chars { done: 20 }, at);
+    tracker.update(Event::Chars { index: 0, done: 20 }, at);
     assert_eq!(tracker.remaining(at), Duration::from_secs(8));
     assert_eq!(tracker.remaining(at + Duration::from_secs(3)), Duration::from_secs(5));
     assert_eq!(tracker.remaining(at + Duration::from_secs(20)), Duration::ZERO);
     let before = tracker.remaining(at + Duration::from_secs(4));
-    signal(
-        &mut tracker,
-        &ReadEvent::Chars { done: 40 },
+    tracker.update(
+        Event::Chars { index: 0, done: 40 },
         at + Duration::from_secs(4),
     );
     assert_eq!(tracker.remaining(at + Duration::from_secs(4)), before);
     assert!(tracker.remaining(at + Duration::from_secs(5)) < before);
 }
 #[test]
-fn read_costs_sum_unsplit_inputs_before_reader_split_signals_arrive() {
+fn read_costs_sum_normalized_inputs_before_reader_signals_arrive() {
     let mut models = Models::default();
     train(&mut models, Kind::Read, 100.0, 1.0);
     train(&mut models, Kind::Read, 400.0, 16.0);
@@ -219,12 +197,11 @@ fn read_phases_resolve_after_load_and_empty_reads_finish_cleanly() {
         },
     );
     let now = Instant::now();
-    let models = Models::default();
-    let mut tracker = WorkTracker::new(work, now, models);
+    let mut tracker = WorkTracker::new(work, now, Arc::default());
     assert_eq!(tracker.current_phase(), Some(Phase::Loading));
-    tracker.load_ready(None, now);
+    tracker.update(Event::LoadReady { measured: None }, now);
     assert_eq!(tracker.current_phase(), Some(Phase::Reading));
-    signal(&mut tracker, &ReadEvent::Items { items: Vec::new() }, now);
+    tracker.update(Event::Set { sequences: 0, chars: 0 }, now);
     assert_eq!(tracker.current_phase(), Some(Phase::Reading));
     assert_eq!(tracker.remaining(now), Duration::ZERO);
 }
@@ -233,7 +210,7 @@ fn failed_phase_samples_are_discarded_and_successful_samples_are_kind_specific()
     let now = Instant::now();
     let work = Work::single(Phase::Running, Kind::Search, 20.0);
     let mut models = Models::default();
-    let mut failed = WorkTracker::new(work.clone(), now, models.clone());
+    let mut failed = WorkTracker::new(work.clone(), now, Arc::default());
     failed.update(Event::LoadReady { measured: Some((10_000, Duration::from_secs(3))) }, now);
     failed.update(Event::BeginFixed(Fixed::Operation), now);
     failed.update(Event::CompleteFixed {
@@ -245,7 +222,7 @@ fn failed_phase_samples_are_discarded_and_successful_samples_are_kind_specific()
     assert_eq!(models.curve(Kind::Load).sample_count(), 0);
     assert_eq!(models.curve(Kind::Search).sample_count(), 0);
 
-    let mut succeeded = WorkTracker::new(work, now, models.clone());
+    let mut succeeded = WorkTracker::new(work, now, Arc::new(models.clone()));
     succeeded.update(Event::BeginFixed(Fixed::Operation), now);
     succeeded.update(Event::CompleteFixed {
         phase: Fixed::Operation,
@@ -255,4 +232,36 @@ fn failed_phase_samples_are_discarded_and_successful_samples_are_kind_specific()
     models.train(succeeded.finish(now + Duration::from_secs(2), true));
     assert_eq!(models.curve(Kind::Search).sample_count(), 1);
     assert_eq!(models.curve(Kind::Load).sample_count(), 0);
+}
+
+#[test]
+fn read_create_plan_can_be_replaced_only_before_progress() {
+    let work = Work::for_command_with_context(
+        &Command::Read {
+            graph: "g".into(),
+            inputs: vec![],
+            split: Default::default(),
+            create: true,
+            save: SavePolicy::Defer,
+            steps: false,
+        },
+        WorkContext::default(),
+    );
+    let now = Instant::now();
+    let mut tracker = WorkTracker::new(work, now, Arc::default());
+    tracker.reconcile_read_create(false, Some(128));
+    assert_eq!(tracker.current_phase(), Some(Phase::Loading));
+    tracker.update(Event::LoadReady { measured: None }, now);
+    let kinds = |tracker: &WorkTracker| -> Vec<Kind> {
+        tracker.work().phases().iter().map(|phase| phase.kind).collect()
+    };
+    let planned = kinds(&tracker);
+    assert_eq!(planned, [Kind::Load, Kind::Read]);
+
+    tracker.reconcile_read_create(false, None);
+    assert_eq!(kinds(&tracker), planned);
+    assert_eq!(tracker.current_phase(), Some(Phase::Reading));
+    tracker.update(Event::Set { sequences: 0, chars: 0 }, now);
+    tracker.reconcile_read_create(false, None);
+    assert_eq!(kinds(&tracker), planned);
 }

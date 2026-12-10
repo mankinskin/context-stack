@@ -35,16 +35,18 @@ fn read_create_propagates_admission_metadata_errors_and_releases_the_run() {
     let id = host
         .inner
         .queue_write(
-            None,
-            &key,
-            Access::Write,
-            Work::single(Phase::Running, Kind::New, 1.0),
-            None,
-            None,
+            AdmitRequest {
+                key: &key,
+                tenant: None,
+                access: Access::Write,
+                work: Work::single(Phase::Running, Kind::New, 1.0),
+                lease: None,
+                request: None,
+            },
             &ExecOptions::default(),
         )
         .unwrap();
-    let blocker = RunGuard::new(&host.inner, &key, id, None);
+    let blocker = RunGuard::new(&host.inner, &key, &id, None);
     let waiting = Recorder::default();
     thread::scope(|scope| {
         let blocker = blocker;

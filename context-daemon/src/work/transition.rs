@@ -7,13 +7,29 @@
 //! | Fixed | BeginFixed / CompleteFixed | Start once / next and sample once |
 //! | Close with Save next | CloseSaving | Start Save, no Close sample |
 //! | Create or ReadCreate | Created | Next and sample |
-//! | Read | Items / Item / Chars | Discover / start item and sample previous / credit chars |
+//! | Read | Set / ItemStart / Chars / ItemEnd | Check plan / start / credit / sample |
 //! | Read | Saving | Next (Save or end), sample final item |
 //! | Any | Finish | Terminal, sample final item if still reading |
 
 use std::time::{
     Duration,
     Instant,
+};
+
+use context_read::{
+    ReadDone,
+    ReadSequence,
+    ReadSet,
+    ReadStep,
+};
+use context_telemetry::{
+    Record,
+    Signal,
+};
+
+use crate::signals::{
+    RequestCreated,
+    RequestSaving,
 };
 
 use super::{
@@ -73,18 +89,8 @@ impl Fixed {
     }
 }
 
-/// The stages of a read request the tracker follows. Decoded from the read
-/// and request signals by the host's progress sink.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ReadEvent {
-    Created,
-    Items { items: Vec<(String, usize)> },
-    Item { index: usize },
-    Chars { done: usize },
-    Saving,
-}
-
-pub(crate) enum Event<'a> {
+#[derive(Clone, Copy)]
+pub(crate) enum Event {
     LoadReady {
         measured: Option<(u64, Duration)>,
     },
@@ -95,8 +101,49 @@ pub(crate) enum Event<'a> {
         elapsed: Duration,
     },
     CloseSaving,
-    Read(&'a ReadEvent),
+    Created,
+    Set {
+        sequences: usize,
+        chars: usize,
+    },
+    ItemStart {
+        index: usize,
+        chars: usize,
+    },
+    Chars {
+        index: usize,
+        done: usize,
+    },
+    ItemEnd {
+        index: usize,
+    },
+    Saving,
     Finish,
+}
+
+impl Event {
+    pub(crate) fn decode(record: &Record) -> Option<Self> {
+        match record.name {
+            RequestCreated::NAME => RequestCreated::decode(record).map(|_| Self::Created),
+            RequestSaving::NAME => RequestSaving::decode(record).map(|_| Self::Saving),
+            ReadSet::NAME => ReadSet::decode(record).map(|set| Self::Set {
+                sequences: set.sequences,
+                chars: set.chars,
+            }),
+            ReadSequence::NAME => ReadSequence::decode(record).map(|item| Self::ItemStart {
+                index: item.sequence,
+                chars: item.chars,
+            }),
+            ReadStep::NAME => ReadStep::decode(record).map(|step| Self::Chars {
+                index: step.sequence,
+                done: step.root,
+            }),
+            ReadDone::NAME => ReadDone::decode(record).map(|item| Self::ItemEnd {
+                index: item.sequence,
+            }),
+            _ => None,
+        }
+    }
 }
 
 impl Progress {
@@ -158,13 +205,13 @@ pub(crate) fn apply(
     work: &Work,
     mut progress: Progress,
     models: &Models,
-    event: Event<'_>,
+    event: Event,
     now: Instant,
 ) -> (Progress, Vec<Sample>) {
     if matches!(progress.active, Active::Finished) {
         return (progress, Vec::new());
     }
-    progress.touched = true;
+    progress.touched |= !matches!(event, Event::Set { .. });
     let phase = progress.current(work);
     let (next, sample) = match event {
         Event::LoadReady { measured } if !progress.load_ready => {
@@ -207,7 +254,8 @@ pub(crate) fn apply(
             next.active = Active::Fixed(Some(now));
             (next, None)
         }
-        Event::Read(signal) => apply_read(work, progress, models, signal, now),
+        Event::Created | Event::Set { .. } | Event::ItemStart { .. } | Event::Chars { .. }
+        | Event::ItemEnd { .. } | Event::Saving => apply_read(work, progress, models, event, now),
         Event::Finish => {
             let sample = match &progress.active {
                 Active::Reading(reading) => reading.sample(now),
@@ -226,7 +274,7 @@ fn apply_read(
     work: &Work,
     mut progress: Progress,
     models: &Models,
-    signal: &ReadEvent,
+    event: Event,
     now: Instant,
 ) -> (Progress, Option<Sample>) {
     let Some(slots) = work.reader else {
@@ -234,7 +282,7 @@ fn apply_read(
     };
     let index = progress.index;
     if slots.create == Some(index)
-        && matches!(signal, ReadEvent::Created)
+        && matches!(event, Event::Created)
         && let Active::Fixed(Some(started)) = progress.active
     {
         let phase = &work.phases[index];
@@ -245,22 +293,34 @@ fn apply_read(
         );
         return (advance(progress, work, now), sample);
     } else if slots.read == index
-        && let Active::Reading(reading) = std::mem::take(&mut progress.active)
+        && let Active::Reading(reading) = &mut progress.active
     {
-        let (reading, sample) = match signal {
-            ReadEvent::Items { items } => (reading.discover(items), None),
-            ReadEvent::Item { index } => reading.start_item(*index, &models.curve(Kind::Read), now),
-            ReadEvent::Chars { done } => (reading.credit(*done, &models.curve(Kind::Read), now), None),
-            ReadEvent::Saving => {
+        let items = work.phases[index].read_inputs();
+        let sample = match event {
+            Event::Set { sequences, chars } => {
+                debug_assert_eq!(sequences, items.len());
+                debug_assert_eq!(chars, items.iter().map(|&size| size as usize).sum::<usize>());
+                None
+            },
+            Event::ItemStart { index, chars } => {
+                debug_assert_eq!(items.get(index).map(|&size| size as usize), Some(chars));
+                reading.start_item(index, items, &models.curve(Kind::Read), now)
+            },
+            Event::Chars { index, done } => {
+                reading.credit(index, done, &models.curve(Kind::Read), now);
+                None
+            },
+            Event::ItemEnd { index } => reading.end_item(index, now),
+            Event::Saving => {
+                let sample = reading.sample(now);
                 let mut next = advance(progress, work, now);
                 if slots.save == Some(next.index) {
                     next.active = Active::Fixed(Some(now));
                 }
-                return (next, reading.sample(now));
+                return (next, sample);
             }
-            _ => (reading, None),
+            _ => None,
         };
-        progress.active = Active::Reading(reading);
         return (progress, sample);
     }
     (progress, None)
@@ -320,8 +380,8 @@ fn active_remaining(
     match &progress.active {
         Active::Fixed(Some(started)) => fixed_remaining(predicted(), *started, now),
         Active::Fixed(None) => predicted(),
-        Active::Reading(reading) => reading.remaining(&models.curve(Kind::Read), now)
-            .unwrap_or_else(predicted),
+        Active::Reading(reading) =>
+            reading.remaining(current.read_inputs(), &models.curve(Kind::Read), now),
         Active::End | Active::Finished => 0.0,
     }
 }

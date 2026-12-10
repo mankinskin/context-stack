@@ -1,13 +1,19 @@
-use std::time::{
-    Duration,
-    Instant,
+//! Pure per-request progress and sample collection; callers supply the time.
+
+use std::{
+    sync::Arc,
+    time::{
+        Duration,
+        Instant,
+    },
 };
 
-use crate::work::{
+use super::{
     Event,
     Fixed,
     Kind,
     Models,
+    Phase,
     Progress,
     Sample,
     Work,
@@ -21,7 +27,7 @@ use crate::work::{
 pub(crate) struct WorkTracker {
     work: Work,
     progress: Progress,
-    models: Models,
+    models: Arc<Models>,
     samples: Vec<Sample>,
     admitted_at: Instant,
 }
@@ -30,7 +36,7 @@ impl WorkTracker {
     pub(crate) fn new(
         work: Work,
         now: Instant,
-        models: Models,
+        models: Arc<Models>,
     ) -> Self {
         let progress = start(&work, now);
         Self { work, progress, models, samples: Vec::new(), admitted_at: now }
@@ -38,7 +44,7 @@ impl WorkTracker {
 
     fn transition(
         &mut self,
-        event: Event<'_>,
+        event: Event,
         now: Instant,
     ) -> Vec<Sample> {
         let (progress, samples) = apply(
@@ -54,22 +60,16 @@ impl WorkTracker {
 
     pub(crate) fn update(
         &mut self,
-        event: Event<'_>,
+        event: Event,
         now: Instant,
-    ) {
+    ) -> Option<Phase> {
+        let before = self.current_phase();
         let samples = self.transition(event, now);
         self.samples.extend(samples);
+        self.current_phase().filter(|after| Some(*after) != before)
     }
 
-    pub(crate) fn load_ready(
-        &mut self,
-        measured: Option<(u64, Duration)>,
-        now: Instant,
-    ) {
-        self.update(Event::LoadReady { measured }, now);
-    }
-
-    pub(super) fn begin_load(
+    pub(crate) fn begin_load(
         &mut self,
         bytes: u64,
         now: Instant,
@@ -78,7 +78,7 @@ impl WorkTracker {
         self.progress = start(&self.work, now);
     }
 
-    pub(super) fn reconcile_read_create(
+    pub(crate) fn reconcile_read_create(
         &mut self,
         loaded: bool,
         bytes: Option<u64>,
@@ -106,14 +106,14 @@ impl WorkTracker {
         remaining(&self.work, &self.progress, &self.models, now)
     }
 
-    pub(super) fn loading_remaining(
+    pub(crate) fn loading_remaining(
         &self,
         now: Instant,
     ) -> Duration {
         loading_remaining(&self.work, &self.progress, &self.models, now)
     }
 
-    pub(super) fn complete_save(
+    pub(crate) fn complete_save(
         &mut self,
         bytes: u64,
         now: Instant,
@@ -132,8 +132,12 @@ impl WorkTracker {
         &self.work
     }
 
-    #[cfg(test)]
-    pub(crate) fn current_phase(&self) -> Option<crate::work::Phase> {
+    pub(crate) fn current_phase(&self) -> Option<Phase> {
         self.progress.current(&self.work).map(|phase| phase.phase)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn models(&self) -> &Arc<Models> {
+        &self.models
     }
 }

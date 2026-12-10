@@ -71,7 +71,6 @@ impl WorkSize {
 
 #[derive(Debug, Clone)]
 pub(crate) struct PhaseWork {
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) phase: Phase,
     pub(crate) kind: Kind,
     pub(crate) size: WorkSize,
@@ -80,6 +79,14 @@ pub(crate) struct PhaseWork {
 impl PhaseWork {
     pub(crate) fn sample_size(&self) -> f64 {
         self.size.units(defaults::parameters(self.kind).reference)
+    }
+
+    pub(super) fn read_inputs(&self) -> &[f64] {
+        match &self.size {
+            WorkSize::ReadInputs(inputs) => inputs,
+            WorkSize::Exact(size) => std::slice::from_ref(size),
+            _ => unreachable!("read work has exact input sizes"),
+        }
     }
 }
 

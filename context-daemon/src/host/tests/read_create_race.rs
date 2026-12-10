@@ -59,16 +59,18 @@ fn create_and_read_create_reconcile_graph_changes_ahead_in_the_queue() {
         let run_id = host
             .inner
             .queue_write(
-                None,
-                &key,
-                Access::Write,
-                Work::single(Phase::Running, Kind::New, 1.0),
-                None,
-                None,
+                AdmitRequest {
+                    key: &key,
+                    tenant: None,
+                    access: Access::Write,
+                    work: Work::single(Phase::Running, Kind::New, 1.0),
+                    lease: None,
+                    request: None,
+                },
                 &ExecOptions::default(),
             )
             .unwrap();
-        let blocker = RunGuard::new(&host.inner, &key, run_id, None);
+        let blocker = RunGuard::new(&host.inner, &key, &run_id, None);
         let preceding = if initially_present {
             Command::Delete { graph: "g".into() }
         } else {
@@ -176,7 +178,8 @@ fn create_and_read_create_reconcile_graph_changes_ahead_in_the_queue() {
                     .iter()
                     .find(|running| running.request == Some(3))
                     .unwrap();
-                let phases = running.work_tracker.work().phases();
+                let work = running.progress.with_tracker(|tracker| tracker.work().clone());
+                let phases = work.phases();
                 assert!(!phases.iter().any(|p| p.kind == Kind::Load));
                 assert_eq!(
                     phases.iter().filter(|p| p.kind == Kind::ReadCreate).count(),

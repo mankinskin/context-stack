@@ -9,11 +9,16 @@ use super::{
     Inner,
     TenantId,
     access::Access,
-    admission::LeaseAction,
+    admission::{
+        AdmitQuery,
+        AdmitRequest,
+        LeaseAction,
+    },
     guards::{
         Active,
         RunGuard,
     },
+    request::RequestRun,
     state::{
         GraphKey,
         Lease,
@@ -39,6 +44,7 @@ use context_api::{
         ApiError,
         ErrorResponse,
     },
+    util::sync::lock,
 };
 
 impl Host {
@@ -205,47 +211,52 @@ impl Inner {
         // Its ttl starts when it is granted, after any wait and the load.
         let lease = Lease::new(mode, true, now);
         let upgrade = mode == LeaseMode::Exclusive && !holds_exclusive;
-        let run = if upgrade {
+        let admitted = if upgrade {
             self.queue_write(
-                Some(tenant),
-                &key,
-                Access::Upgrade,
-                work,
-                Some(lease),
-                None,
+                AdmitRequest {
+                    key: &key,
+                    tenant: Some(tenant),
+                    access: Access::Upgrade,
+                    work,
+                    lease: Some(lease),
+                    request: None,
+                },
                 opts,
             )?
         } else {
             self.admit_query(
-                Some(tenant),
-                &key,
-                LeaseAction::Pin(lease),
-                Some(work),
-                None,
+                AdmitQuery {
+                    key: &key,
+                    tenant: Some(tenant),
+                    action: LeaseAction::Pin(lease),
+                    work: Some(work),
+                    request: None,
+                },
                 opts,
             )?
         };
-        let mut guard = RunGuard::new(self, &key, run, Some(tenant));
+        let run = RequestRun { key: &key, admitted: &admitted, tenant: Some(tenant), request: None, opts };
+        let progress = &admitted.progress;
+        let mut guard = RunGuard::new(self, &key, &admitted, Some(tenant));
         guard.rollback = true;
         if upgrade {
-            self.announce_busy(&key, run);
+            self.announce_busy(&key, admitted.run);
         }
-        self.ensure_loaded(Some(tenant), &key, run, None, opts)?;
+        self.ensure_loaded(&run)?;
         guard.loaded = Some(self.graphs.is_open(&key.location));
-        self.with_running(&key, run, |running| {
-            running.work_tracker.update(WorkEvent::BeginFixed(Fixed::Open), self.clock.now());
-        });
+        progress.apply(WorkEvent::BeginFixed(Fixed::Open));
         let opened_at = self.clock.now();
         let (ttl_ms, capped) = self.grant(tenant, &key, ttl_ms)?;
         guard.success = true;
-        self.with_running(&key, run, |running| {
-            let now = self.clock.now();
-            running.work_tracker.update(WorkEvent::CompleteFixed {
+        let now = self.clock.now();
+        progress.apply_at(
+            WorkEvent::CompleteFixed {
                 phase: Fixed::Open,
                 size: None,
                 elapsed: now.saturating_duration_since(opened_at),
-            }, now);
-        });
+            },
+            now,
+        );
         guard.rollback = false;
         Ok(ControlReply::Lease {
             graph: key.location.name,
@@ -268,7 +279,7 @@ impl Inner {
         let mut state = self.lock();
         let now = self.clock.now();
         let lease_idle = state.timing.lease_idle;
-        let channel_open = !state.sessions.get(&tenant).ok_or(ApiError::UnknownTenant)?.channels.is_empty();
+        let channel_open = !lock(&state.sessions.get(&tenant).ok_or(ApiError::UnknownTenant)?.channels).is_empty();
         let ttl = ttl_ms.map(Duration::from_millis);
         let (ttl, capped) = match (channel_open, ttl) {
             (true, ttl) => (ttl, false),
@@ -300,19 +311,18 @@ impl Inner {
         }
         let tenant = self.begin(caller)?;
         let _active = Active(self, tenant);
-        let run = self.admit_query(
-            tenant,
-            &key,
-            LeaseAction::None,
-            Some(Work::load(
-                self.graphs.is_open(&key.location),
-                key.file_size(),
-            )),
-            None,
+        let admitted = self.admit_query(
+            AdmitQuery {
+                key: &key,
+                tenant,
+                action: LeaseAction::None,
+                work: Some(Work::load(self.graphs.is_open(&key.location), key.file_size())),
+                request: None,
+            },
             opts,
         )?;
-        let mut guard = RunGuard::new(self, &key, run, tenant);
-        self.ensure_loaded(tenant, &key, run, None, opts)?;
+        let mut guard = RunGuard::new(self, &key, &admitted, tenant);
+        self.ensure_loaded(&RequestRun { key: &key, admitted: &admitted, tenant, request: None, opts })?;
         guard.loaded = Some(self.graphs.is_open(&key.location));
         guard.success = true;
         Ok(ControlReply::Loaded {

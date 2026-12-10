@@ -1,37 +1,41 @@
-//! Decode read and request signals into the legacy read progress event (until
-//! E3) and the stages the work tracker follows.
+//! Pace and deliver the legacy read progress event (until E3).
 //!
 //! The reader reports every step; the legacy event cadence is kept here:
 //! [`Pacing`] throttles the steps of an input to one event per
 //! [`EVENT_INTERVAL`].
 
-use std::time::{
-    Duration,
-    Instant,
+use std::{
+    sync::Mutex,
+    time::{
+        Duration,
+        Instant,
+    },
 };
 
-use context_api::event::{
-    Event,
-    ReadPhase,
-};
-use context_read::{
-    ReadDone,
-    ReadSequence,
-    ReadSet,
-    ReadStep,
+use context_api::{
+    command::{
+        Command,
+        Request,
+    },
+    event::{
+        Event,
+        EventSink,
+        ReadPhase,
+    },
+    progress::plan_read,
+    util::sync::lock,
 };
 use context_telemetry::{
     Record,
-    Signal,
+    Sink,
 };
 
-use crate::{
-    signals::{
-        RequestCreated,
-        RequestSaving,
-    },
-    work::ReadEvent,
+use super::{
+    request::RequestRun,
+    state::Channels,
+    wait::emit,
 };
+use crate::work::Event as WorkEvent;
 
 /// Minimum time between two progress events of one input (besides its
 /// start and end).
@@ -86,52 +90,61 @@ impl Pacing {
     }
 }
 
-/// Decodes the signals of a read request into [`ReadEvent`]s.
-pub(crate) struct ReadFeed {
-    items: Vec<(String, usize)>,
-    pacing: Pacing,
+pub(super) struct LegacyProgress {
+    state: Mutex<ReadProgress>,
+    on_event: Option<EventSink>,
+    channels: Option<Channels>,
+    host_events: Option<EventSink>,
 }
 
-impl ReadFeed {
-    /// `items` are the labels and chars of the request's sequences.
-    pub(crate) fn new(items: Vec<(String, usize)>) -> Self {
+impl LegacyProgress {
+    pub(super) fn new(
+        run: &RequestRun<'_>,
+        request: &Request,
+        channels: Option<Channels>,
+        host_events: Option<EventSink>,
+    ) -> Self {
+        let items = match &request.command {
+            Command::Read { inputs, split, .. } | Command::Create { inputs, split, .. } =>
+                plan_read(inputs, *split)
+                    .map(|plan| plan.inputs.into_iter().map(|input| (input.label, input.chars)).collect())
+                    .unwrap_or_default(),
+            _ => Vec::new(),
+        };
         Self {
-            items,
-            pacing: Pacing::default(),
-        }
-    }
-
-    pub(crate) fn decode(
-        &mut self,
-        record: &Record,
-        now: Instant,
-    ) -> Option<ReadEvent> {
-        match record.name {
-            RequestCreated::NAME => RequestCreated::decode(record).map(|_| ReadEvent::Created),
-            RequestSaving::NAME => RequestSaving::decode(record).map(|_| ReadEvent::Saving),
-            ReadSet::NAME => ReadSet::decode(record).map(|_| ReadEvent::Items { items: self.items.clone() }),
-            ReadSequence::NAME => {
-                let sequence = ReadSequence::decode(record).filter(|sequence| sequence.chars > 0)?;
-                self.pacing.begin(sequence.chars, now);
-                Some(ReadEvent::Item { index: sequence.sequence })
-            },
-            ReadStep::NAME => {
-                let step = ReadStep::decode(record)?;
-                self.pacing.step(step.root, now).map(|done| ReadEvent::Chars { done })
-            },
-            ReadDone::NAME => {
-                ReadDone::decode(record)?;
-                self.pacing.finish(now).map(|done| ReadEvent::Chars { done })
-            },
-            _ => None,
+            state: Mutex::new(ReadProgress::new(run.key.location.name.clone(), request.id, items)),
+            on_event: run.opts.on_event.clone(),
+            channels,
+            host_events,
         }
     }
 }
 
-pub(crate) struct ReadProgress {
+impl Sink for LegacyProgress {
+    fn record(&self, record: &Record) {
+        let Some(signal) = WorkEvent::decode(record) else { return };
+        let event = lock(&self.state).update(signal, Instant::now());
+        let Some(event) = event else { return };
+        if let Some(sink) = &self.on_event {
+            emit(sink, &event);
+        } else if let Some(channels) = &self.channels {
+            let sinks: Vec<_> = lock(channels).values().cloned().collect();
+            for sink in sinks {
+                emit(&sink, &event);
+            }
+        }
+        if let Some(sink) = &self.host_events {
+            emit(sink, &event);
+        }
+    }
+}
+
+struct ReadProgress {
     graph: String,
     request: Option<u64>,
+    planned: Vec<(String, usize)>,
     items: Vec<(String, usize)>,
+    pacing: Pacing,
     total: usize,
     index: usize,
     item_start: usize,
@@ -139,11 +152,17 @@ pub(crate) struct ReadProgress {
 }
 
 impl ReadProgress {
-    pub(crate) fn new(graph: String, request: Option<u64>) -> Self {
+    fn new(
+        graph: String,
+        request: Option<u64>,
+        planned: Vec<(String, usize)>,
+    ) -> Self {
         Self {
             graph,
             request,
+            planned,
             items: Vec::new(),
+            pacing: Pacing::default(),
             total: 0,
             index: 0,
             item_start: 0,
@@ -151,37 +170,52 @@ impl ReadProgress {
         }
     }
 
-    pub(crate) fn update(&mut self, signal: &ReadEvent) -> Option<Event> {
+    fn update(
+        &mut self,
+        signal: WorkEvent,
+        now: Instant,
+    ) -> Option<Event> {
         match signal {
-            ReadEvent::Created => None,
-            ReadEvent::Items { items } => {
-                self.items = items.clone();
-                self.total = items.iter().map(|(_, chars)| chars).sum();
+            WorkEvent::Set { .. } => {
+                self.items.clone_from(&self.planned);
+                self.total = self.items.iter().map(|(_, chars)| chars).sum();
                 None
             }
-            ReadEvent::Item { index } => {
-                self.index = *index;
+            WorkEvent::ItemStart { index, chars } if chars > 0 => {
+                self.pacing.begin(chars, now);
+                self.index = index;
                 self.item_start = self.done;
-                Some(self.event(*index, 0, self.item_start, ReadPhase::Reading))
+                Some(self.event(index, 0, self.item_start, ReadPhase::Reading))
             }
-            ReadEvent::Chars { done } => {
-                self.done = *done;
-                Some(self.event(
-                    self.index,
-                    done - self.item_start,
-                    *done,
-                    ReadPhase::Reading,
-                ))
-            }
-            ReadEvent::Saving => {
+            WorkEvent::Chars { done, .. } => {
+                let done = self.pacing.step(done, now)?;
+                Some(self.credit(done))
+            },
+            WorkEvent::ItemEnd { .. } => {
+                let done = self.pacing.finish(now)?;
+                Some(self.credit(done))
+            },
+            WorkEvent::Saving => {
                 let index = self.items.len().saturating_sub(1);
                 let chars = self.items.last().map_or(0, |(_, chars)| *chars);
                 Some(self.event(index, chars, self.total, ReadPhase::Saving))
             }
+            _ => None,
         }
     }
 
-    fn event(&self, input: usize, chars: usize, done: usize, phase: ReadPhase) -> Event {
+    fn credit(&mut self, done: usize) -> Event {
+        self.done = done;
+        self.event(self.index, done - self.item_start, done, ReadPhase::Reading)
+    }
+
+    fn event(
+        &self,
+        input: usize,
+        chars: usize,
+        done: usize,
+        phase: ReadPhase,
+    ) -> Event {
         Event::ReadProgress {
             graph: self.graph.clone(),
             request: self.request,
@@ -231,16 +265,22 @@ mod tests {
         let items: Vec<_> = sequences.iter().map(|s| (s.label.clone(), s.text.chars().count())).collect();
         crate::ops::read::read(&PositionedGraphRef::default(), &mut GraphMeta::new("g"), sequences, false);
         let now = Instant::now();
-        let mut feed = ReadFeed::new(items.clone());
-        let events: Vec<_> = span.recorder().records().iter().filter_map(|record| feed.decode(record, now)).collect();
+        let mut progress = ReadProgress::new("g".into(), None, items);
+        let events: Vec<_> = span.recorder().records().iter()
+            .filter_map(WorkEvent::decode)
+            .filter_map(|signal| progress.update(signal, now))
+            .filter_map(|event| match event {
+                Event::ReadProgress { input, chars, request_chars, .. } => Some((input, chars, request_chars)),
+                _ => None,
+            })
+            .collect();
         assert_eq!(
             events,
             [
-                ReadEvent::Items { items },
-                ReadEvent::Item { index: 0 },
-                ReadEvent::Chars { done: 5 },
-                ReadEvent::Item { index: 2 },
-                ReadEvent::Chars { done: 7 },
+                (0, 0, Some(0)),
+                (0, 5, Some(5)),
+                (2, 0, Some(5)),
+                (2, 2, Some(7)),
             ]
         );
     }

@@ -8,8 +8,7 @@ use super::{
 
 #[derive(Debug, Default)]
 pub(super) struct Reading {
-    items: Option<Vec<usize>>,
-    done: usize,
+    next: usize,
     item: Option<Item>,
 }
 
@@ -17,7 +16,7 @@ pub(super) struct Reading {
 struct Item {
     index: usize,
     size: usize,
-    base_done: usize,
+    done: usize,
     started: Instant,
     credited_at: Instant,
     remaining_at_credit: f64,
@@ -45,60 +44,61 @@ impl Item {
 }
 
 impl Reading {
-    pub(super) fn discover(
-        mut self,
-        items: &[(String, usize)],
-    ) -> Self {
-        if self.items.is_none() {
-            self.items = Some(items.iter().map(|(_, size)| *size).collect());
-        }
-        self
-    }
-
     pub(super) fn start_item(
-        mut self,
+        &mut self,
         index: usize,
+        items: &[f64],
         curve: &CostCurve,
         now: Instant,
-    ) -> (Self, Option<Sample>) {
-        if self.item.as_ref().is_some_and(|item| index <= item.index) {
-            return (self, None);
-        }
-        let Some(size) = self.items.as_ref().and_then(|items| items.get(index)).copied() else {
-            return (self, None);
-        };
-        if size == 0 {
-            return (self, None);
+    ) -> Option<Sample> {
+        let size = *items.get(index)? as usize;
+        if index < self.next || size == 0 {
+            return None;
         }
         let sample = self.sample(now);
+        self.next = index + 1;
         self.item = Some(Item {
             index,
             size,
-            base_done: self.done,
+            done: 0,
             started: now,
             credited_at: now,
             remaining_at_credit: curve.predict(size as f64),
         });
-        (self, sample)
+        sample
     }
 
     pub(super) fn credit(
-        mut self,
+        &mut self,
+        index: usize,
         done: usize,
         curve: &CostCurve,
         now: Instant,
-    ) -> Self {
+    ) {
         if let Some(item) = &mut self.item
-            && done > self.done
+            && index == item.index
         {
-            self.done = done;
-            let chars = done.saturating_sub(item.base_done).min(item.size);
-            let prediction = curve.predict(item.size as f64) - curve.predict(chars as f64);
+            let done = done.min(item.size);
+            if done <= item.done {
+                return;
+            }
+            item.done = done;
+            let prediction = curve.predict(item.size as f64) - curve.predict(item.done as f64);
             let anchor = now.max(item.credited_at);
             item.remaining_at_credit = item.remaining(anchor).min(prediction.max(0.0));
             item.credited_at = anchor;
         }
-        self
+    }
+
+    pub(super) fn end_item(
+        &mut self,
+        index: usize,
+        now: Instant,
+    ) -> Option<Sample> {
+        if self.item.as_ref().is_some_and(|item| item.index == index) {
+            return self.item.take().and_then(|item| item.sample(now));
+        }
+        None
     }
 
     pub(super) fn sample(
@@ -110,13 +110,12 @@ impl Reading {
 
     pub(super) fn remaining(
         &self,
+        items: &[f64],
         curve: &CostCurve,
         now: Instant,
-    ) -> Option<f64> {
-        let items = self.items.as_ref()?;
-        let (current, next) = self.item.as_ref()
-            .map_or((0.0, 0), |item| (item.remaining(now), item.index + 1));
-        let pending = items.iter().skip(next).map(|size| curve.predict(*size as f64));
-        Some(current + pending.sum::<f64>())
+    ) -> f64 {
+        let current = self.item.as_ref().map_or(0.0, |item| item.remaining(now));
+        let pending = items.iter().skip(self.next).map(|&size| curve.predict(size));
+        current + pending.sum::<f64>()
     }
 }

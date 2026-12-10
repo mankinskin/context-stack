@@ -2,7 +2,6 @@ use super::*;
 use super::super::{
     access::Access,
     state::ModelKey,
-    work_tracker::WorkTracker,
 };
 use crate::work::{
     Event as WorkEvent,
@@ -11,6 +10,7 @@ use crate::work::{
     Models,
     Sample,
     Work,
+    WorkTracker,
 };
 
 /// §8 D2: two shared holders query concurrently while a read runs.
@@ -54,9 +54,9 @@ fn queued_reads_wait_with_estimates_of_the_running_read() {
     f.run(Caller::Anonymous, Command::New { graph: "g".into(), overwrite: false }).unwrap();
     // Match the fake reader's rate in the model captured at admission.
     let path = f.host.inner.key("g").unwrap().location.path;
-    f.host.inner.lock().models.entry(crate::host::state::ModelKey::Graph(path)).or_default().train(
-        Sample::new(Kind::Read, 200.0, Duration::from_secs(5)),
-    );
+    let mut models = Models::default();
+    models.train(Sample::new(Kind::Read, 200.0, Duration::from_secs(5)));
+    f.host.inner.lock().models.insert(ModelKey::graph(&path), models.into());
     let (a, a_reg) = f.tenant("a");
     let (b, _) = f.tenant("b");
     let (c, _) = f.tenant("c");
@@ -128,32 +128,34 @@ fn blocked_close_has_estimates_behind_a_write_and_a_search() {
     let mut models = Models::default();
     models.train(Sample::new(Kind::New, 1.0, Duration::from_secs(6)));
     models.train(Sample::new(Kind::Search, 1.0, Duration::from_secs(8)));
-    inner.lock().models.insert(ModelKey::graph(&key.location.path), models);
+    inner.lock().models.insert(ModelKey::graph(&key.location.path), models.into());
 
     thread::scope(|s| {
         let writer = inner.queue_write(
-            None,
-            &key,
-            Access::Write,
-            Work::for_command(&write, key.file_size()),
-            None,
-            Some(1),
+            AdmitRequest {
+                key: &key,
+                tenant: None,
+                access: Access::Write,
+                work: Work::for_command(&write, key.file_size()),
+                lease: None,
+                request: Some(1),
+            },
             &opts,
         ).unwrap();
-        let write = RunGuard::new(inner, &key, writer, None);
+        let write = RunGuard::new(inner, &key, &writer, None);
         let query = inner.admit_query(
-            None,
-            &key,
-            LeaseAction::None,
-            Some(Work::for_command(&search, key.file_size())),
-            Some(2),
+            AdmitQuery {
+                key: &key,
+                tenant: None,
+                action: LeaseAction::None,
+                work: Some(Work::for_command(&search, key.file_size())),
+                request: Some(2),
+            },
             &opts,
         ).unwrap();
-        let search = RunGuard::new(inner, &key, query, None);
+        let search = RunGuard::new(inner, &key, &query, None);
         for run in [writer, query] {
-            inner.with_running(&key, run, |running| {
-                running.work_tracker.update(WorkEvent::BeginFixed(Fixed::Operation), f.clock.now());
-            });
+            run.progress.apply(WorkEvent::BeginFixed(Fixed::Operation));
         }
         let close = s.spawn(|| {
             f.host.close(Caller::Anonymous, "g", false, false, &events.opts())
@@ -185,19 +187,22 @@ fn blocked_load_estimate_is_only_the_loaders_loading_phase() {
     let mut models = Models::default();
     models.train(Sample::new(Kind::Load, bytes as f64, Duration::from_secs(12)));
     models.train(Sample::new(Kind::Search, 1.0, Duration::from_secs(30)));
+    let models = Arc::new(models);
     let only_load = WorkTracker::new(Work::load(false, bytes), started, models.clone());
     inner.lock().models.insert(ModelKey::graph(&key.location.path), models);
 
     let run = inner.admit_query(
-        None,
-        &key,
-        LeaseAction::None,
-        Some(Work::for_command(&search("g"), bytes)),
-        Some(1),
+        AdmitQuery {
+            key: &key,
+            tenant: None,
+            action: LeaseAction::None,
+            work: Some(Work::for_command(&search("g"), bytes)),
+            request: Some(1),
+        },
         &ExecOptions::default(),
     ).unwrap();
-    let _loader = RunGuard::new(inner, &key, run, None);
-    inner.lock().access.get_mut(&key.location.path).unwrap().loading = Some(run);
+    let _loader = RunGuard::new(inner, &key, &run, None);
+    inner.lock().access.get_mut(&key.location.path).unwrap().loading = Some(run.run);
     f.clock.advance(Duration::from_secs(5));
 
     let expected = only_load.remaining(f.clock.now());

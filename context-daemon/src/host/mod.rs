@@ -23,11 +23,15 @@
 //! wait for a running read (the graph registry's own locks let them run
 //! concurrently), and writes run one at a time per graph.
 //!
+//! Progress signals update only their request's tracker. Host estimates
+//! may take that request lock while holding the host mutex, never the
+//! reverse. Each admitted request uses a snapshot of the cost models.
+//!
 //! A waiter re-evaluates its condition under the mutex right before it
-//! sleeps on the condition variable, and every state change notifies all
-//! waiters, so no wakeup is lost; sleeps are also bounded by
-//! [`HostTiming::poll`] so expiries, deadlines and an injected clock are
-//! noticed. Exclusive operations (`close`, `delete`, overwrites) and
+//! sleeps on the condition variable; admission state changes notify all
+//! waiters. Sleeps are bounded by [`HostTiming::poll`] so estimates,
+//! expiries, deadlines and an injected clock are noticed. Exclusive
+//! operations (`close`, `delete`, overwrites) and
 //! lease upgrades go through the same queue: once such a ticket is first
 //! and no write runs, it *drains* (new requests of others wait, or get
 //! `Closed` for a close) until the running requests finish, and it is
@@ -60,13 +64,13 @@ mod guards;
 mod leases;
 mod lifecycle;
 mod list;
-pub(crate) mod read_progress;
+mod progress;
+mod read_progress;
 mod request;
 mod state;
 mod status;
 mod sessions;
 mod work_context;
-pub(crate) mod work_tracker;
 #[cfg(test)]
 mod tests;
 mod wait;

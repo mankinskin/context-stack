@@ -191,8 +191,17 @@ fn lease_ttls_count_from_the_grant() {
     let (b, _) = f.tenant("b");
     f.host.open_channel(a, noop()).unwrap();
     let key = f.host.inner.key("g").unwrap();
-    let run = f.host.inner.admit_query(Some(b), &key, LeaseAction::Implicit, None, Some(7), &ExecOptions::default()).unwrap();
-    let query = RunGuard::new(&f.host.inner, &key, run, Some(b));
+    let run = f.host.inner.admit_query(
+        AdmitQuery {
+            key: &key,
+            tenant: Some(b),
+            action: LeaseAction::Implicit,
+            work: None,
+            request: Some(7),
+        },
+        &ExecOptions::default(),
+    ).unwrap();
+    let query = RunGuard::new(&f.host.inner, &key, &run, Some(b));
     let events = Recorder::default();
     thread::scope(|s| {
         let lease = s.spawn(|| f.host.lease(a, "g", LeaseMode::Exclusive, Some(10_000), &events.opts()));
@@ -212,17 +221,15 @@ fn lease_ttls_count_from_the_grant() {
 
 #[test]
 fn cold_lease_tracker_estimates_loading_before_open() {
-    use crate::{
-        host::work_tracker::WorkTracker,
-        work::{
-            Event,
-            Fixed,
-            Kind,
-            Models,
-            Phase,
-            Sample,
-            Work,
-        },
+    use crate::work::{
+        Event,
+        Fixed,
+        Kind,
+        Models,
+        Phase,
+        Sample,
+        Work,
+        WorkTracker,
     };
 
     let f = fixture();
@@ -236,21 +243,21 @@ fn cold_lease_tracker_estimates_loading_before_open() {
     models.train(Sample::new(Kind::Load, key.file_size() as f64, Duration::from_secs(5)));
     models.train(Sample::new(Kind::Open, 1.0, Duration::from_secs(2)));
 
-    let mut tracker = WorkTracker::new(Work::lease(false, key.file_size()), now, models);
+    let mut tracker = WorkTracker::new(Work::lease(false, key.file_size()), now, models.into());
     assert_eq!(tracker.current_phase(), Some(Phase::Loading));
     assert_eq!(tracker.remaining(now), Duration::from_secs(7));
-    tracker.load_ready(None, now);
+    tracker.update(Event::LoadReady { measured: None }, now);
     tracker.update(Event::BeginFixed(Fixed::Open), now);
     assert_eq!(tracker.current_phase(), Some(Phase::Running));
     assert_eq!(tracker.remaining(now), Duration::from_secs(2));
 
     let mut warm_models = Models::default();
     warm_models.train(Sample::new(Kind::Open, 1.0, Duration::from_secs(2)));
-    let warm = WorkTracker::new(Work::lease(true, key.file_size()), now, warm_models);
+    let warm = WorkTracker::new(Work::lease(true, key.file_size()), now, warm_models.into());
     assert_eq!(warm.current_phase(), Some(Phase::Running));
     assert_eq!(warm.remaining(now), Duration::from_secs(2));
 
-    let already_loaded = WorkTracker::new(Work::load(true, key.file_size()), now, Models::default());
+    let already_loaded = WorkTracker::new(Work::load(true, key.file_size()), now, Arc::default());
     assert_eq!(already_loaded.current_phase(), None);
     assert_eq!(already_loaded.remaining(now), Duration::ZERO);
 }
@@ -269,28 +276,47 @@ fn admission_reconciles_stale_loading_snapshots() {
     let size = key.file_size();
     f.host.close(Caller::Anonymous, "g", false, false, &ExecOptions::default()).unwrap();
 
+    let admit = |work| f.host.inner.admit_query(
+        AdmitQuery {
+            key: &key,
+            tenant: None,
+            action: LeaseAction::None,
+            work: Some(work),
+            request: None,
+        },
+        &ExecOptions::default(),
+    ).unwrap();
     for query in [true, false] {
         let work = Work::lease(true, size);
         let run = if query {
-            f.host.inner.admit_query(None, &key, LeaseAction::None, Some(work), None, &ExecOptions::default()).unwrap()
+            admit(work)
         } else {
-            f.host.inner.queue_write(None, &key, Access::Upgrade, work, None, None, &ExecOptions::default()).unwrap()
+            f.host.inner.queue_write(
+                AdmitRequest {
+                    key: &key,
+                    tenant: None,
+                    access: Access::Upgrade,
+                    work,
+                    lease: None,
+                    request: None,
+                },
+                &ExecOptions::default(),
+            ).unwrap()
         };
-        let guard = RunGuard::new(&f.host.inner, &key, run, None);
+        let guard = RunGuard::new(&f.host.inner, &key, &run, None);
         let state = f.host.inner.lock();
-        let running = state.access[&key.location.path].running.iter().find(|r| r.id == run).unwrap();
-        assert_eq!(running.work_tracker.current_phase(), Some(Phase::Loading));
+        let running = state.access[&key.location.path].run(run.run).unwrap();
+        assert_eq!(running.progress.with_tracker(|tracker| tracker.current_phase()), Some(Phase::Loading));
         drop(state);
         drop(guard);
     }
 
     f.run(Caller::Anonymous, search("g")).unwrap();
-    let work = Work::lease(false, size);
-    let run = f.host.inner.admit_query(None, &key, LeaseAction::None, Some(work), None, &ExecOptions::default()).unwrap();
-    let guard = RunGuard::new(&f.host.inner, &key, run, None);
+    let run = admit(Work::lease(false, size));
+    let guard = RunGuard::new(&f.host.inner, &key, &run, None);
     let state = f.host.inner.lock();
-    let running = state.access[&key.location.path].running.iter().find(|r| r.id == run).unwrap();
-    assert_eq!(running.work_tracker.current_phase(), Some(Phase::Running));
+    let running = state.access[&key.location.path].run(run.run).unwrap();
+    assert_eq!(running.progress.with_tracker(|tracker| tracker.current_phase()), Some(Phase::Running));
     drop(state);
     drop(guard);
 }
@@ -349,11 +375,11 @@ fn cold_exclusive_lease_exposes_loading_work_before_open() {
         let state = host.inner.lock();
         let running = state.access[&key.location.path].running.first().unwrap();
         assert_eq!(
-            running.work_tracker.current_phase(),
+            running.progress.with_tracker(|tracker| tracker.current_phase()),
             Some(crate::work::Phase::Loading)
         );
         assert!(
-            running.work_tracker.remaining(host.inner.clock.now()) > Duration::ZERO
+            running.progress.remaining() > Duration::ZERO
         );
         drop(state);
         continue_tx.send(()).unwrap();

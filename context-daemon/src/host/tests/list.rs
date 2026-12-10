@@ -29,7 +29,7 @@ fn list_models_are_used_and_persisted_across_requests() {
     sentinel.train(Sample::new(Kind::List, 1.0, std::time::Duration::from_micros(1)));
     host.inner.set_list_models(sentinel);
     let started = host.inner.clock.now();
-    let tracker = host.inner.list_work_tracker(
+    let tracker = host.inner.list_tracker(
         Work::single(Phase::Running, Kind::List, 1.0),
         started,
     );

@@ -1,7 +1,5 @@
 //! Running graph commands: loading, reads in a request span, closing.
 
-use std::sync::Arc;
-
 use super::{
     Caller,
     ExecOptions,
@@ -9,11 +7,16 @@ use super::{
     Inner,
     TenantId,
     access::Access,
-    admission::LeaseAction,
+    admission::{
+        AdmitQuery,
+        AdmitRequest,
+        LeaseAction,
+    },
     guards::{
         Active,
         RunGuard,
     },
+    progress::RequestProgress,
     request::RequestRun,
     state::{
         GraphKey,
@@ -78,16 +81,12 @@ impl Inner {
     /// request loads, the others wait for it.
     pub(super) fn ensure_loaded(
         &self,
-        tenant: Option<TenantId>,
-        key: &GraphKey,
-        run: u64,
-        request: Option<u64>,
-        opts: &ExecOptions,
+        run: &RequestRun<'_>,
     ) -> Result<(), ApiError> {
+        let RequestRun { key, admitted, tenant, request, opts } = *run;
+        let progress = &admitted.progress;
         if !key.location.path.is_file() {
-            self.with_running(key, run, |running| {
-                running.work_tracker.load_ready(None, self.clock.now());
-            });
+            progress.apply(WorkEvent::LoadReady { measured: None });
             return Ok(());
         }
         let path = key.location.path.clone();
@@ -113,13 +112,12 @@ impl Inner {
                             reason: WaitReason::Loading,
                             holder: Some(holder),
                             position: 0,
-                            eta: Some(loading.work_tracker.loading_remaining(now)),
+                            eta: Some(loading.progress.loading_remaining(now)),
                         })
                     },
                     None => {
-                        graph.run_mut(run).expect("the loader is admitted")
-                            .work_tracker.begin_load(file_size, now);
-                        graph.loading = Some(run);
+                        progress.begin_load(file_size, now);
+                        graph.loading = Some(admitted.run);
                         Step::Done(true)
                     },
                 }
@@ -127,9 +125,7 @@ impl Inner {
             |_| {},
         )?;
         if !loader {
-            self.with_running(key, run, |running| {
-                running.work_tracker.load_ready(None, self.clock.now());
-            });
+            progress.apply(WorkEvent::LoadReady { measured: None });
             return Ok(());
         }
         let start = self.clock.now();
@@ -143,9 +139,7 @@ impl Inner {
         }
         drop(state);
         if result.is_ok() {
-            self.with_running(key, run, |running| {
-                running.work_tracker.load_ready(Some((file_size, elapsed)), now);
-            });
+            progress.apply_at(WorkEvent::LoadReady { measured: Some((file_size, elapsed)) }, now);
         }
         self.changed.notify_all();
         result
@@ -160,7 +154,6 @@ impl Inner {
     ) {
         let event = {
             let state = self.lock();
-            let now = self.clock.now();
             let State {
                 sessions: tenants, access: graphs, ..
             } = &*state;
@@ -171,7 +164,7 @@ impl Inner {
             let event = Event::GraphBusy {
                 graph: key.location.name.clone(),
                 holder: holder_of(tenants, tenant, running.request),
-                eta_ms: Some(millis(running.work_tracker.remaining(now))),
+                eta_ms: Some(millis(running.progress.remaining())),
             };
             (event, tenant)
         };
@@ -182,7 +175,7 @@ impl Inner {
     }
 
     fn execute(
-        self: &Arc<Self>,
+        &self,
         caller: Caller,
         request: Request,
         opts: &ExecOptions,
@@ -210,44 +203,46 @@ impl Inner {
         }
         let needs_load = needs_loaded_graph(&request.command);
         if access == Access::Query {
-            let run = self.admit_query(
-                tenant,
-                &key,
-                LeaseAction::Implicit,
-                Some(work),
-                id,
+            let admitted = self.admit_query(
+                AdmitQuery {
+                    key: &key,
+                    tenant,
+                    action: LeaseAction::Implicit,
+                    work: Some(work),
+                    request: id,
+                },
                 opts,
             )?;
-            let mut guard = RunGuard::new(self, &key, run, tenant);
+            let mut guard = RunGuard::new(self, &key, &admitted, tenant);
+            let run = RequestRun { key: &key, admitted: &admitted, tenant, request: id, opts };
+            let progress = &admitted.progress;
             if needs_load {
-                self.ensure_loaded(tenant, &key, run, id, opts)?;
+                self.ensure_loaded(&run)?;
             }
-            self.with_running(&key, run, |running| {
-                running.work_tracker.update(WorkEvent::BeginFixed(Fixed::Operation), self.clock.now());
-            });
+            progress.apply(WorkEvent::BeginFixed(Fixed::Operation));
             let operation_started = self.clock.now();
-            let response = self.execute_in_span(
-                RequestRun { key: &key, run, tenant, opts },
-                request,
-                false,
-            );
+            let response = self.execute_in_span(&run, request);
             guard.success = response.is_ok();
             guard.loaded = Some(self.graphs.is_open(&key.location));
             if guard.success {
-                self.complete_operation(&key, run, operation_started);
+                self.complete_operation(progress, operation_started);
             }
             return Ok(response);
         }
-        let run = self.queue_write(
-            tenant,
-            &key,
-            access,
-            work,
-            None,
-            id,
+        let admitted = self.queue_write(
+            AdmitRequest {
+                key: &key,
+                tenant,
+                access,
+                work,
+                lease: None,
+                request: id,
+            },
             opts,
         )?;
-        let mut guard = RunGuard::new(self, &key, run, tenant);
+        let mut guard = RunGuard::new(self, &key, &admitted, tenant);
+        let run = RequestRun { key: &key, admitted: &admitted, tenant, request: id, opts };
+        let progress = &admitted.progress;
         if matches!(&request.command, Command::Read { create: true, .. }) {
             let bytes = super::work_context::graph_bytes(&key)?;
             let loaded = self
@@ -256,10 +251,7 @@ impl Inner {
                 .get(&key.location.path)
                 .expect("an admitted graph")
                 .loaded;
-            self.with_running(&key, run, |running| {
-                running.work_tracker.reconcile_read_create(loaded, bytes);
-            })
-            .expect("an admitted run");
+            progress.reconcile_read_create(loaded, bytes);
         }
         if let Some(tenant) = tenant {
             let mut state = self.lock();
@@ -268,9 +260,9 @@ impl Inner {
                 graph.leases.entry(tenant).or_insert(Lease::new(LeaseMode::Shared, false, now));
             }
         }
-        self.announce_busy(&key, run);
+        self.announce_busy(&key, admitted.run);
         if needs_load {
-            self.ensure_loaded(tenant, &key, run, id, opts)?;
+            self.ensure_loaded(&run)?;
         }
         let fixed = match &request.command {
             Command::Create { .. } | Command::Read { .. } => None,
@@ -278,20 +270,14 @@ impl Inner {
             _ => Some(Fixed::Operation),
         };
         if let Some(phase) = fixed {
-            self.with_running(&key, run, |running| {
-                running.work_tracker.update(WorkEvent::BeginFixed(phase), self.clock.now());
-            });
+            progress.apply(WorkEvent::BeginFixed(phase));
         }
         let delete = matches!(request.command, Command::Delete { .. });
         let operation_started = self.clock.now();
-        let response = self.execute_in_span(
-            RequestRun { key: &key, run, tenant, opts },
-            request,
-            true,
-        );
+        let response = self.execute_in_span(&run, request);
         guard.success = response.is_ok();
         if guard.success && matches!(fixed, Some(Fixed::Operation)) {
-            self.complete_operation(&key, run, operation_started);
+            self.complete_operation(progress, operation_started);
         }
         let saved = match &response.outcome {
             Outcome::Ok(CommandResult::Saved(report)) => Some(report.bytes),
@@ -299,9 +285,7 @@ impl Inner {
             _ => None,
         };
         if let Some(bytes) = saved {
-            self.with_running(&key, run, |running| {
-                running.work_tracker.complete_save(bytes, self.clock.now());
-            });
+            progress.complete_save(bytes, self.clock.now());
         }
         guard.loaded = Some(self.graphs.is_open(&key.location));
         guard.removed = delete && response.is_ok();
@@ -310,18 +294,18 @@ impl Inner {
 
     fn complete_operation(
         &self,
-        key: &GraphKey,
-        run: u64,
+        progress: &RequestProgress,
         started: std::time::Instant,
     ) {
         let now = self.clock.now();
-        self.with_running(key, run, |running| {
-            running.work_tracker.update(WorkEvent::CompleteFixed {
+        progress.apply_at(
+            WorkEvent::CompleteFixed {
                 phase: Fixed::Operation,
                 size: None,
                 elapsed: now.saturating_duration_since(started),
-            }, now);
-        });
+            },
+            now,
+        );
     }
 
     pub(super) fn close(
@@ -337,20 +321,21 @@ impl Inner {
             save,
         };
         let work = Work::for_command_with_context(&command, self.work_context(key)?);
-        let run = self.queue_write(
-            tenant,
-            key,
-            Access::Close,
-            work,
-            None,
-            request,
+        let admitted = self.queue_write(
+            AdmitRequest {
+                key,
+                tenant,
+                access: Access::Close,
+                work,
+                lease: None,
+                request,
+            },
             opts,
         )?;
-        let mut guard = RunGuard::new(self, key, run, tenant);
+        let mut guard = RunGuard::new(self, key, &admitted, tenant);
+        let progress = &admitted.progress;
         let begin = if save { WorkEvent::CloseSaving } else { WorkEvent::BeginFixed(Fixed::Close) };
-        self.with_running(key, run, |running| {
-            running.work_tracker.update(begin, self.clock.now());
-        });
+        progress.apply(begin);
         let start = self.clock.now();
         let result = self.graphs.unload(&key.reference, save);
         let now = self.clock.now();
@@ -358,17 +343,18 @@ impl Inner {
         if let Ok(saved) = &result {
             guard.success = true;
             guard.removed = true;
-            self.with_running(key, run, |running| {
-                if let Some(saved) = saved {
-                    running.work_tracker.complete_save(saved.bytes, now);
-                } else if !save {
-                    running.work_tracker.update(WorkEvent::CompleteFixed {
+            if let Some(saved) = saved {
+                progress.complete_save(saved.bytes, now);
+            } else if !save {
+                progress.apply_at(
+                    WorkEvent::CompleteFixed {
                         phase: Fixed::Close,
                         size: None,
                         elapsed: now.saturating_duration_since(start),
-                    }, now);
-                }
-            });
+                    },
+                    now,
+                );
+            }
         }
         result
     }
