@@ -79,6 +79,7 @@ mod wait;
 
 pub use self::{
     backend::HostBackend,
+    delivery::RequestObserver,
     live_trace::TraceWatch,
     clock::{
         Clock,
@@ -113,6 +114,7 @@ use self::{
     state::State,
 };
 use context_api::{
+    ObserveToken,
     PROTOCOL_VERSION,
     control::{
         DaemonInfo,
@@ -230,6 +232,10 @@ pub struct ExecOptions {
     /// the request or timer thread: it must not block or call back into the host
     /// (see the module docs).
     pub on_event: Option<Observer>,
+    /// Names this request's `progress` stream: when a subscriber holds a
+    /// [`Host::observe_request`] for the token, the request's `progress`
+    /// events go to it (and not to the tenant's channels).
+    pub observe: Option<ObserveToken>,
 }
 
 impl ExecOptions {
@@ -240,6 +246,7 @@ impl ExecOptions {
         Self {
             wait_ms: wait_ms.or(self.wait_ms),
             on_event: self.on_event.clone(),
+            observe: self.observe.clone(),
         }
     }
 }

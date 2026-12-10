@@ -10,13 +10,41 @@ use crate::{
     EventSink,
     Request,
     Response,
-    progress::unique_request_id,
+    ObserveToken,
 };
 
 impl Backend for RemoteBackend {
     fn execute(
         &self,
         request: Request,
+    ) -> Response {
+        self.execute_with(request, None)
+    }
+
+    /// Runs the request under a fresh [`ObserveToken`] and forwards its
+    /// `progress` events. Events still in flight when the response arrives
+    /// may be dropped.
+    fn execute_observed(
+        &self,
+        request: Request,
+        on_event: EventSink,
+    ) -> Response {
+        let token = ObserveToken::generate();
+        let _watcher = self
+            .watch_request(&token, move |event| on_event(&event))
+            .map_err(|err| tracing::warn!("no progress from {}: {}", self.url, err.message))
+            .ok();
+        self.execute_with(request, Some(&token))
+    }
+}
+
+impl RemoteBackend {
+    /// [`Backend::execute`] with a token that names the request's `progress`
+    /// stream for [`Self::watch_request`].
+    pub fn execute_with(
+        &self,
+        request: Request,
+        observe: Option<&ObserveToken>,
     ) -> Response {
         let id = request.id;
         let body = match serde_json::to_string(&request) {
@@ -32,39 +60,6 @@ impl Backend for RemoteBackend {
                 ),
         };
         let write = request.command.is_mutation();
-        self.send_request(id, |credential| self.execute_once(id, &body, write, credential))
-    }
-
-    /// Runs the request under a fresh wire id (a caller's id may be shared
-    /// by concurrent calls) and forwards the progress and wait events of
-    /// exactly that id; the response carries the caller's id. Events still
-    /// in flight when the response arrives may be dropped.
-    fn execute_observed(
-        &self,
-        request: Request,
-        on_event: EventSink,
-    ) -> Response {
-        let Some(graph) = request.command.graph().map(str::to_string) else {
-            return self.execute(request);
-        };
-        let Request { id, command } = request;
-        let wire = unique_request_id();
-        let watcher = self
-            .watch_request(&graph, wire, move |event| on_event(&event))
-            .map_err(|err| {
-                tracing::warn!(
-                    "no read progress from {}: {}",
-                    self.url,
-                    err.message
-                )
-            })
-            .ok();
-        let mut response = self.execute(Request {
-            id: Some(wire),
-            command,
-        });
-        drop(watcher);
-        response.id = id;
-        response
+        self.send_request(id, |credential| self.execute_once(id, &body, write, credential, observe))
     }
 }

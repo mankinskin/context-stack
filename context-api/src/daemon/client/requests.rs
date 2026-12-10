@@ -29,7 +29,7 @@ use crate::{
         INPUTS_CONTENT_TYPE,
         InputsHeader,
     },
-    progress::unique_request_id,
+    ObserveToken,
     util::sync::lock,
 };
 
@@ -40,7 +40,7 @@ impl RemoteBackend {
         &self,
         control: Control,
     ) -> Result<ControlReply, ErrorResponse> {
-        self.control_with_id(control, None)
+        self.control_with_token(control, None)
     }
 
     /// Observe the events of this control through the tenant's event channel.
@@ -49,27 +49,26 @@ impl RemoteBackend {
         control: Control,
         on_event: EventSink,
     ) -> Result<ControlReply, ErrorResponse> {
-        let graph = match &control {
-            Control::Lease { graph, .. } | Control::Load { graph } | Control::Close { graph, .. } => graph,
-            _ => return self.control(control),
-        };
-        let wire = unique_request_id();
-        let _watcher = self.watch_request(graph, wire, move |event| on_event(&event))
+        if !matches!(control, Control::Lease { .. } | Control::Load { .. } | Control::Close { .. }) {
+            return self.control(control);
+        }
+        let token = ObserveToken::generate();
+        let _watcher = self.watch_request(&token, move |event| on_event(&event))
             .map_err(|error| tracing::warn!("no control progress from {}: {}", self.url, error.message))
             .ok();
-        self.control_with_id(control, Some(wire))
+        self.control_with_token(control, Some(&token))
     }
 
-    fn control_with_id(
+    fn control_with_token(
         &self,
         control: Control,
-        id: Option<u64>,
+        observe: Option<&ObserveToken>,
     ) -> Result<ControlReply, ErrorResponse> {
         if matches!(control, Control::Hello { .. }) {
             return self.control_once(control, self.token.as_deref());
         }
         let reply = self.send(|credential| {
-            self.send_control(ControlRequest { id, control: control.clone() }, credential)
+            self.send_control(ControlRequest::new(control.clone()), credential, observe)
         })?;
         match &reply {
             ControlReply::Lease {
@@ -103,20 +102,20 @@ impl RemoteBackend {
         control: Control,
         credential: Option<&str>,
     ) -> Result<ControlReply, ErrorResponse> {
-        self.send_control(ControlRequest::new(control), credential)
+        self.send_control(ControlRequest::new(control), credential, None)
     }
 
     fn send_control(
         &self,
         request: ControlRequest,
         credential: Option<&str>,
+        observe: Option<&ObserveToken>,
     ) -> Result<ControlReply, ErrorResponse> {
         let write = !matches!(request.control, Control::Status {} | Control::Hello { .. } | Control::TokenList {});
         let body = serde_json::to_string(&request).map_err(|err| {
             error(ErrorKind::Internal, format!("cannot encode the control: {err}"), None)
         })?;
-        let result = self
-            .post(&self.agent, "/v1/execute", credential)
+        let result = Self::observing(self.post(&self.agent, "/v1/execute", credential), observe)
             .header("Content-Type", "application/json")
             .send(&body);
         let (status, body) = self.read_reply(result, write)?;
@@ -138,6 +137,16 @@ impl RemoteBackend {
         &self,
         request: &Request,
     ) -> Response {
+        self.read_framed_with(request, None)
+    }
+
+    /// [`Self::read_framed`] with a token that names the request's
+    /// `progress` stream for [`Self::watch_request`].
+    pub fn read_framed_with(
+        &self,
+        request: &Request,
+        observe: Option<&ObserveToken>,
+    ) -> Response {
         let id = request.id;
         let Some((graph, (header, texts))) = request
             .command
@@ -158,8 +167,7 @@ impl RemoteBackend {
         let path = format!("/v1/graphs/{}/read", encode_segment(graph));
         self.send_request(id, |credential| {
             let mut body = Parts::new(&line, &texts);
-            let result = self
-                .post(&self.agent, &path, credential)
+            let result = Self::observing(self.post(&self.agent, &path, credential), observe)
                 .header("Content-Type", INPUTS_CONTENT_TYPE)
                 .header("Content-Length", &length.to_string())
                 .send(ureq::SendBody::from_reader(&mut body));
@@ -207,13 +215,13 @@ impl RemoteBackend {
         body: &str,
         write: bool,
         credential: Option<&str>,
+        observe: Option<&ObserveToken>,
     ) -> Response {
         let path = match self.wait_ms {
             Some(wait_ms) => format!("/v1/execute?wait_ms={wait_ms}"),
             None => "/v1/execute".into(),
         };
-        let result = self
-            .post(&self.agent, &path, credential)
+        let result = Self::observing(self.post(&self.agent, &path, credential), observe)
             .header("Content-Type", "application/json")
             .send(body);
         self.reply(id, result, write)

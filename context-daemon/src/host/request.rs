@@ -123,6 +123,7 @@ impl Inner {
                 labels,
                 self.public_graph(key),
                 id,
+                opts.observe.clone(),
             )
         });
         let result = span.in_scope(f);

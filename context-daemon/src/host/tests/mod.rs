@@ -84,6 +84,7 @@ mod inputs;
 mod leases;
 mod lifecycle;
 mod list;
+mod observe;
 mod progress;
 mod queue;
 #[cfg(unix)]
@@ -266,6 +267,7 @@ impl Recorder {
         let recorder = self.clone();
         ExecOptions {
             wait_ms: None,
+            observe: None,
             on_event: Some(Arc::new(move |event: &Event| {
                 recorder.0.0.lock().unwrap().push(event.clone());
                 recorder.0.1.notify_all();
@@ -371,6 +373,7 @@ impl Stepper {
     fn opts(&self) -> ExecOptions {
         ExecOptions {
             wait_ms: None,
+            observe: None,
             on_event: Some(self.sink.clone()),
         }
     }

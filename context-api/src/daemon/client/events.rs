@@ -33,6 +33,7 @@ use crate::{
     ErrorKind,
     ErrorResponse,
     Event,
+    ObserveToken,
     Topic,
 };
 
@@ -221,6 +222,14 @@ impl EventStream {
     ) -> Result<(), ErrorResponse> {
         self.call(json!({ "subscribe": { "graph": graph, "topics": topics } }))
             .map(drop)
+    }
+
+    /// Receive the `progress` events of the request that carries `token`.
+    pub fn observe(
+        &mut self,
+        token: &ObserveToken,
+    ) -> Result<(), ErrorResponse> {
+        self.call(json!({ "observe": { "token": token.as_str() } })).map(drop)
     }
 
     /// Stop receiving events of `graph`.

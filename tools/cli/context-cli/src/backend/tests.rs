@@ -8,7 +8,6 @@ use context_api::{
     Event,
     Request,
     Response,
-    TenantKind,
     Topic,
     client::RemoteBackend,
     testing::{
@@ -172,13 +171,12 @@ fn a_large_read_is_one_request() {
     server.stop();
 }
 
-/// A framed read with a display: one request id, one progress stream
-/// covering all inputs; errors are returned as they are.
+/// A framed read with a display: one progress stream covering all inputs
+/// for an unregistered client; errors are returned as they are.
 #[test]
 fn a_framed_read_shows_one_progress_stream() {
     let dir = private_tempdir();
     let (server, remote) = serve(&dir.path().join("remote"));
-    remote.register_lazily("test", TenantKind::Cli);
     // Texts long enough that the start event arrives before the response
     // (events in flight at the response are dropped).
     let inputs = vec![
@@ -201,7 +199,7 @@ fn a_framed_read_shows_one_progress_stream() {
         assert!(response.is_ok(), "{response:?}");
         let view = display.view().expect("a progress event of the request");
         assert_eq!(view.graph, "g");
-        assert_ne!(view.request_id, caller);
+        assert_eq!(view.request_id, caller);
         display.finish();
     }
 
@@ -224,9 +222,9 @@ fn a_framed_read_shows_one_progress_stream() {
 }
 
 /// Concurrent observed requests with the same caller id each see only
-/// their own progress (fresh wire ids); the caller's id is restored.
+/// their own progress (their tokens name them, not the id).
 #[test]
-fn observed_remote_requests_get_fresh_ids() {
+fn concurrent_observed_requests_see_only_their_own_progress() {
     use std::sync::{
         Arc,
         Mutex,
@@ -234,7 +232,6 @@ fn observed_remote_requests_get_fresh_ids() {
 
     let dir = private_tempdir();
     let (server, remote) = serve(&dir.path().join("store"));
-    remote.register_lazily("test", TenantKind::Cli);
 
     let observe = |id: Option<u64>, graph: &str, label: &str, create: bool| {
         let events = Arc::new(Mutex::new(Vec::<Event>::new()));
@@ -281,9 +278,8 @@ fn observed_remote_requests_get_fresh_ids() {
     assert!(!first_events.is_empty() && !second_events.is_empty());
     let first_ids: Vec<_> = first_events.iter().map(request_of).collect();
     let second_ids: Vec<_> = second_events.iter().map(request_of).collect();
-    assert!(first_ids.iter().all(|(id, graph)| *id == first_ids[0].0 && graph == "g"));
-    assert!(second_ids.iter().all(|(id, graph)| *id == second_ids[0].0 && graph == "h"));
-    assert!(first_ids[0].0 != 7 && first_ids[0].0 != second_ids[0].0);
+    assert!(first_ids.iter().all(|(id, graph)| *id == 7 && graph == "g"), "{first_ids:?}");
+    assert!(second_ids.iter().all(|(id, graph)| *id == 7 && graph == "h"), "{second_ids:?}");
 
     let (response, _) = observe(None, "g", "third", false);
     assert!(response.is_ok());

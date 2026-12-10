@@ -44,7 +44,29 @@ Emission on the new base:
   (gap from redesign 3.2); `amount.unit` = chars for `reading`, bytes for
   `loading`/`saving`.
 - Request progress goes only to the per-request observer or the owner's
-  tenant channels, not to graph-wide subscribers. The legacy graph-wide
+  tenant channels, not to graph-wide subscribers. The per-request observer
+  (E2b, as built) is named by an **observe token**: the client generates 128
+  random bits (`ObserveToken::generate`), subscribes on a WebSocket with
+  `{"observe": {"token"}}` and sends the token with its request
+  (`X-Context-Observe` on `/v1/execute` and the framed read route, an
+  `"observe_token"` field on a WebSocket command, `ExecOptions::observe` in
+  the host). The host keeps `token → sink` (no thread per observer: the sink runs
+  on the request's or timer's thread and must not block; the WebSocket's sink
+  `try_send`s into the connection's bounded queue, `Lagged` on overflow; at
+  most 1024 live observers per host); `Delivery::record` looks the
+  token of the request's route up for every `request.progress`, so a
+  subscriber may arrive before or while the request runs (the 1 s timer
+  resends), and `Route::send_progress` keeps E1's per-request lock and
+  revision check for it. A request whose token has an observer sends its
+  `progress` there and not to its tenant's channels (no duplicates); other
+  events (`wait`, legacy) are unchanged. The entry ends with the request
+  (`Registration` drop) or with the subscriber (`RequestObserver` drop, the
+  connection closing, `unobserve`). A token is the capability: wire ids,
+  chosen by clients or absent, never identify a request, and an anonymous
+  request's progress cannot be seen without its token. `observe` needs the
+  Query permission, works on public listeners too (it shows only the
+  subscriber's own requests, no graph content), and a connection observes at
+  most 16 live requests. The legacy graph-wide
   read feed remains until E3. Channel and subscriber callbacks drain bounded
   queues; a slow consumer can lose events (`lagged`) but cannot stall a read.
   The host limits open channels per tenant (default 16); excess
@@ -78,10 +100,11 @@ CLI produce the same text for one event; `ProgressView::at(t + 3s)` shows
 
 As built: every client shows `display::progress_text(&ProgressView, now)`
 (the CLI's line is the spinner and that text; MCP's `message` is that text,
-`progress` the elapsed seconds, `total` elapsed plus remaining). The daemon
-sends a request's `progress` only to its tenant's channel, so a one-shot CLI
-command that shows progress registers as a tenant for its mutating request
-(`Lifetime::LongLived`, closed after it; not on the `--server` route, where no progress is shown). Off a terminal the CLI prints only
+`progress` the elapsed seconds, `total` elapsed plus remaining). A client
+that shows progress (CLI, MCP) opens an `observe` WebSocket per mutating request
+(`RemoteBackend::watch_request(&token)`, on its own socket, not a tenant
+channel) and sends the token with the request, so the one-shot CLI stays
+`Lifetime::OneShot` on the local daemon and on `--server`. Off a terminal the CLI prints only
 `starting` and `blocked` lines (once per phase and blocking reason); other
 phases are drawn on a terminal only for large reads. `connect`'s `starting`
 event counts down from a 5 s default estimate; `connected()` ends it.

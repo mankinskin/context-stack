@@ -286,6 +286,7 @@ fn panicking_sinks_leave_no_ticket_or_run_behind() {
         stepper.next();
         let opts = ExecOptions {
             wait_ms: None,
+            observe: None,
             on_event: Some(Arc::new(|event| {
                 if matches!(event, Event::Wait { .. }) {
                     panic!("sink panics");

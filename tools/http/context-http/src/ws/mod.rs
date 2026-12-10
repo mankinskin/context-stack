@@ -21,6 +21,18 @@
 //!   own queue: a subscriber that falls behind gets `lagged`, other
 //!   subscribers do not. `subscribe` takes the optional filter `names`
 //!   (span and event names);
+//! - `{"id": 4, "observe": {"token": "..."}}` → `{"id": 4, "ok":
+//!   {"observing": true}}` sends the `progress` events of the one request
+//!   (any graph) that carries the same token (`X-Context-Observe` on
+//!   `POST /v1/execute` and the read route, `"observe_token"` next to
+//!   `"id"` of a command here), before or while it runs, and of
+//!   no other request; `{"unobserve": {"token": "..."}}` ends it, and so does
+//!   the request's end. The token (16 to 64 characters) is chosen by the
+//!   requester and unguessable (`ObserveToken::generate`), so nobody sees
+//!   another caller's progress. It needs the query permission and is served
+//!   on public listeners too; a connection observes at most 16 requests, with
+//!   a queue of its own (`lagged` when it overflows). The client needs no
+//!   tenant;
 //! - `{"id": 4, "control": "lease", ...}` → a control response (the
 //!   daemon-wide controls only on the store socket); a command may carry
 //!   `"wait_ms"` next to `"id"`.
@@ -44,6 +56,7 @@
 
 mod channel;
 mod connection;
+mod observe;
 mod subscriptions;
 
 use context_telemetry::fields;
@@ -83,6 +96,7 @@ use self::{
         TraceStream,
     },
     connection::send_error,
+    observe::Observations,
     subscriptions::Subscriptions,
 };
 use crate::{
@@ -125,6 +139,7 @@ struct Connection {
     subscriptions: Subscriptions,
     /// Held while a `trace` subscription exists: requests are traced live.
     trace_stream: Mutex<Option<TraceStream>>,
+    observations: Observations,
     tx: mpsc::Sender<Message>,
 }
 
@@ -181,6 +196,7 @@ async fn run(
         access: access.clone(),
         subscriptions,
         trace_stream: Mutex::new(None),
+        observations: Observations::new(tx.clone()),
         tx,
     };
     let keepalive = state.config().keepalive;

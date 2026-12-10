@@ -151,6 +151,17 @@ impl RemoteBackend {
         Self::authorize(agent.get(format!("{}{path}", self.base)), credential)
     }
 
+    /// Tags the request with the token naming its `progress` stream.
+    pub(super) fn observing<B>(
+        request: ureq::RequestBuilder<B>,
+        observe: Option<&crate::ObserveToken>,
+    ) -> ureq::RequestBuilder<B> {
+        match observe {
+            Some(token) => request.header(crate::OBSERVE_HEADER, token.as_str()),
+            None => request,
+        }
+    }
+
     fn authorize<B>(
         request: ureq::RequestBuilder<B>,
         credential: Option<&str>,

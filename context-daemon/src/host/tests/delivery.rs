@@ -28,7 +28,7 @@ fn observer() -> (ExecOptions, mpsc::Receiver<Event>) {
     (opts, receive)
 }
 
-fn next_progress(
+pub(super) fn next_progress(
     events: &mpsc::Receiver<Event>,
     phase: ProgressPhase,
 ) -> Event {

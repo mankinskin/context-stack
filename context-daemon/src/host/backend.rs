@@ -49,8 +49,8 @@ impl Backend for HostBackend {
         on_event: Observer,
     ) -> Response {
         let opts = ExecOptions {
-            wait_ms: None,
             on_event: Some(on_event),
+            ..ExecOptions::default()
         };
         self.host.execute(self.caller, request, &opts)
     }

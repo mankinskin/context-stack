@@ -65,13 +65,21 @@ impl AppState {
         request: Request,
         wait_ms: Option<u64>,
     ) -> Response {
+        let opts = ExecOptions { wait_ms, ..ExecOptions::default() };
+        self.execute_with(caller, access, request, opts).await
+    }
+
+    /// [`Self::execute_as`] with all options of the request.
+    pub(crate) async fn execute_with(
+        &self,
+        caller: Caller,
+        access: &Access,
+        request: Request,
+        opts: ExecOptions,
+    ) -> Response {
         let id = request.id;
         let state = self.clone();
         let access = access.clone();
-        let opts = ExecOptions {
-            wait_ms,
-            on_event: None,
-        };
         tokio::task::spawn_blocking(move || state.execute_blocking(caller, &access, request, &opts))
             .await
             .unwrap_or_else(|err| {

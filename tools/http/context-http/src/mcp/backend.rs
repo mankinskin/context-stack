@@ -46,8 +46,8 @@ impl Backend for SlotBackend {
         on_event: EventSink,
     ) -> Response {
         let opts = ExecOptions {
-            wait_ms: None,
             on_event: Some(on_event),
+            ..ExecOptions::default()
         };
         self.0
             .state

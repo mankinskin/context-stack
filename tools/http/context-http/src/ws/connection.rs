@@ -5,10 +5,13 @@ use context_api::{
     ControlRequest,
     util::sync::lock,
     ErrorKind,
+    ErrorResponse,
+    ObserveToken,
     Request,
     Topic,
     TokenPermission,
 };
+use context_daemon::ExecOptions;
 use serde::Deserialize;
 use serde_json::{
     json,
@@ -39,6 +42,18 @@ struct Subscribe {
     topics: Vec<Topic>,
     #[serde(default)]
     names: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct Observe {
+    token: String,
+}
+
+impl Observe {
+    fn token(value: &Value) -> Result<ObserveToken, String> {
+        let observe = Self::deserialize(value).map_err(|err| err.to_string())?;
+        ObserveToken::parse(&observe.token)
+    }
 }
 
 #[derive(Deserialize)]
@@ -154,6 +169,26 @@ impl Connection {
                 json!({ "id": id, "ok": { "unsubscribed": graph } }).to_string(),
             )
             .await;
+        } else if let Some(observe) = value.get("observe") {
+            let token = match Observe::token(observe) {
+                Ok(token) => token,
+                Err(err) => return send_error(tx, id, format!("invalid observe: {err}")).await,
+            };
+            let reply = match self.access.check(Some(TokenPermission::Query)) {
+                Err(refused) => json!({ "id": id, "error": refused }),
+                Ok(()) => match self.observations.observe(&self.state, token) {
+                    Ok(()) => json!({ "id": id, "ok": { "observing": true } }),
+                    Err(err) => json!({ "id": id, "error": ErrorResponse::from(&err) }),
+                },
+            };
+            send_text(tx, reply.to_string()).await;
+        } else if let Some(unobserve) = value.get("unobserve") {
+            let token = match Observe::token(unobserve) {
+                Ok(token) => token,
+                Err(err) => return send_error(tx, id, format!("invalid unobserve: {err}")).await,
+            };
+            let reply = json!({ "id": id, "ok": { "unobserved": self.observations.unobserve(&token) } });
+            send_text(tx, reply.to_string()).await;
         } else if value.get("control").is_some() {
             let request = match ControlRequest::deserialize(&value) {
                 Ok(request) => request,
@@ -180,6 +215,13 @@ impl Connection {
                     },
                 },
             };
+            let observe = match value.as_object_mut().and_then(|map| map.remove("observe_token")) {
+                None | Some(Value::Null) => None,
+                Some(token) => match token.as_str().map(ObserveToken::parse) {
+                    Some(Ok(token)) => Some(token),
+                    _ => return send_error(tx, id, "invalid observe_token: expected an observe token").await,
+                },
+            };
             let request = match Request::deserialize(&value) {
                 Ok(request) => request,
                 Err(err) =>
@@ -189,7 +231,8 @@ impl Connection {
             let (state, caller, access) = (self.state.clone(), self.caller, self.access.clone());
             let tx = tx.clone();
             self.state.requests().spawn(async move {
-                let response = state.execute_as(caller, &access, request, wait_ms).await;
+                let opts = ExecOptions { wait_ms, observe, ..ExecOptions::default() };
+                let response = state.execute_with(caller, &access, request, opts).await;
                 if let Ok(text) = serde_json::to_string(&response) {
                     send_text(&tx, text).await;
                 }

@@ -13,7 +13,10 @@ use axum::{
         Request as HttpRequest,
         State,
     },
-    http::header,
+    http::{
+        header,
+        HeaderMap,
+    },
     response::{
         IntoResponse,
         Response as HttpResponse,
@@ -45,7 +48,10 @@ use context_api::{
     Request,
     Response,
 };
-use context_daemon::Caller;
+use context_daemon::{
+    Caller,
+    ExecOptions,
+};
 use serde::{
     de::IgnoredAny,
     Deserialize,
@@ -57,6 +63,7 @@ use super::{
         bool_param,
         enum_param,
         known_params,
+        observe_token,
         parsed_param,
         run_without_params,
         u64_param,
@@ -95,28 +102,33 @@ pub(super) async fn execute(
     Extension(caller): Extension<Caller>,
     Extension(access): Extension<Access>,
     Query(params): Params,
+    headers: HeaderMap,
     raw: Result<Bytes, BytesRejection>,
 ) -> HttpResponse {
     let parsed = (|| {
         known_params(&params, &["wait_ms"])?;
         let wait_ms = u64_param(&params, "wait_ms")?;
+        let observe = observe_token(&headers)?;
         let raw = body(raw)?;
         let control = serde_json::from_slice::<Probe>(&raw)
             .is_ok_and(|probe| probe.control.is_some());
         if control {
             return serde_json::from_slice::<ControlRequest>(&raw)
-                .map(Err)
+                .map(|control| Err((control, observe)))
                 .map_err(|err| bad_request(format!("invalid control: {err}")));
         }
         serde_json::from_slice::<Request>(&raw)
-            .map(|request| Ok((request, wait_ms)))
+            .map(|request| Ok((request, ExecOptions { wait_ms, observe, ..ExecOptions::default() })))
             .map_err(|err| bad_request(format!("invalid request: {err}")))
     })();
     match parsed {
-        Ok(Ok((request, wait_ms))) =>
-            reply(state.execute_as(caller, &access, request, wait_ms).await),
-        Ok(Err(control)) =>
-            control_reply(state.control(caller, &access, control).await),
+        Ok(Ok((request, opts))) =>
+            reply(state.execute_with(caller, &access, request, opts).await),
+        Ok(Err((control, observe))) => control_reply(
+            state
+                .control_with(caller, &access, control, ExecOptions { observe, ..ExecOptions::default() })
+                .await,
+        ),
         Err(rejected) => rejected.into_response(),
     }
 }
@@ -283,6 +295,10 @@ pub(super) async fn read(
     Query(params): Params,
     request: HttpRequest,
 ) -> HttpResponse {
+    let observe = match observe_token(request.headers()) {
+        Ok(observe) => observe,
+        Err(rejected) => return rejected.into_response(),
+    };
     let framed = request
         .headers()
         .get(header::CONTENT_TYPE)
@@ -305,7 +321,11 @@ pub(super) async fn read(
         text_request(graph, &params, raw)
     };
     match request {
-        Ok(request) => reply(state.execute_as(caller, &access, request, None).await),
+        Ok(request) => reply(
+            state
+                .execute_with(caller, &access, request, ExecOptions { observe, ..ExecOptions::default() })
+                .await,
+        ),
         Err(rejected) => rejected.into_response(),
     }
 }

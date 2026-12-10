@@ -1,9 +1,11 @@
 mod channel;
+mod observers;
 mod signals;
 #[cfg(test)]
 mod tests;
 
 pub(super) use channel::EventChannel;
+pub use observers::RequestObserver;
 pub(crate) use signals::{
     FileWait,
     GraphBusy,
@@ -31,6 +33,7 @@ use std::{
 
 pub type Observer = context_api::event::EventSink;
 use context_api::{
+    ObserveToken,
     control::{
         WaitHolder,
         WaitReason,
@@ -68,6 +71,7 @@ pub(super) struct Delivery {
     /// so that a burst of records cannot crowd out their other events.
     traces: Option<EventChannel>,
     routes: Mutex<HashMap<u64, Arc<Route>>>,
+    observers: observers::Observers,
 }
 
 pub(super) struct Route {
@@ -81,6 +85,7 @@ pub(super) struct Route {
     pub(super) labels: Vec<String>,
     public_graph: bool,
     request: Option<u64>,
+    observe: Option<ObserveToken>,
 }
 
 impl Route {
@@ -97,10 +102,14 @@ impl Route {
         &self,
         revision: u64,
         event: &Event,
+        observer: Option<&Observer>,
     ) {
         let _delivery = lock(&self.progress_delivery);
         if self.delivered.fetch_max(revision, Ordering::Relaxed) < revision {
-            self.send(event);
+            match observer {
+                Some(observer) => send(observer, event),
+                None => self.send(event),
+            }
         }
     }
 
@@ -128,6 +137,9 @@ impl Drop for Registration<'_> {
     fn drop(&mut self) {
         if let Some(route) = lock(&self.delivery.routes).remove(&self.id) {
             route.invalidate();
+            if let Some(token) = &route.observe {
+                self.delivery.observers.end(token);
+            }
         }
     }
 }
@@ -146,6 +158,7 @@ impl Delivery {
             }),
             subscribers: subscribers.map(|sink| EventChannel::new(sink).expect("start host event delivery")),
             routes: Mutex::default(),
+            observers: observers::Observers::default(),
         }
     }
 
@@ -173,6 +186,7 @@ impl Delivery {
         labels: Vec<String>,
         public_graph: bool,
         request: Option<u64>,
+        observe: Option<ObserveToken>,
     ) -> Registration<'_> {
         let id = span.id().expect("the request span is enabled").into_u64();
         lock(&self.routes).insert(id, Arc::new(Route {
@@ -186,6 +200,7 @@ impl Delivery {
             labels,
             public_graph,
             request,
+            observe,
         }));
         Registration { delivery: self, id }
     }
@@ -253,7 +268,8 @@ impl Sink for Delivery {
             if let Some(route) = self.route(record.span)
                 && let Some(event) = signal.into_event()
             {
-                route.send_progress(revision, &event);
+                let slot = route.observe.as_ref().and_then(|token| self.observers.get(token));
+                route.send_progress(revision, &event, slot.as_ref().map(|slot| &slot.sink));
             }
         } else if let Some(signal) = GraphChanged::decode(record) {
             let Ok(new_inputs) = serde_json::from_str(&signal.new_inputs) else { return };

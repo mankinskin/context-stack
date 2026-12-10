@@ -4,12 +4,17 @@ use std::collections::HashMap;
 
 use axum::{
     extract::Query,
+    http::HeaderMap,
     response::{
         IntoResponse,
         Response as HttpResponse,
     },
 };
-use context_api::Command;
+use context_api::{
+    Command,
+    ObserveToken,
+    OBSERVE_HEADER,
+};
 use context_daemon::Caller;
 use serde::de::DeserializeOwned;
 
@@ -137,4 +142,16 @@ pub(super) fn bool_param(
             "invalid {name} '{value}': expected true or false"
         ))),
     }
+}
+
+/// The token of `X-Context-Observe`, which names the request's progress
+/// stream.
+pub(super) fn observe_token(headers: &HeaderMap) -> Result<Option<ObserveToken>, Rejected> {
+    let Some(value) = headers.get(OBSERVE_HEADER) else { return Ok(None) };
+    value
+        .to_str()
+        .map_err(|_| "not text".to_string())
+        .and_then(ObserveToken::parse)
+        .map(Some)
+        .map_err(|why| bad_request(format!("invalid {OBSERVE_HEADER} header: {why}")))
 }

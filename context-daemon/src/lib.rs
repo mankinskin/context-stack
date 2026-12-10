@@ -41,6 +41,7 @@ pub use self::{
         HostTiming,
         Reaped,
         Registration,
+        RequestObserver,
         SystemClock,
         TenantId,
         TraceWatch,

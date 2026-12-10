@@ -23,6 +23,7 @@ use super::{
 use crate::{
     ErrorResponse,
     Event,
+    ObserveToken,
     Topic,
     util::sync::lock,
 };
@@ -74,24 +75,28 @@ impl RemoteBackend {
         Ok(EventWatcher::spawn(self.events()?, on_event))
     }
 
-    /// Watch the `progress` events of `graph` tagged with request `id`
-    /// (untagged events and those of other requests are dropped). The
-    /// daemon sends them to the owner's event channel, so the client must be
-    /// a registered tenant.
+    /// Watch the `progress` events of the one request that carries `token`
+    /// (send it with [`Self::execute_with`], [`Self::read_framed_with`] or
+    /// [`Self::control_observed`]). The daemon delivers them to the
+    /// subscriber that named the token, so the client needs no tenant; the
+    /// socket is the client's own (no tenant channel) and the subscription
+    /// is active when this returns.
     pub fn watch_request(
         &self,
-        graph: &str,
-        id: u64,
+        token: &ObserveToken,
         mut on_event: impl FnMut(Event) + Send + 'static,
     ) -> Result<EventWatcher, ErrorResponse> {
-        let expected = graph.to_owned();
-        self.watch(graph, &[Topic::Progress], move |event| {
-            if matches!(&event, Event::Progress { request_id, .. } if *request_id == Some(id))
-                && event.graph() == Some(expected.as_str())
-            {
+        let mut stream = match &self.endpoint {
+            Endpoint::Tcp => EventStream::connect(&self.url, self.token.as_deref()),
+            #[cfg(unix)]
+            Endpoint::Unix { socket, uid } => EventStream::connect_unix(socket, *uid, None),
+        }?;
+        stream.observe(token)?;
+        Ok(EventWatcher::spawn(stream, move |event| {
+            if matches!(event, Event::Progress { .. }) {
                 on_event(event);
             }
-        })
+        }))
     }
 }
 
