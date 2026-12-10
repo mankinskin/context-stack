@@ -26,11 +26,13 @@ Install one `SinkLayer` on a `tracing_subscriber` registry. Attach a
 `Sink` to an enabled span with `attach`, or use `record_current` for an
 in-memory `Recorder`. Events route to matching sinks in their parent
 chain, including an explicit `parent:` outside the emitting thread's
-current scope. With no attached sinks, the layer marks event callsites
-uninterested. While sinks are attached, the layer admits candidate events
-and checks the parent chain before visiting any fields. Use `spawn_in`
-to carry the dispatcher and enter the span on a worker. Sinks run on the emitting thread;
-keep callbacks bounded and avoid re-entering tracing.
+current scope. The layer checks for attached sinks at each event hit
+rather than caching attachment state at the callsite. Tracing may still
+evaluate event field expressions when no sinks are attached, but the
+layer only visits fields if a matching sink is on the parent chain. Use
+`spawn_in` to carry the dispatcher and enter the span on a worker. Sinks
+run on the emitting thread; keep callbacks bounded and avoid re-entering
+tracing.
 
 `signals!` gives each signal a stable name, target, level, and named
 fields. Use flat primitives and owned `String` for decoded text. An

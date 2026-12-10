@@ -4,7 +4,6 @@ use std::{
     any::TypeId,
     sync::{
         Arc,
-        Mutex,
         atomic::{
             AtomicUsize,
             Ordering,
@@ -17,12 +16,7 @@ use tracing::{
     Metadata,
     Span,
     Subscriber,
-    callsite::rebuild_interest_cache,
-    dispatcher::{
-        self,
-        Dispatch,
-        WeakDispatch,
-    },
+    dispatcher,
     span::{
         Attributes,
         Id,
@@ -158,7 +152,6 @@ where
 #[derive(Default)]
 struct RoutingState {
     attached_spans: AtomicUsize,
-    transition: Mutex<()>,
 }
 
 struct Attachment {
@@ -167,18 +160,7 @@ struct Attachment {
 }
 
 struct SpanSinks {
-    dispatch: WeakDispatch,
     attachments: Vec<Attachment>,
-}
-
-fn refresh_callsites(dispatch: &Dispatch) {
-    // With just one registered subscriber, tracing rebuilds against the
-    // calling thread's default, which need not be the span's subscriber.
-    dispatcher::with_default(dispatch, || {
-        if sinks_available() {
-            rebuild_interest_cache();
-        }
-    });
 }
 
 /// Whether the current tracing dispatcher has a `SinkLayer`.
@@ -196,7 +178,6 @@ pub fn attach(
         let layer = dispatch.downcast_ref::<RoutingLayer>().ok_or(TelemetryError::MissingSinkLayer)?;
         let registry = dispatch.downcast_ref::<Registry>().ok_or(TelemetryError::MissingSinkLayer)?;
         let span = registry.span(id).ok_or(TelemetryError::DisabledSpan)?;
-        let _transition = layer.0.transition.lock().unwrap();
         let mut extensions = span.extensions_mut();
         let attachment = Attachment { interest, sink };
         if let Some(sinks) = extensions.get_mut::<SpanSinks>() {
@@ -204,13 +185,9 @@ pub fn attach(
             return Ok(());
         }
         extensions.insert(SpanSinks {
-            dispatch: dispatch.downgrade(),
             attachments: vec![attachment],
         });
-        drop(extensions);
-        if layer.0.attached_spans.fetch_add(1, Ordering::AcqRel) == 0 {
-            refresh_callsites(dispatch);
-        }
+        layer.0.attached_spans.fetch_add(1, Ordering::AcqRel);
         Ok(())
     })
     .unwrap_or_else(|| {
@@ -234,10 +211,10 @@ where
     ) -> CallsiteInterest {
         if metadata.is_span() {
             CallsiteInterest::always()
-        } else if self.0.attached_spans.load(Ordering::Acquire) != 0 {
-            CallsiteInterest::sometimes()
         } else {
-            CallsiteInterest::never()
+            // Concurrent registrations and rebuilds can cache stale interest.
+            // Check the changing attachment count in `enabled` instead.
+            CallsiteInterest::sometimes()
         }
     }
 
@@ -306,13 +283,8 @@ where
     ) {
         self.span_record(RecordKind::SpanClose, &id, &cx, |_| {});
         let Some(span) = cx.span(&id) else { return };
-        let Some(sinks) = span.extensions_mut().remove::<SpanSinks>() else { return };
-        let _transition = self.0.transition.lock().unwrap();
-        if self.0.attached_spans.fetch_sub(1, Ordering::AcqRel) == 1
-            && let Some(dispatch) = sinks.dispatch.upgrade()
-        {
-            refresh_callsites(&dispatch);
-        }
+        let Some(_sinks) = span.extensions_mut().remove::<SpanSinks>() else { return };
+        self.0.attached_spans.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
