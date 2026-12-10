@@ -9,31 +9,27 @@ use context_api::{
         CommandResult,
     },
     error::ApiError,
-    event::{
-        Event,
-        EventSink,
-    },
+    event::Event,
     input,
     types::SavePolicy,
     util::sync::lock,
 };
 
+use super::read::{
+    ReadJob,
+    Target,
+};
 use crate::{
     ops,
-    ops::read::{
-        ReadSignal,
-        SignalSink,
-    },
+    signals::RequestCreated,
     store::OpenMode,
 };
+use context_telemetry::emit;
 
 impl Graphs {
     pub(super) fn run(
         &self,
-        id: Option<u64>,
         command: Command,
-        observed: Option<&EventSink>,
-        signals: Option<&SignalSink>,
     ) -> Result<CommandResult, ApiError> {
         match command {
             Command::New { graph, overwrite } => {
@@ -94,8 +90,14 @@ impl Graphs {
                 steps,
             } => {
                 let sequences = input::split(inputs, split)?;
-                self.read(id, &graph, sequences, create, save, steps, observed, signals)
-                    .map(CommandResult::Read)
+                self.read(ReadJob {
+                    graph,
+                    sequences,
+                    target: Target::Named { create },
+                    save,
+                    steps,
+                })
+                .map(CommandResult::Read)
             },
             Command::Create {
                 graph,
@@ -105,23 +107,20 @@ impl Graphs {
             } => {
                 let sequences = input::split(inputs, split)?;
                 let slot = self.create_with(&graph, overwrite, false)?;
-                if let Some(sink) = signals {
-                    sink(&ReadSignal::Created);
-                }
+                emit!(RequestCreated {});
                 // Not kept open: the read must reuse this slot and its lock.
-                let created = (!self.config.keep_open).then_some(slot);
-                self.read_into(
-                    id,
-                    &graph,
-                    created,
+                let target = match (!self.config.keep_open).then_some(slot) {
+                    Some(slot) => Target::Created(slot),
+                    None => Target::Named { create: false },
+                };
+                self.read(ReadJob {
+                    graph,
                     sequences,
-                    false,
-                    SavePolicy::Now,
-                    false,
-                    observed,
-                    signals,
-                )
-                    .map(CommandResult::Read)
+                    target,
+                    save: SavePolicy::Now,
+                    steps: false,
+                })
+                .map(CommandResult::Read)
             },
             Command::Search {
                 graph,

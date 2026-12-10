@@ -192,6 +192,7 @@ impl TestDaemon {
         config: DaemonConfig,
     ) -> Self {
         let store = config.store_dir.clone();
+        context_telemetry::test::init();
         let daemon = Daemon::bind(config).await.expect("daemon binds");
         let sock = Sock(daemon.socket().to_path_buf());
         let (stop, stopped) = oneshot::channel::<()>();

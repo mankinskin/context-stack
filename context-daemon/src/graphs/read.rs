@@ -2,19 +2,17 @@
 
 use std::sync::Arc;
 
+use context_telemetry::emit;
 use context_trace::positioned::GraphRead;
 
 use super::{
-    LoadedGraph,
     Graphs,
+    LoadedGraph,
 };
 use context_api::{
     error::ApiError,
+    event::Event,
     input::Sequence,
-    event::{
-        Event,
-        EventSink,
-    },
     types::{
         ReadReport,
         SavePolicy,
@@ -22,78 +20,64 @@ use context_api::{
 };
 
 use crate::{
-    ops::{
-        self,
-        read::{ReadSignal, SignalSink},
+    ops,
+    signals::{
+        RequestCreated,
+        RequestSaving,
     },
-    host::read_progress::ReadProgress,
     store::OpenMode,
 };
 
+/// Where a read writes its sequences.
+pub(super) enum Target {
+    /// The loaded graph of the name, created first if `create` is set and it
+    /// does not exist.
+    Named { create: bool },
+    /// The graph this command created (and still holds the lock of).
+    Created(Arc<LoadedGraph>),
+}
+
+pub(super) struct ReadJob {
+    pub graph: String,
+    pub sequences: Vec<Sequence>,
+    pub target: Target,
+    pub save: SavePolicy,
+    pub steps: bool,
+}
+
 impl Graphs {
-    #[allow(clippy::too_many_arguments)]
+    /// Read `job.sequences`, emitting `request.created` and `request.saving`
+    /// in the request span where the graph is created or saved.
     pub(super) fn read(
         &self,
-        id: Option<u64>,
-        graph: &str,
-        sequences: Vec<Sequence>,
-        create: bool,
-        save: SavePolicy,
-        steps: bool,
-        observed: Option<&EventSink>,
-        signals: Option<&SignalSink>,
+        job: ReadJob,
     ) -> Result<ReadReport, ApiError> {
-        self.read_into(id, graph, None, sequences, create, save, steps, observed, signals)
-    }
-
-    /// [`Self::read`] into `slot` if given (a slot this command created),
-    /// else into the session's slot of `graph`. Progress events go to the
-    /// session's sink and to `observed`.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn read_into(
-        &self,
-        id: Option<u64>,
-        graph: &str,
-        slot: Option<Arc<LoadedGraph>>,
-        sequences: Vec<Sequence>,
-        create: bool,
-        save: SavePolicy,
-        steps: bool,
-        observed: Option<&EventSink>,
-        signals: Option<&SignalSink>,
-    ) -> Result<ReadReport, ApiError> {
-        let found = match slot {
-            Some(slot) => Ok(slot),
-            None => self.loaded(graph, OpenMode::Exclusive),
+        let ReadJob {
+            graph,
+            sequences,
+            target,
+            save,
+            steps,
+        } = job;
+        let create = matches!(target, Target::Named { create: true });
+        let found = match target {
+            Target::Created(slot) => Ok(slot),
+            Target::Named { .. } => self.loaded(&graph, OpenMode::Exclusive),
         };
-        let slot = match found {
-            Err(ApiError::GraphNotFound { .. }) if create => {
-                let slot = self.create(graph, false)?;
-                if let Some(sink) = signals {
-                    sink(&ReadSignal::Created);
-                }
+        let slot = match (found, create) {
+            (Err(ApiError::GraphNotFound { .. }), true) => {
+                let slot = self.create(&graph, false)?;
+                emit!(RequestCreated {});
                 slot
             },
-            result => result?,
+            (found, _) => found?,
         };
         let name = slot.location.name.clone();
 
         let mut open = self.write_access(&slot)?;
         let before = slot.graph.read().vertex_count();
-        let mut legacy = ReadProgress::new(name.clone(), id);
-        let mut progress = |signal: ReadSignal| {
-            if let Some(sink) = signals {
-                sink(&signal);
-            }
-            if (self.events.is_some() || observed.is_some()) && let Some(event) = legacy.update(&signal) {
-                if let Some(sink) = observed {
-                    sink(&event);
-                }
-                self.emit(event);
-            }
-        };
         let mut meta = open.meta.clone();
-        let outcome = ops::read::read_items(&slot.graph, &mut meta, sequences, steps, &mut progress);
+        let outcome = ops::read::read(&slot.graph, &mut meta, sequences, steps);
         open.meta = meta;
         let (after, generation) = {
             let graph = slot.graph.read();
@@ -110,7 +94,7 @@ impl Graphs {
             });
         }
         let saved = if open.is_dirty() && self.should_save(save) {
-            progress(ReadSignal::Saving);
+            emit!(RequestSaving {});
             let report = open.save()?;
             slot.publish(&open);
             self.emit(Event::Saved {

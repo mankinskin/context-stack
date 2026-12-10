@@ -1,9 +1,6 @@
-//! Running graph commands: loading, observing reads, closing.
+//! Running graph commands: loading, reads in a request span, closing.
 
-use std::sync::{
-    Arc,
-    Mutex,
-};
+use std::sync::Arc;
 
 use super::{
     Caller,
@@ -17,7 +14,7 @@ use super::{
         Active,
         RunGuard,
     },
-    read_progress::ReadProgress,
+    request::RequestRun,
     state::{
         GraphKey,
         Lease,
@@ -46,17 +43,9 @@ use context_api::{
         WaitReason,
     },
     error::ApiError,
-    event::{
-        Event,
-        EventSink,
-    },
+    event::Event,
     input,
     types::SaveReport,
-    util::sync::lock,
-};
-use crate::ops::read::{
-    ReadSignal,
-    SignalSink,
 };
 use crate::work::{
     Event as WorkEvent,
@@ -162,31 +151,6 @@ impl Inner {
         result
     }
 
-    /// The sink of a write: read progress feeds the write's estimate.
-    fn observer(
-        self: &Arc<Self>,
-        key: &GraphKey,
-        run: u64,
-        tenant: Option<TenantId>,
-        on_event: Option<EventSink>,
-        request: Option<u64>,
-    ) -> SignalSink {
-        let inner = self.clone();
-        let key = key.clone();
-        let progress = Mutex::new(ReadProgress::new(key.location.name.clone(), request));
-        Arc::new(move |signal: &ReadSignal| {
-            let now = inner.clock.now();
-            inner.with_running(&key, run, |running| {
-                running.work_tracker.update(WorkEvent::Read(signal), now);
-            });
-            let event = lock(&progress).update(signal);
-            if let Some(event) = event {
-                inner.deliver(tenant, on_event.as_ref(), &event);
-            }
-            inner.changed.notify_all();
-        })
-    }
-
     /// Tell the tenants leasing the graph that a write or exclusive lease
     /// started.
     pub(super) fn announce_busy(
@@ -262,7 +226,11 @@ impl Inner {
                 running.work_tracker.update(WorkEvent::BeginFixed(Fixed::Operation), self.clock.now());
             });
             let operation_started = self.clock.now();
-            let response = self.graphs.execute(request);
+            let response = self.execute_in_span(
+                RequestRun { key: &key, run, tenant, opts },
+                request,
+                false,
+            );
             guard.success = response.is_ok();
             guard.loaded = Some(self.graphs.is_open(&key.location));
             if guard.success {
@@ -315,9 +283,12 @@ impl Inner {
             });
         }
         let delete = matches!(request.command, Command::Delete { .. });
-        let observer = self.observer(&key, run, tenant, opts.on_event.clone(), id);
         let operation_started = self.clock.now();
-        let response = self.graphs.execute_signals(request, observer);
+        let response = self.execute_in_span(
+            RequestRun { key: &key, run, tenant, opts },
+            request,
+            true,
+        );
         guard.success = response.is_ok();
         if guard.success && matches!(fixed, Some(Fixed::Operation)) {
             self.complete_operation(&key, run, operation_started);

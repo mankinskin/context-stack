@@ -53,7 +53,9 @@ async fn observe_forwards_progress_before_returning() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = context_daemon::GraphsConfig::new(dir.path());
     config.keep_open = true;
-    let backend: SharedBackend = Arc::new(context_daemon::Graphs::new(config));
+    context_telemetry::test::init();
+    let host = context_daemon::Host::new(config, context_daemon::HostConfig::this_process());
+    let backend: SharedBackend = Arc::new(host.backend(context_daemon::Caller::Anonymous));
     let text = "the quick brown fox jumps over the lazy dog. ".repeat(100);
     let chars = text.chars().count();
     let sent = Arc::new(Mutex::new(Vec::new()));
@@ -96,8 +98,12 @@ async fn observe_forwards_progress_before_returning() {
 #[test]
 fn a_rewritten_hint_is_not_repeated_beside_hints() {
     let dir = tempfile::tempdir().unwrap();
-    let backend: SharedBackend =
-        Arc::new(context_daemon::Graphs::new(context_daemon::GraphsConfig::new(dir.path())));
+    context_telemetry::test::init();
+    let host = context_daemon::Host::new(
+        context_daemon::GraphsConfig::new(dir.path()),
+        context_daemon::HostConfig::this_process(),
+    );
+    let backend: SharedBackend = Arc::new(host.backend(context_daemon::Caller::Anonymous));
     let server = ContextServer::with_backend(backend, McpConfig::new(dir.path()));
     let missing = |hints: Vec<String>| {
         let mut error = error_text(ErrorKind::NotFound, "graph 'g' not found".into());

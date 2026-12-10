@@ -61,6 +61,7 @@ mod leases;
 mod lifecycle;
 mod list;
 pub(crate) mod read_progress;
+mod request;
 mod state;
 mod status;
 mod sessions;
@@ -242,6 +243,9 @@ impl Host {
     /// A host over a new session of `config`: graphs stay loaded and
     /// exclusively file-locked until closed or idle (`keep_open`, no lease
     /// mode).
+    ///
+    /// Panics unless the tracing dispatcher has a `context_telemetry::SinkLayer`:
+    /// request progress is a sink on the request span.
     pub fn new(
         config: GraphsConfig,
         host: HostConfig,
@@ -254,6 +258,12 @@ impl Host {
         host: HostConfig,
         clock: Arc<dyn Clock>,
     ) -> Self {
+        #[cfg(test)]
+        context_telemetry::test::init();
+        assert!(
+            context_telemetry::sinks_available(),
+            "a Host needs a tracing dispatcher with a context_telemetry::SinkLayer (see context_telemetry::test::init)"
+        );
         config.keep_open = true;
         config.lease = false;
         let inner = Arc::new_cyclic(|weak: &std::sync::Weak<Inner>| {

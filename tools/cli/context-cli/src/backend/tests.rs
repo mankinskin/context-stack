@@ -100,6 +100,7 @@ fn text_len(input: &Input) -> usize {
 }
 
 fn local_backend(store: std::path::PathBuf) -> impl Backend {
+    context_telemetry::test::init();
     context_daemon::Host::new(
         context_daemon::GraphsConfig::new(store),
         context_daemon::HostConfig::this_process(),

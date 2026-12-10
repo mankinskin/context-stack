@@ -70,6 +70,7 @@ impl TestServer {
         dir: TempDir,
         config: ServerConfig,
     ) -> Self {
+        context_telemetry::test::init();
         let server = Serving::bind(config).await.expect("server binds");
         let url = server.url();
         let token = server.token().to_string();
@@ -259,11 +260,13 @@ impl Ws {
 pub fn local_session(dir: &std::path::Path) -> Graphs {
     let mut config = ServerConfig::new(dir).graphs_config();
     config.keep_open = true;
+    context_telemetry::test::init();
     Graphs::new(config)
 }
 
 /// A one-shot session (like the CLI) on `dir`.
 pub fn one_shot_session(dir: &std::path::Path) -> Graphs {
+    context_telemetry::test::init();
     Graphs::new(GraphsConfig::new(dir))
 }
 

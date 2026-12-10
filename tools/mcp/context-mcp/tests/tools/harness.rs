@@ -28,6 +28,7 @@ pub(crate) async fn connect_with<C: ClientHandler>(
 fn server(config: McpConfig) -> ContextServer {
     let mut session = GraphsConfig::new(&config.store_dir);
     session.render_cap = config.render_cap;
+    context_telemetry::test::init();
     let host = Host::new(session, HostConfig::this_process());
     ContextServer::with_backend(Arc::new(host.backend(Caller::Anonymous)), config)
 }

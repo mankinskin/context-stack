@@ -13,7 +13,7 @@ use context_api::{
 
 use crate::{
     host::work_tracker::WorkTracker,
-    ops::read::ReadSignal,
+    work::ReadEvent,
 };
 
 use super::super::{
@@ -144,9 +144,9 @@ fn reader_transitions_use_slots_even_with_repeated_running_labels() {
     work.phases[1].phase = Phase::Running;
     let mut run = Run::new(work);
     train(&mut run.models, Kind::Read, 4.0, 10.0);
-    let created = ReadSignal::Created;
-    let items = ReadSignal::Items { items: vec![("one".into(), 4)] };
-    let item = ReadSignal::Item { index: 0 };
+    let created = ReadEvent::Created;
+    let items = ReadEvent::Items { items: vec![("one".into(), 4)] };
+    let item = ReadEvent::Item { index: 0 };
     assert_eq!(run.kind(), Some(Kind::ReadCreate));
     assert!(run.event(2, Event::Read(&items)).is_empty());
     assert_eq!(run.kind(), Some(Kind::ReadCreate));
@@ -158,7 +158,7 @@ fn reader_transitions_use_slots_even_with_repeated_running_labels() {
     let before = run.remaining(5);
     assert!(run.event(5, Event::Read(&item)).is_empty());
     assert_eq!(run.remaining(5), before);
-    let chars = ReadSignal::Chars { done: 3 };
+    let chars = ReadEvent::Chars { done: 3 };
     run.event(5, Event::Read(&chars));
     assert!(run.remaining(5) < before);
     assert_eq!(run.kind(), Some(Kind::Read));
@@ -214,10 +214,10 @@ fn finish_without_saving_flushes_last_item_only_on_success() {
         let start = Instant::now();
         let mut tracker = WorkTracker::new(work, start, Models::default());
         let at = start + Duration::from_secs(1);
-        signal(&mut tracker, &ReadSignal::Items { items: vec![("item".into(), 4)] }, at);
-        signal(&mut tracker, &ReadSignal::Item { index: 0 }, at);
+        signal(&mut tracker, &ReadEvent::Items { items: vec![("item".into(), 4)] }, at);
+        signal(&mut tracker, &ReadEvent::Item { index: 0 }, at);
         let end = at + Duration::from_secs(1);
-        signal(&mut tracker, &ReadSignal::Chars { done: 4 }, end);
+        signal(&mut tracker, &ReadEvent::Chars { done: 4 }, end);
         let samples = tracker.finish(end, success);
         let kinds: Vec<_> = samples.into_iter().map(|sample| sample.kind).collect();
         assert_eq!(kinds, if success { vec![Kind::Read] } else { vec![] });
@@ -235,17 +235,17 @@ fn read_samples_do_not_recalibrate_the_current_request() {
     let mut tracker = WorkTracker::new(work, start, models.clone());
     signal(
         &mut tracker,
-        &ReadSignal::Items { items: vec![("first".into(), 100), ("second".into(), 100)] },
+        &ReadEvent::Items { items: vec![("first".into(), 100), ("second".into(), 100)] },
         start,
     );
-    signal(&mut tracker, &ReadSignal::Item { index: 0 }, start);
+    signal(&mut tracker, &ReadEvent::Item { index: 0 }, start);
     let next = start + Duration::from_secs(5);
     let pending_second = tracker.remaining(next);
-    signal(&mut tracker, &ReadSignal::Item { index: 1 }, next);
+    signal(&mut tracker, &ReadEvent::Item { index: 1 }, next);
     assert_eq!(tracker.remaining(next), pending_second);
     let end = next + Duration::from_secs(5);
-    signal(&mut tracker, &ReadSignal::Saving, end);
-    signal(&mut tracker, &ReadSignal::Saving, end + Duration::from_secs(1));
+    signal(&mut tracker, &ReadEvent::Saving, end);
+    signal(&mut tracker, &ReadEvent::Saving, end + Duration::from_secs(1));
     let samples = tracker.finish(end + Duration::from_secs(1), true);
     assert_eq!(samples.len(), 2);
     assert_eq!(models.sample_count(Kind::Read), 1);

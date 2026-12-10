@@ -60,7 +60,7 @@ pub(crate) mod tests {
         write_atomic(&path, &encode(&meta, &graph).unwrap()).unwrap();
         let (meta2, graph2) = read(&path).unwrap();
         assert_eq!(meta, meta2);
-        assert_eq!(graph.to_interchange(), graph2.to_interchange());
+        assert_eq!(encode(&meta2, &graph2).unwrap(), encode(&meta, &graph).unwrap());
         assert_eq!(read_meta(&path).unwrap(), meta);
     }
 

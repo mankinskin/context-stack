@@ -1,6 +1,5 @@
 //! The in-process executor shared by every transport.
 
-mod backend;
 mod config;
 mod exec;
 mod lifecycle;
@@ -128,10 +127,8 @@ impl Drop for WriteAccess<'_> {
     }
 }
 
-/// Executes [`Request`]s against the graphs of one store.
-///
-/// `execute` takes `&self`, so a server can run queries concurrently.
-pub struct Graphs {
+/// The state of a [`Graphs`] handle.
+pub struct Shared {
     config: GraphsConfig,
     store: GraphStore,
     events: Option<EventSink>,
@@ -145,9 +142,28 @@ pub struct Graphs {
     load_time: Mutex<Option<(String, Duration)>>,
 }
 
+/// Executes [`Request`]s against the graphs of one store.
+///
+/// `execute` takes `&self`, so a server can run queries concurrently. A
+/// handle is cheap to clone; the command thread of a request owns one.
+#[derive(Clone)]
+pub struct Graphs(Arc<Shared>);
+
+impl Deref for Graphs {
+    type Target = Shared;
+
+    fn deref(&self) -> &Shared {
+        &self.0
+    }
+}
+
 impl Graphs {
     pub fn new(config: GraphsConfig) -> Self {
-        Self {
+        // The test dispatcher is installed before any thread reads, so callsite
+        // interest is never cached against a missing subscriber.
+        #[cfg(test)]
+        context_telemetry::test::init();
+        Self(Arc::new(Shared {
             store: GraphStore::new(config.store_dir.clone()).with_lock_wait(config.lock_wait),
             events: None,
             loaded: Mutex::new(HashMap::new()),
@@ -155,7 +171,7 @@ impl Graphs {
             save_on_write: AtomicBool::new(config.save == SaveMode::OnWrite),
             load_time: Mutex::new(None),
             config,
-        }
+        }))
     }
 
     /// The longest graph load (name and duration) since the last call, if
@@ -196,8 +212,9 @@ impl Graphs {
         &mut self,
         sink: EventSink,
     ) {
-        self.store.set_wait_sink(sink.clone());
-        self.events = Some(sink);
+        let shared = Arc::get_mut(&mut self.0).expect("the event sink is set before the handle is shared");
+        shared.store.set_wait_sink(sink.clone());
+        shared.events = Some(sink);
     }
 
     fn emit(

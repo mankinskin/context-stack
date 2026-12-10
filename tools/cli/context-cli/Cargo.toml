@@ -20,6 +20,7 @@ rustyline = { version = "19", default-features = false, features = ["with-file-h
 [dev-dependencies]
 context-api = { path = "../../../context-api", features = ["test-api", "client"] }
 context-daemon = { path = "../../../context-daemon" }
+context-telemetry = { path = "../../../context-telemetry" }
 assert_cmd = "2"
 predicates = "3"
 tempfile = "3"

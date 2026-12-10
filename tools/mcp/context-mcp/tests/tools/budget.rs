@@ -108,6 +108,7 @@ async fn execute_escape_hatch() {
     let (_dir, config) = store();
     let client = connect(config).await;
     let reference_dir = tempfile::tempdir().unwrap();
+    context_telemetry::test::init();
     let reference = Graphs::new(GraphsConfig::new(reference_dir.path()));
 
     let script = [

@@ -21,8 +21,11 @@ use context_api::{
 };
 
 use crate::{
-    Graphs,
+    Caller,
+    ExecOptions,
     GraphsConfig,
+    Host,
+    HostConfig,
 };
 
 fn text(
@@ -35,7 +38,7 @@ fn text(
     }
 }
 
-/// `plan_read` matches the events of a session read by index: labels and
+/// `plan_read` matches the events of a host read by index: labels and
 /// totals of read items, labels of skipped (empty) ones.
 #[test]
 fn plan_equals_session_items() {
@@ -48,10 +51,15 @@ fn plan_equals_session_items() {
     for (inputs, split) in cases {
         let plan = plan_read(&inputs, split).unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let session = Graphs::new(GraphsConfig::new(dir.path()));
+        let host = Host::new(GraphsConfig::new(dir.path()), HostConfig::this_process());
         let events = Arc::new(Mutex::new(Vec::new()));
         let sink = events.clone();
-        let response = session.execute_observed(
+        let opts = ExecOptions {
+            on_event: Some(Arc::new(move |event: &Event| sink.lock().unwrap().push(event.clone()))),
+            ..Default::default()
+        };
+        let response = host.execute(
+            Caller::Anonymous,
             Request::new(Command::Read {
                 graph: "g".into(),
                 inputs: inputs.clone(),
@@ -60,7 +68,7 @@ fn plan_equals_session_items() {
                 save: SavePolicy::Auto,
                 steps: false,
             }),
-            Arc::new(move |event: &Event| sink.lock().unwrap().push(event.clone())),
+            &opts,
         );
         let report = match response.into_result().unwrap() {
             context_api::CommandResult::Read(report) => report,

@@ -16,8 +16,6 @@ use std::time::{
     Instant,
 };
 
-use crate::ops::read::ReadSignal;
-
 use super::{
     Kind,
     Models,
@@ -75,6 +73,17 @@ impl Fixed {
     }
 }
 
+/// The stages of a read request the tracker follows. Decoded from the read
+/// and request signals by the host's progress sink.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ReadEvent {
+    Created,
+    Items { items: Vec<(String, usize)> },
+    Item { index: usize },
+    Chars { done: usize },
+    Saving,
+}
+
 pub(crate) enum Event<'a> {
     LoadReady {
         measured: Option<(u64, Duration)>,
@@ -86,7 +95,7 @@ pub(crate) enum Event<'a> {
         elapsed: Duration,
     },
     CloseSaving,
-    Read(&'a ReadSignal),
+    Read(&'a ReadEvent),
     Finish,
 }
 
@@ -217,7 +226,7 @@ fn apply_read(
     work: &Work,
     mut progress: Progress,
     models: &Models,
-    signal: &ReadSignal,
+    signal: &ReadEvent,
     now: Instant,
 ) -> (Progress, Option<Sample>) {
     let Some(slots) = work.reader else {
@@ -225,7 +234,7 @@ fn apply_read(
     };
     let index = progress.index;
     if slots.create == Some(index)
-        && matches!(signal, ReadSignal::Created)
+        && matches!(signal, ReadEvent::Created)
         && let Active::Fixed(Some(started)) = progress.active
     {
         let phase = &work.phases[index];
@@ -239,10 +248,10 @@ fn apply_read(
         && let Active::Reading(reading) = std::mem::take(&mut progress.active)
     {
         let (reading, sample) = match signal {
-            ReadSignal::Items { items } => (reading.discover(items), None),
-            ReadSignal::Item { index } => reading.start_item(*index, &models.curve(Kind::Read), now),
-            ReadSignal::Chars { done } => (reading.credit(*done, &models.curve(Kind::Read), now), None),
-            ReadSignal::Saving => {
+            ReadEvent::Items { items } => (reading.discover(items), None),
+            ReadEvent::Item { index } => reading.start_item(*index, &models.curve(Kind::Read), now),
+            ReadEvent::Chars { done } => (reading.credit(*done, &models.curve(Kind::Read), now), None),
+            ReadEvent::Saving => {
                 let mut next = advance(progress, work, now);
                 if slots.save == Some(next.index) {
                     next.active = Active::Fixed(Some(now));

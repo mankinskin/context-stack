@@ -12,6 +12,7 @@
 pub mod host;
 mod ops;
 pub mod graphs;
+pub mod signals;
 pub mod store;
 mod work;
 

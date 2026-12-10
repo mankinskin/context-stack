@@ -56,6 +56,7 @@ async fn preload_opens_graphs() {
     config.addr = "127.0.0.1:0".parse().unwrap();
     config.token = Some(TOKEN.into());
     config.preload = vec!["missing".into()];
+    context_telemetry::test::init();
     match Serving::bind(config.clone()).await {
         Err(Error::Preload { graph, error }) => {
             assert_eq!(graph, "missing");

@@ -11,7 +11,7 @@ use std::time::{
 
 use crate::{
     host::work_tracker::WorkTracker,
-    ops::read::ReadSignal,
+    work::ReadEvent,
 };
 
 use super::{
@@ -32,7 +32,7 @@ fn train(
 
 fn signal(
     tracker: &mut WorkTracker,
-    signal: &ReadSignal,
+    signal: &ReadEvent,
     now: Instant,
 ) {
     tracker.update(Event::Read(signal), now);

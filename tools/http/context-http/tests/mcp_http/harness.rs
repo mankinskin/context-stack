@@ -91,6 +91,7 @@ impl Harness {
         let mut config = DaemonConfig::new(&store);
         config.runtime_dir = None;
         configure(&mut config);
+        context_telemetry::test::init();
         let daemon = Daemon::bind(config).await.expect("daemon binds");
         let sock = Sock(daemon.socket().to_path_buf());
         let (stop, stopped) = oneshot::channel::<()>();

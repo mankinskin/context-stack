@@ -18,7 +18,7 @@ use super::{
 };
 use crate::{
     host::work_tracker::WorkTracker,
-    ops::read::ReadSignal,
+    work::ReadEvent,
 };
 use context_api::{
     command::Command,
@@ -39,17 +39,17 @@ fn synthetic_read_trace_remaining_is_finite_and_reaches_zero() {
     let mut tracker = WorkTracker::new(work, start, Models::default());
     signal(
         &mut tracker,
-        &ReadSignal::Items {
+        &ReadEvent::Items {
             items: vec![("trace".into(), total_chars as usize)],
         },
         start,
     );
-    signal(&mut tracker, &ReadSignal::Item { index: 0 }, start);
+    signal(&mut tracker, &ReadEvent::Item { index: 0 }, start);
     for (elapsed, chars) in rows {
         let at = start + Duration::from_secs_f64(elapsed);
         signal(
             &mut tracker,
-            &ReadSignal::Chars {
+            &ReadEvent::Chars {
                 done: chars as usize,
             },
             at,
@@ -84,31 +84,31 @@ fn actual_split_signals_refine_item_estimates_and_ignore_empty_samples() {
     tracker.load_ready(None, now);
     signal(
         &mut tracker,
-        &ReadSignal::Items {
+        &ReadEvent::Items {
             items: vec![("a".into(), 4), ("empty".into(), 0), ("b".into(), 8)],
         },
         now,
     );
-    signal(&mut tracker, &ReadSignal::Item { index: 0 }, now);
+    signal(&mut tracker, &ReadEvent::Item { index: 0 }, now);
     signal(
         &mut tracker,
-        &ReadSignal::Chars { done: 4 },
+        &ReadEvent::Chars { done: 4 },
         now + Duration::from_secs(2),
     );
     signal(
         &mut tracker,
-        &ReadSignal::Item { index: 2 },
+        &ReadEvent::Item { index: 2 },
         now + Duration::from_secs(2),
     );
     assert_eq!(models.curve(Kind::Read).sample_count(), 0);
     signal(
         &mut tracker,
-        &ReadSignal::Chars { done: 12 },
+        &ReadEvent::Chars { done: 12 },
         now + Duration::from_secs(6),
     );
     signal(
         &mut tracker,
-        &ReadSignal::Saving,
+        &ReadEvent::Saving,
         now + Duration::from_secs(6),
     );
     models.train(tracker.finish(now + Duration::from_secs(6), true));
@@ -133,13 +133,13 @@ fn read_partial_remaining_uses_nonlinear_difference_and_queued_items() {
     );
     signal(
         &mut tracker,
-        &ReadSignal::Items {
+        &ReadEvent::Items {
             items: vec![("one".into(), 1_000), ("two".into(), 2_000)],
         },
         now,
     );
-    signal(&mut tracker, &ReadSignal::Item { index: 0 }, now);
-    signal(&mut tracker, &ReadSignal::Chars { done: 500 }, now);
+    signal(&mut tracker, &ReadEvent::Item { index: 0 }, now);
+    signal(&mut tracker, &ReadEvent::Chars { done: 500 }, now);
     // c=.0001,p=2: t(1000)-t(500) + t(2000) = 75 + 400 seconds.
     assert!((tracker.remaining(now).as_secs_f64() - 475.0).abs() < 1e-8);
 }
@@ -155,19 +155,19 @@ fn read_remaining_counts_down_between_character_signals() {
     );
     signal(
         &mut tracker,
-        &ReadSignal::Items { items: vec![("input".into(), 100)] },
+        &ReadEvent::Items { items: vec![("input".into(), 100)] },
         start,
     );
-    signal(&mut tracker, &ReadSignal::Item { index: 0 }, start);
+    signal(&mut tracker, &ReadEvent::Item { index: 0 }, start);
     let at = start + Duration::from_secs(2);
-    signal(&mut tracker, &ReadSignal::Chars { done: 20 }, at);
+    signal(&mut tracker, &ReadEvent::Chars { done: 20 }, at);
     assert_eq!(tracker.remaining(at), Duration::from_secs(8));
     assert_eq!(tracker.remaining(at + Duration::from_secs(3)), Duration::from_secs(5));
     assert_eq!(tracker.remaining(at + Duration::from_secs(20)), Duration::ZERO);
     let before = tracker.remaining(at + Duration::from_secs(4));
     signal(
         &mut tracker,
-        &ReadSignal::Chars { done: 40 },
+        &ReadEvent::Chars { done: 40 },
         at + Duration::from_secs(4),
     );
     assert_eq!(tracker.remaining(at + Duration::from_secs(4)), before);
@@ -224,7 +224,7 @@ fn read_phases_resolve_after_load_and_empty_reads_finish_cleanly() {
     assert_eq!(tracker.current_phase(), Some(Phase::Loading));
     tracker.load_ready(None, now);
     assert_eq!(tracker.current_phase(), Some(Phase::Reading));
-    signal(&mut tracker, &ReadSignal::Items { items: Vec::new() }, now);
+    signal(&mut tracker, &ReadEvent::Items { items: Vec::new() }, now);
     assert_eq!(tracker.current_phase(), Some(Phase::Reading));
     assert_eq!(tracker.remaining(now), Duration::ZERO);
 }

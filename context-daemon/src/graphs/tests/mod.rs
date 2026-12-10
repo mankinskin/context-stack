@@ -142,7 +142,6 @@ fn kept_open_graphs_lock_other_sessions_and_save_on_shutdown() {
     assert_eq!(info(&client, "g").input_count, 1);
     let events = events.lock().unwrap();
     assert!(events.iter().any(|e| matches!(e, Event::GraphChanged { new_inputs, .. } if new_inputs == &[0])));
-    assert!(events.iter().any(|e| matches!(e, Event::ReadProgress { chars: 6, total: 6, .. })));
     assert!(events.iter().any(|e| matches!(e, Event::Saved { .. })));
 }
 

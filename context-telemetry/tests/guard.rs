@@ -15,8 +15,8 @@ fn is_legacy(member: &str) -> bool {
 }
 
 /// `path` (relative to the workspace) and a fragment of the line that may
-/// use a builder. One site is allowed, until C1 removes it.
-const ALLOWED: [(&str, &str); 1] = [("context-daemon/src/ops/read.rs", "registry().with(SinkLayer")]; // until C1
+/// use a builder.
+const ALLOWED: [(&str, &str); 0] = [];
 
 const BUILDERS: [&str; 7] = [
     "tracing_subscriber::fmt(",
