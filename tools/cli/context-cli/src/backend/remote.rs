@@ -4,11 +4,7 @@ use context_api::{
     Request,
     Response,
     client::RemoteBackend,
-    plan_read,
-    types::{
-        Input,
-        Split,
-    },
+    types::Input,
     unique_request_id,
 };
 
@@ -21,7 +17,7 @@ use crate::progress::ProgressDisplay;
 /// else through `/v1/execute`.
 ///
 /// With a `display`, a mutating command runs under a fresh request id
-/// whose progress and wait events are shown; a failed event subscription
+/// whose `progress` events are shown; a failed event subscription
 /// is reported in `warnings` (the command still runs). The response
 /// carries the caller's id.
 pub fn execute_remote(
@@ -31,15 +27,6 @@ pub fn execute_remote(
     warnings: &mut Vec<String>,
 ) -> Response {
     execute_remote_with(remote, request, STREAM_THRESHOLD, display, warnings)
-}
-
-/// The text inputs and split of a reading command.
-pub(crate) fn read_inputs(command: &Command) -> Option<(&[Input], Split)> {
-    match command {
-        Command::Read { inputs, split, .. } | Command::Create { inputs, split, .. } =>
-            Some((inputs, *split)),
-        _ => None,
-    }
 }
 
 /// Whether `command` is a `read` of texts larger than `threshold` bytes
@@ -92,9 +79,6 @@ pub(super) fn execute_remote_with(
     ) else {
         return send(remote, request, threshold);
     };
-    let plan = read_inputs(&request.command)
-        .and_then(|(inputs, split)| plan_read(inputs, split))
-        .unwrap_or_default();
     let graph = graph.to_string();
     let Request { id, command } = request;
     let wire = unique_request_id();
@@ -112,9 +96,6 @@ pub(super) fn execute_remote_with(
         threshold,
     );
     drop(watcher);
-    if response.is_ok() {
-        display.reconcile(plan.len(), plan.total_chars());
-    }
     response.id = id;
     response
 }

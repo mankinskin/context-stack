@@ -76,6 +76,16 @@ writer ends, `progress` strictly increases, `total ≥ progress`); MCP and
 CLI produce the same text for one event; `ProgressView::at(t + 3s)` shows
 3 s less remaining.
 
+As built: every client shows `display::progress_text(&ProgressView, now)`
+(the CLI's line is the spinner and that text; MCP's `message` is that text,
+`progress` the elapsed seconds, `total` elapsed plus remaining). The daemon
+sends a request's `progress` only to its tenant's channel, so a one-shot CLI
+command that shows progress registers as a tenant for its mutating request
+(`Lifetime::LongLived`, closed after it; not on the `--server` route, where no progress is shown). Off a terminal the CLI prints only
+`starting` and `blocked` lines (once per phase and blocking reason); other
+phases are drawn on a terminal only for large reads. `connect`'s `starting`
+event counts down from a 5 s default estimate; `connected()` ends it.
+
 ## 4. Removals (E3, was 5.3)
 
 Removed, with a grep test that the names are gone:

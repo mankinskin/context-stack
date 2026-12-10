@@ -28,7 +28,7 @@ async fn read_progress_notifications() {
         assert!(!err, "{graph}: {read}");
         let read: Value = serde_json::from_str(&read).unwrap();
         assert_eq!(read["ok"]["read"]["inputs"][0]["chars"], chars);
-        assert_progress(&handler.settled(&token).await, chars);
+        assert_progress(&handler.settled(&token).await);
     }
 
     // A tiny input still returns (and reports at least its saving).
@@ -39,7 +39,7 @@ async fn read_progress_notifications() {
     )
     .await;
     assert!(!err, "{read}");
-    assert_progress(&handler.settled(&token).await, 2);
+    assert_progress(&handler.settled(&token).await);
 
     // context_execute observes reads and keeps the caller's id.
     let (read, err, token) = call_with_progress(
@@ -50,7 +50,7 @@ async fn read_progress_notifications() {
     .await;
     assert!(!err, "{read}");
     assert!(read.starts_with(r#"{"id":9,"#), "{read}");
-    assert_progress(&handler.settled(&token).await, 2);
+    assert_progress(&handler.settled(&token).await);
 
     client.cancel().await.unwrap();
 }

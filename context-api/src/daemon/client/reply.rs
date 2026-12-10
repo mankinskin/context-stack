@@ -121,6 +121,21 @@ impl RemoteBackend {
         error.hints.splice(0..0, hints);
     }
 
+    /// Adds the `--token` hint to the rejection of a missing or invalid
+    /// bearer token (status 401).
+    pub(super) fn token_hint(
+        &self,
+        status: u16,
+        error: &mut ErrorResponse,
+    ) {
+        if status == 401 && error.hint.is_none() {
+            error.hint = Some(format!(
+                "the server {} requires a bearer token: pass --token or set CONTEXT_TOKEN",
+                self.url
+            ));
+        }
+    }
+
     /// Decode a reply: a `Response` body for any status; transport errors
     /// and foreign bodies become `Io` errors naming the URL.
     pub(super) fn reply(
@@ -136,12 +151,7 @@ impl RemoteBackend {
         match serde_json::from_str::<Response>(&body) {
             Ok(mut response) => {
                 if let Outcome::Error(error) = &mut response.outcome {
-                    if status == 401 && error.hint.is_none() {
-                        error.hint = Some(format!(
-                            "the server {} requires a bearer token: pass --token or set CONTEXT_TOKEN",
-                            self.url
-                        ));
-                    }
+                    self.token_hint(status, error);
                     self.explain(error);
                 }
                 response.id = response.id.or(id);

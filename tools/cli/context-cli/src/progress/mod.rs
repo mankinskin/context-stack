@@ -1,12 +1,11 @@
 //! The stderr feedback of a command, shared by one-shot commands and the
-//! shell: the progress line of large reads (a [`ProgressTracker`] fed by
-//! `ReadProgress` events) and the wait line of a request queued behind a
-//! lock (`wait` events, with or without an estimate). On a terminal a
-//! ticker thread redraws one line every [`TICK`], so elapsed time and
-//! spinner advance during long steps; otherwise each new wait is printed
-//! as a line of its own and progress is not shown.
+//! shell: the text of the daemon's last `progress` event ([`ProgressView`],
+//! counted down by the client's clock only). On a terminal a ticker thread
+//! redraws one line every [`TICK`], so the time left and the spinner
+//! advance between events (a request that is not blocked is shown only for
+//! large reads); otherwise a request that is blocked or waits for the
+//! daemon prints one line per blocking reason.
 
-mod line;
 #[cfg(test)]
 mod tests;
 
@@ -16,6 +15,10 @@ use std::{
         Arc,
         Condvar,
         Mutex,
+        atomic::{
+            AtomicBool,
+            Ordering,
+        },
     },
     thread::JoinHandle,
     time::{
@@ -27,15 +30,13 @@ use std::{
 use context_api::{
     Event,
     EventSink,
-    ProgressTracker,
-    ReadPlan,
+    ProgressView,
+    WaitHolder,
+    WaitReason,
+    display::progress_text,
+    event::ProgressPhase,
     util::sync::lock,
-    wait_text,
 };
-
-use self::line::render_line;
-#[cfg(test)]
-use context_api::ProgressSnapshot;
 
 /// Read inputs of at least this many bytes (all inputs together) show
 /// progress.
@@ -59,18 +60,17 @@ pub fn enabled(
 }
 
 /// The feedback of one command on stderr: redrawn in place on a terminal
-/// (the progress line only if `reading`), else waits as lines; nothing when
-/// `quiet`.
+/// (a request that is not blocked only if `reading`), else blocked and
+/// starting phases as lines; nothing when `quiet`.
 pub fn display(
     quiet: bool,
-    plan: Option<ReadPlan>,
     reading: bool,
 ) -> Option<ProgressDisplay> {
     use std::io::IsTerminal;
     if quiet {
         None
     } else if std::io::stderr().is_terminal() {
-        Some(ProgressDisplay::live(plan, reading, Box::new(std::io::stderr()), terminal_width()))
+        Some(ProgressDisplay::live(reading, Box::new(std::io::stderr()), terminal_width()))
     } else {
         Some(ProgressDisplay::lines(Box::new(std::io::stderr())))
     }
@@ -111,158 +111,151 @@ pub fn terminal_width() -> usize {
 
 type Output = Arc<Mutex<Box<dyn Write + Send>>>;
 
-/// What the display shows besides read progress.
+/// What makes a new line in line mode: the phase and the blocking reason
+/// with its holder (not the position or the countdown).
+type LineKey = (ProgressPhase, Option<(WaitReason, Option<WaitHolder>)>);
+
 #[derive(Default)]
-struct WaitState {
-    /// The current wait, drawn instead of the progress line.
-    current: Option<String>,
-    /// The last wait printed as a line (line mode), without its estimate's
-    /// value: an estimate counting down is not a new wait.
-    printed: Option<String>,
+struct Shown {
+    view: Option<ProgressView>,
+    /// The last line printed in line mode.
+    printed: Option<LineKey>,
 }
 
-/// The progress and wait line of one command, until
-/// [`ProgressDisplay::finish`].
+fn line_key(view: &ProgressView) -> LineKey {
+    (
+        view.phase,
+        view.blocked
+            .as_ref()
+            .map(|blocked| (blocked.reason, blocked.holder.clone())),
+    )
+}
+
+/// The progress line of one command, until [`ProgressDisplay::finish`].
 pub struct ProgressDisplay {
-    tracker: Arc<Mutex<ProgressTracker>>,
+    shown: Arc<Mutex<Shown>>,
     out: Output,
     stop: Arc<(Mutex<bool>, Condvar)>,
     ticker: Option<JoinHandle<()>>,
-    wait: Arc<Mutex<WaitState>>,
-    /// Redrawn in place (a terminal); else waits are printed as lines.
+    /// Redrawn in place (a terminal); else phase changes are printed as
+    /// lines.
     live: bool,
     /// Something was drawn in place, so the line is cleared at the end.
-    drawn: Arc<std::sync::atomic::AtomicBool>,
+    drawn: Arc<AtomicBool>,
 }
 
 impl ProgressDisplay {
-    /// Start drawing to `out` (stderr) at `width` columns; `plan` gives
-    /// labels and totals before the first event.
+    /// Start drawing to `out` (stderr) at `width` columns.
     #[cfg(test)]
     pub fn start(
-        plan: Option<ReadPlan>,
         out: Box<dyn Write + Send>,
         width: usize,
     ) -> Self {
-        Self::live(plan, true, out, width)
+        Self::live(true, out, width)
     }
 
-    /// Redraw in place: the wait line while a request waits, else the
-    /// progress line if `reading`, else nothing.
+    /// Redraw in place: the last `progress` event while the request is
+    /// blocked or the daemon starts, and in any phase if `reading`.
     pub fn live(
-        plan: Option<ReadPlan>,
         reading: bool,
         out: Box<dyn Write + Send>,
         width: usize,
     ) -> Self {
-        let mut display = Self::new(plan, out, true);
-        let ticker = {
-            let (tracker, out, stop) = (display.tracker.clone(), display.out.clone(), display.stop.clone());
-            let (wait, drawn) = (display.wait.clone(), display.drawn.clone());
-            std::thread::spawn(move || {
-                let (stopped, wake) = &*stop;
-                let mut frame = 0;
-                let mut stopped = lock(stopped);
-                while !*stopped {
-                    let spinner = SPINNER[frame % SPINNER.len()];
-                    let waiting = lock(&wait).current.clone();
-                    let line = match waiting {
-                        Some(wait) => Some(format!("{spinner} {wait}").chars().take(width).collect()),
-                        None if reading => {
-                            let snapshot = lock(&tracker).snapshot(Instant::now());
-                            Some(render_line(&snapshot, spinner, width))
-                        },
-                        None => None,
-                    };
-                    let mut out = lock(&out);
-                    match line {
-                        Some(line) => {
-                            let _ = write!(out, "{CLEAR}{line}");
-                            drawn.store(true, std::sync::atomic::Ordering::SeqCst);
-                        },
-                        None if drawn.load(std::sync::atomic::Ordering::SeqCst) => {
-                            let _ = write!(out, "{CLEAR}");
-                        },
-                        None => {},
-                    }
-                    let _ = out.flush();
-                    drop(out);
-                    frame += 1;
-                    stopped = wake
-                        .wait_timeout(stopped, TICK)
-                        .unwrap_or_else(|e| e.into_inner())
-                        .0;
+        let mut display = Self::new(out, true);
+        let (shown, out, stop, drawn) = (
+            display.shown.clone(),
+            display.out.clone(),
+            display.stop.clone(),
+            display.drawn.clone(),
+        );
+        display.ticker = Some(std::thread::spawn(move || {
+            let (stopped, wake) = &*stop;
+            let mut frame = 0;
+            let mut stopped = lock(stopped);
+            while !*stopped {
+                let spinner = SPINNER[frame % SPINNER.len()];
+                let view = lock(&shown).view.clone().filter(|view| {
+                    reading || matches!(view.phase, ProgressPhase::Blocked | ProgressPhase::Starting)
+                });
+                let mut out = lock(&out);
+                match view {
+                    Some(view) => {
+                        let text = progress_text(&view, Instant::now());
+                        let line: String = format!("{spinner} {text}").chars().take(width).collect();
+                        let _ = write!(out, "{CLEAR}{line}");
+                        drawn.store(true, Ordering::SeqCst);
+                    },
+                    None if drawn.load(Ordering::SeqCst) => {
+                        let _ = write!(out, "{CLEAR}");
+                    },
+                    None => {},
                 }
-            })
-        };
-        display.ticker = Some(ticker);
+                let _ = out.flush();
+                drop(out);
+                frame += 1;
+                stopped = wake
+                    .wait_timeout(stopped, TICK)
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0;
+            }
+        }));
         display
     }
 
-    /// Print each new wait as a line of its own (not a terminal); progress
-    /// is not shown.
+    /// Print each `starting` or blocking reason as a line of its own (not a
+    /// terminal); other phases are not shown.
     pub fn lines(out: Box<dyn Write + Send>) -> Self {
-        Self::new(None, out, false)
+        Self::new(out, false)
     }
 
     fn new(
-        plan: Option<ReadPlan>,
         out: Box<dyn Write + Send>,
         live: bool,
     ) -> Self {
-        let tracker = ProgressTracker::new(Instant::now());
         Self {
-            tracker: Arc::new(Mutex::new(match plan {
-                Some(plan) => tracker.with_plan(plan),
-                None => tracker,
-            })),
+            shown: Default::default(),
             out: Arc::new(Mutex::new(out)),
             stop: Arc::new((Mutex::new(false), Condvar::new())),
             ticker: None,
-            wait: Default::default(),
             live,
             drawn: Default::default(),
         }
     }
 
-    /// A sink folding the events of the observed request into the line.
+    /// A sink showing the `progress` events of the observed request.
     pub fn sink(&self) -> EventSink {
-        let tracker = self.tracker.clone();
-        let (wait, out, live) = (self.wait.clone(), self.out.clone(), self.live);
-        Arc::new(move |event: &Event| match event {
-            Event::Wait { .. } => {
-                let text = wait_text(event);
-                let key = wait_text(&without_eta_value(event));
-                let mut wait = lock(&wait);
-                if !live && text.is_some() && wait.printed != key {
-                    let mut out = lock(&out);
-                    let _ = writeln!(out, "{}", text.as_deref().unwrap_or_default());
-                    let _ = out.flush();
-                    wait.printed = key;
-                }
-                wait.current = text;
-            },
-            Event::WaitEnd { .. } => {
-                let mut wait = lock(&wait);
-                wait.current = None;
-                wait.printed = None;
-            },
-            _ => lock(&tracker).update(event, Instant::now()),
+        let (shown, out, live) = (self.shown.clone(), self.out.clone(), self.live);
+        Arc::new(move |event: &Event| {
+            let now = Instant::now();
+            let Some(view) = ProgressView::new(event, now) else {
+                return;
+            };
+            let mut shown = lock(&shown);
+            let key = line_key(&view);
+            if !live
+                && shown.printed.as_ref() != Some(&key)
+                && matches!(view.phase, ProgressPhase::Blocked | ProgressPhase::Starting)
+            {
+                let mut out = lock(&out);
+                let _ = writeln!(out, "{}", progress_text(&view, now));
+                let _ = out.flush();
+            }
+            shown.printed = Some(key);
+            shown.view = Some(view);
         })
     }
 
-    /// `done_items` items with `done_chars` chars are complete.
-    pub fn reconcile(
-        &self,
-        done_items: usize,
-        done_chars: usize,
-    ) {
-        lock(&self.tracker).reconcile(done_items, done_chars, Instant::now());
+    /// The daemon is reached: drop the `starting` line (no event ends it).
+    pub fn connected(&self) {
+        let mut shown = lock(&self.shown);
+        if shown.view.as_ref().is_some_and(|view| view.phase == ProgressPhase::Starting) {
+            shown.view = None;
+        }
     }
 
     #[cfg(test)]
-    pub(crate) fn snapshot(&self) -> ProgressSnapshot {
-        lock(&self.tracker).snapshot(Instant::now())
+    pub(crate) fn view(&self) -> Option<ProgressView> {
+        lock(&self.shown).view.clone()
     }
 
     fn stop(&mut self) {
@@ -272,7 +265,7 @@ impl ProgressDisplay {
         *lock(&self.stop.0) = true;
         self.stop.1.notify_all();
         let _ = ticker.join();
-        if self.drawn.load(std::sync::atomic::Ordering::SeqCst) {
+        if self.drawn.load(Ordering::SeqCst) {
             let mut out = lock(&self.out);
             let _ = write!(out, "{CLEAR}");
             let _ = out.flush();
@@ -289,14 +282,4 @@ impl Drop for ProgressDisplay {
     fn drop(&mut self) {
         self.stop();
     }
-}
-
-/// `event` with any estimate set to zero: equal for waits that differ only
-/// in the estimate's value.
-fn without_eta_value(event: &Event) -> Event {
-    let mut event = event.clone();
-    if let Event::Wait { eta_ms, .. } = &mut event {
-        *eta_ms = eta_ms.map(|_| 0);
-    }
-    event
 }

@@ -362,6 +362,22 @@ fn shell_events() {
     assert!(shell.wait().unwrap().success());
 }
 
+/// A mutating command shows progress, but a wrong token still gets the
+/// hint (no per-command registration on a server).
+#[test]
+fn a_mutating_command_with_a_wrong_token_gets_the_hint() {
+    let store = Store::new();
+    store.cmd().args(["create", "g", "abc"]).assert().success();
+    let server = ServerProcess::start(store.path(), &["g", "--token", "secret"]);
+    store
+        .cmd()
+        .args(["--server", &server.url, "--token", "wrong", "read", "g", "-t", "xyz"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("missing or invalid bearer token"))
+        .stderr(predicate::str::contains("--token"));
+}
+
 #[test]
 fn token() {
     let store = Store::new();

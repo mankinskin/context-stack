@@ -8,9 +8,9 @@ use context_api::{
     Event,
     Request,
     Response,
+    TenantKind,
     Topic,
     client::RemoteBackend,
-    plan_read,
     testing::{
         HttpServer,
         built_host,
@@ -178,6 +178,7 @@ fn a_large_read_is_one_request() {
 fn a_framed_read_shows_one_progress_stream() {
     let dir = private_tempdir();
     let (server, remote) = serve(&dir.path().join("remote"));
+    remote.register_lazily("test", TenantKind::Cli);
     // Texts long enough that the start event arrives before the response
     // (events in flight at the response are dropped).
     let inputs = vec![
@@ -187,9 +188,8 @@ fn a_framed_read_shows_one_progress_stream() {
         text(&long(4, 40), "c"),
         text(&long(5, 300), "big2"),
     ];
-    let plan = plan_read(&inputs, Split::Lines).unwrap();
     for caller in [Some(7), None] {
-        let display = ProgressDisplay::start(Some(plan.clone()), Box::new(std::io::sink()), 80);
+        let display = ProgressDisplay::start(Box::new(std::io::sink()), 80);
         let mut warnings = Vec::new();
         let request = Request {
             id: caller,
@@ -199,9 +199,9 @@ fn a_framed_read_shows_one_progress_stream() {
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(response.id, caller);
         assert!(response.is_ok(), "{response:?}");
-        let snapshot = display.snapshot();
-        assert_eq!(snapshot.done, plan.total_chars());
-        assert_eq!(snapshot.inputs, plan.len());
+        let view = display.view().expect("a progress event of the request");
+        assert_eq!(view.graph, "g");
+        assert_ne!(view.request_id, caller);
         display.finish();
     }
 
@@ -234,6 +234,7 @@ fn observed_remote_requests_get_fresh_ids() {
 
     let dir = private_tempdir();
     let (server, remote) = serve(&dir.path().join("store"));
+    remote.register_lazily("test", TenantKind::Cli);
 
     let observe = |id: Option<u64>, graph: &str, label: &str, create: bool| {
         let events = Arc::new(Mutex::new(Vec::<Event>::new()));
@@ -266,8 +267,7 @@ fn observed_remote_requests_get_fresh_ids() {
     };
 
     let request_of = |event: &Event| match event {
-        Event::ReadProgress { request, label, .. } =>
-            (request.unwrap(), label.clone().unwrap()),
+        Event::Progress { request_id, graph, .. } => (request_id.unwrap(), graph.clone()),
         other => panic!("{other:?}"),
     };
     let ((first, first_events), (second, second_events)) =
@@ -281,8 +281,8 @@ fn observed_remote_requests_get_fresh_ids() {
     assert!(!first_events.is_empty() && !second_events.is_empty());
     let first_ids: Vec<_> = first_events.iter().map(request_of).collect();
     let second_ids: Vec<_> = second_events.iter().map(request_of).collect();
-    assert!(first_ids.iter().all(|(id, label)| *id == first_ids[0].0 && label == "first"));
-    assert!(second_ids.iter().all(|(id, label)| *id == second_ids[0].0 && label == "second"));
+    assert!(first_ids.iter().all(|(id, graph)| *id == first_ids[0].0 && graph == "g"));
+    assert!(second_ids.iter().all(|(id, graph)| *id == second_ids[0].0 && graph == "h"));
     assert!(first_ids[0].0 != 7 && first_ids[0].0 != second_ids[0].0);
 
     let (response, _) = observe(None, "g", "third", false);
@@ -292,7 +292,7 @@ fn observed_remote_requests_get_fresh_ids() {
         let (response, events) = observe(id, "missing", "x", false);
         assert!(!response.is_ok());
         assert_eq!(response.id, id);
-        assert!(events.is_empty());
+        assert!(events.iter().all(|event| event.graph() == Some("missing")));
     }
 
     server.stop();

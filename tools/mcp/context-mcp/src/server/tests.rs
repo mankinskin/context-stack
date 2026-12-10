@@ -9,14 +9,21 @@ use std::{
 };
 
 use context_api::{
+    Backend,
     Command,
+    CommandResult,
     ErrorKind,
-    Eta,
+    Event,
+    EventSink,
     Outcome,
-    ProgressPhase,
-    ProgressSnapshot,
     Request,
     Response,
+    WaitHolder,
+    WaitReason,
+    event::{
+        Blocked,
+        ProgressPhase,
+    },
     types::SavePolicy,
 };
 use rmcp::model::{
@@ -28,11 +35,7 @@ use super::{
     ContextServer,
     SharedBackend,
     files::text_inputs,
-    progress::{
-        notification,
-        observe,
-        progress_message,
-    },
+    progress::observe,
     results::error_text,
 };
 use crate::McpConfig;
@@ -57,7 +60,6 @@ async fn observe_forwards_progress_before_returning() {
     let host = context_daemon::Host::new(config, context_daemon::HostConfig::this_process());
     let backend: SharedBackend = Arc::new(host.backend(context_daemon::Caller::Anonymous));
     let text = "the quick brown fox jumps over the lazy dog. ".repeat(100);
-    let chars = text.chars().count();
     let sent = Arc::new(Mutex::new(Vec::new()));
     let recorder = sent.clone();
     let token = ProgressToken(NumberOrString::Number(7));
@@ -88,9 +90,8 @@ async fn observe_forwards_progress_before_returning() {
     }
     let last = sent.last().unwrap();
     assert_eq!(last.progress_token, token);
-    assert_eq!(last.total, Some((chars + 1) as f64));
-    assert_eq!(last.progress, (chars + 1) as f64);
-    assert_eq!(last.message.as_deref(), Some("saving graph"));
+    assert!(last.total.unwrap() >= last.progress, "{last:?}");
+    assert!(last.message.as_deref().is_some_and(|message| message.contains(" g")), "{last:?}");
 }
 
 /// A tool-specific hint replaces `hints[0]` (and `hint` is left out of
@@ -133,34 +134,114 @@ fn a_rewritten_hint_is_not_repeated_beside_hints() {
     assert!(error.get("hints").is_none(), "{error}");
 }
 
-#[test]
-fn messages() {
-    let mut snapshot = ProgressSnapshot {
-        phase: ProgressPhase::Reading,
-        input: Some(1),
-        inputs: 5,
-        label: Some("chapter-02.txt".into()),
-        done: 10,
-        total: 100,
-        elapsed: Duration::from_secs(3),
-        eta: Eta::Remaining(Duration::from_secs(250)),
+/// Plays `events` (with a pause after each) as the progress of one request.
+struct Scripted(Vec<Event>);
+
+impl Backend for Scripted {
+    fn execute(
+        &self,
+        _request: Request,
+    ) -> Response {
+        Response::from_result(None, Ok(CommandResult::Deleted { graph: "g".into() }))
+    }
+
+    fn execute_observed(
+        &self,
+        request: Request,
+        on_event: EventSink,
+    ) -> Response {
+        for event in &self.0 {
+            on_event(event);
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        self.execute(request)
+    }
+}
+
+fn progress(
+    phase: ProgressPhase,
+    elapsed_ms: u64,
+    remaining_ms: u64,
+    blocked: Option<Blocked>,
+) -> Event {
+    Event::Progress {
+        request_id: Some(1),
+        graph: "g".into(),
+        phase,
+        elapsed_ms,
+        remaining_ms,
+        amount: None,
+        item: None,
+        blocked,
+    }
+}
+
+/// A read queued behind a writer reports `blocked` until the writer ends;
+/// `progress` strictly increases (even for events with the same elapsed
+/// time) and `total` is never below it.
+#[tokio::test]
+async fn a_blocked_read_says_blocked_until_the_writer_ends() {
+    let holder = WaitHolder {
+        tenant: Some("chat-2".into()),
+        ..WaitHolder::default()
     };
-    assert_eq!(
-        progress_message(&snapshot),
-        "input 2/5 chapter-02.txt · ETA 4m 10s"
-    );
-    snapshot.inputs = 1;
-    snapshot.eta = Eta::Estimating;
-    assert_eq!(
-        progress_message(&snapshot),
-        "input chapter-02.txt · ETA estimating…"
-    );
-    snapshot.eta = Eta::Stalled;
-    assert_eq!(progress_message(&snapshot), "input chapter-02.txt · ETA ?");
-    let token = ProgressToken(NumberOrString::Number(1));
-    assert!(notification(&snapshot, &token, Some(10.0), 0.0).is_none());
-    snapshot.phase = ProgressPhase::Saving;
-    let saving = notification(&snapshot, &token, Some(10.0), 0.0).unwrap();
-    assert_eq!((saving.progress, saving.total), (101.0, Some(101.0)));
-    assert_eq!(saving.message.as_deref(), Some("saving graph"));
+    let blocked = |position| Blocked {
+        reason: WaitReason::WriterQueue,
+        holder: Some(holder.clone()),
+        position,
+    };
+    let events = vec![
+        progress(ProgressPhase::Blocked, 1_000, 40_500, Some(blocked(1))),
+        progress(ProgressPhase::Blocked, 1_000, 40_500, Some(blocked(1))),
+        progress(ProgressPhase::Blocked, 2_000, 30_500, Some(blocked(0))),
+        progress(ProgressPhase::Running, 3_000, 20_500, None),
+    ];
+    let backend: SharedBackend = Arc::new(Scripted(events));
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let recorder = sent.clone();
+    let token = ProgressToken(NumberOrString::Number(7));
+    let response = observe(backend, read("x"), token.clone(), Duration::from_millis(5), move |param| {
+        recorder.lock().unwrap().push(param);
+        async {}
+    })
+    .await;
+    assert!(response.is_ok(), "{response:?}");
+    let sent = sent.lock().unwrap();
+    let messages: Vec<_> = sent.iter().map(|param| param.message.clone().unwrap()).collect();
+    assert_eq!(messages.len(), 4, "{messages:?}");
+    for message in &messages[..3] {
+        assert!(message.starts_with("blocked on g: write by client:chat-2"), "{message}");
+    }
+    assert!(messages[3].starts_with("running on g"), "{messages:?}");
+    assert!(sent.iter().all(|param| param.progress_token == token));
+    for pair in sent.windows(2) {
+        assert!(pair[0].progress < pair[1].progress, "{sent:?}");
+    }
+    for param in sent.iter() {
+        assert!(param.total.unwrap() >= param.progress, "{param:?}");
+    }
+    assert!(sent[0].progress >= 1.0 && sent[0].total.unwrap() >= 41.5, "{:?}", sent[0]);
+}
+
+/// The message is the text the CLI draws for the event (`progress_text`).
+#[test]
+fn the_message_is_the_text_of_the_event() {
+    let now = std::time::Instant::now();
+    let holder = WaitHolder {
+        tenant: Some("chat-2".into()),
+        ..WaitHolder::default()
+    };
+    let blocked = Blocked {
+        reason: WaitReason::WriterQueue,
+        holder: Some(holder),
+        position: 1,
+    };
+    let event = progress(ProgressPhase::Blocked, 0, 41_500, Some(blocked));
+    let view = context_api::ProgressView::new(&event, now).unwrap();
+    let param = super::progress::notification(&view, &ProgressToken(NumberOrString::Number(1)), None, now);
+    assert_eq!(param.message.unwrap(), "blocked on g: write by client:chat-2 · 1 ahead · 41s left");
+    // Events with the same elapsed time still increase `progress`.
+    let again = super::progress::notification(&view, &ProgressToken(NumberOrString::Number(1)), Some(0.0), now);
+    let next = super::progress::notification(&view, &ProgressToken(NumberOrString::Number(1)), Some(again.progress), now);
+    assert!(next.progress > again.progress && next.total.unwrap() >= next.progress);
 }

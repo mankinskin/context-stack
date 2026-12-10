@@ -92,7 +92,7 @@ fn connect(
     let mut options = backend::connect_options(cli, Lifetime::OneShot, TenantKind::Cli);
     options.server = None;
     options.daemon = mode;
-    let display = progress::display(cli.quiet, None, false);
+    let display = progress::display(cli.quiet, false);
     options.events = display.as_ref().map(progress::ProgressDisplay::sink);
     configure(&mut options);
     let connected = context_api::connect(options);

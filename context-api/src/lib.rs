@@ -100,6 +100,7 @@ pub use self::{
         ProgressPhase,
         ProgressSnapshot,
         ProgressTracker,
+        ProgressView,
         ReadPlan,
         holder_text,
         plan_read,

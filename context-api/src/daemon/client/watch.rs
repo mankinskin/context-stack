@@ -74,9 +74,10 @@ impl RemoteBackend {
         Ok(EventWatcher::spawn(self.events()?, on_event))
     }
 
-    /// Watch the `progress`, `read_progress`, `wait` and `wait_end` events of `graph`
-    /// tagged with request `id` (untagged events and those of other
-    /// requests are dropped).
+    /// Watch the `progress` events of `graph` tagged with request `id`
+    /// (untagged events and those of other requests are dropped). The
+    /// daemon sends them to the owner's event channel, so the client must be
+    /// a registered tenant.
     pub fn watch_request(
         &self,
         graph: &str,
@@ -84,16 +85,10 @@ impl RemoteBackend {
         mut on_event: impl FnMut(Event) + Send + 'static,
     ) -> Result<EventWatcher, ErrorResponse> {
         let expected = graph.to_owned();
-        self.watch(graph, &[Topic::ReadProgress, Topic::Wait], move |event| {
-            let request = match &event {
-                Event::ReadProgress { request, .. } => *request,
-                Event::Progress { request_id, .. }
-                | Event::Wait { request_id, .. }
-                | Event::WaitEnd { request_id, .. } =>
-                    *request_id,
-                _ => None,
-            };
-            if request == Some(id) && event.graph() == Some(expected.as_str()) {
+        self.watch(graph, &[Topic::Progress], move |event| {
+            if matches!(&event, Event::Progress { request_id, .. } if *request_id == Some(id))
+                && event.graph() == Some(expected.as_str())
+            {
                 on_event(event);
             }
         })

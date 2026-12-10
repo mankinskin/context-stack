@@ -4,9 +4,12 @@ use clap::{
     CommandFactory,
     FromArgMatches,
 };
-use context_api::types::{
-    Input,
-    Split,
+use context_api::{
+    Command,
+    types::{
+        Input,
+        Split,
+    },
 };
 
 use super::{

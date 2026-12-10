@@ -90,7 +90,7 @@ impl Shell {
             .is_mutation()
             .then(|| prepared.command.graph().map(str::to_string))
             .flatten();
-        let display = crate::run::start_display(&prepared.command, prepared.input_bytes, self.quiet);
+        let display = crate::run::start_display(prepared.input_bytes, self.quiet);
         self.relay.set(display.as_ref().map(ProgressDisplay::sink));
         let request = Request::new(prepared.command);
         let response = match &self.mode {
@@ -296,7 +296,7 @@ impl Shell {
         &mut self,
         options: ConnectOptions,
     ) -> Result<(), CliError> {
-        let display = progress::display(self.quiet, None, false);
+        let display = progress::display(self.quiet, false);
         self.relay.set(display.as_ref().map(ProgressDisplay::sink));
         let connected = context_api::connect(options.clone()).and_then(|connection| {
             if matches!(connection.route(), Route::Server { .. }) {

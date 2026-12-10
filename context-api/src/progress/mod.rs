@@ -6,6 +6,7 @@
 mod estimate;
 mod text;
 mod tracker;
+mod view;
 #[cfg(test)]
 mod tests;
 
@@ -13,6 +14,7 @@ pub use text::{
     holder_text,
     wait_text,
 };
+pub use view::ProgressView;
 
 use std::{
     collections::VecDeque,

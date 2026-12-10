@@ -11,7 +11,6 @@ use clap::{
     parser::ValueSource,
 };
 use context_api::{
-    Command,
     Connection,
     Lifetime,
     Outcome,
@@ -56,20 +55,13 @@ pub(crate) fn on_command_line(
 }
 
 /// The feedback of a command on stderr: the progress line of a large read
-/// (on a terminal) and its waits.
+/// (on a terminal) and the line of a request that is blocked.
 pub(crate) fn start_display(
-    command: &Command,
     input_bytes: usize,
     quiet: bool,
 ) -> Option<ProgressDisplay> {
     let reading = progress::enabled(quiet, input_bytes, std::io::stderr().is_terminal());
-    let plan = reading
-        .then(|| {
-            backend::read_inputs(command)
-                .and_then(|(inputs, split)| context_api::plan_read(inputs, split))
-        })
-        .flatten();
-    progress::display(quiet, plan, reading)
+    progress::display(quiet, reading)
 }
 
 /// Run `request` on the connection with an optional progress and wait
@@ -81,6 +73,9 @@ pub(crate) fn execute(
     quiet: bool,
 ) -> Response {
     let mut warnings = Vec::new();
+    if let Some(display) = display {
+        display.connected();
+    }
     let response = backend::execute_remote(connection.remote(), request, display, &mut warnings);
     if !quiet {
         for warning in warnings {
@@ -121,8 +116,14 @@ pub(crate) fn run(
         Ok(prepared) => prepared,
         Err(err) => return report_error(&err.response, err.exit, format),
     };
-    let display = start_display(&prepared.command, prepared.input_bytes, cli.quiet);
+    let display = start_display(prepared.input_bytes, cli.quiet);
     let mut options = backend::connect_options(cli, Lifetime::OneShot, TenantKind::Cli);
+    // The daemon sends a request's progress only to its tenant's channel; a
+    // server is not asked to register a tenant per command.
+    let on_server = options.server.as_deref().is_some_and(|url| !url.is_empty());
+    if display.is_some() && prepared.command.is_mutation() && !on_server {
+        options.lifetime = Lifetime::LongLived;
+    }
     options.events = display.as_ref().map(ProgressDisplay::sink);
     let connection = match context_api::connect(options) {
         Ok(connection) => connection,
@@ -135,6 +136,7 @@ pub(crate) fn run(
     if let Some(display) = display {
         display.finish();
     }
+    let _ = connection.close();
     print_notes(&connection, cli.quiet);
     finish(command.name(), response, &prepared.post, format)
 }

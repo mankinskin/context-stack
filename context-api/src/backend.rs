@@ -16,7 +16,7 @@ pub trait Backend: Send + Sync {
         request: Request,
     ) -> Response;
 
-    /// [`Self::execute`], sending the `ReadProgress` events of this request
+    /// [`Self::execute`], sending the `progress` events of this request
     /// (and only those) to `on_event`. The default sends none.
     fn execute_observed(
         &self,

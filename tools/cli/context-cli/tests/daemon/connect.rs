@@ -167,7 +167,7 @@ fn connect_fails_when_the_daemon_it_saw_stops_before_answering() {
     let mut stderr = BufReader::new(child.stderr.take().unwrap());
     let mut text = String::new();
     // The client waits for the socket: it has seen the lock held.
-    while !text.contains("waiting for the daemon") {
+    while !text.contains("starting the daemon") {
         assert!(stderr.read_line(&mut text).unwrap() > 0, "{text}");
     }
     drop(lock);

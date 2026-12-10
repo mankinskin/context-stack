@@ -42,7 +42,7 @@ use crate::{
     Event,
     EventSink,
     PROTOCOL_VERSION,
-    WaitReason,
+    event::ProgressPhase,
     client::{
         Health,
         RemoteBackend,
@@ -74,24 +74,25 @@ enum Probe {
     Stopped(Option<String>),
 }
 
-/// Reports a wait for the daemon (starting, or not answering yet) as
-/// `wait` events at most once per second, ended by `wait_end`.
+/// How long starting a daemon takes when nothing else is known.
+const START_ESTIMATE: Duration = Duration::from_secs(5);
+
+/// Reports waiting for the daemon (starting, or not answering yet) as
+/// `progress` events in phase `starting` at most once per second; the
+/// request's first event or its response ends the phase.
 struct StartWait {
     sink: Option<EventSink>,
-    deadline: Instant,
-    since: u64,
+    started: Instant,
     last: Option<Instant>,
 }
 
 impl StartWait {
     fn new(
         sink: Option<EventSink>,
-        deadline: Instant,
     ) -> Self {
         Self {
             sink,
-            deadline,
-            since: crate::util::time::unix_ms(),
+            started: Instant::now(),
             last: None,
         }
     }
@@ -105,30 +106,17 @@ impl StartWait {
             return;
         }
         self.last = Some(now);
-        sink(&Event::Wait {
+        let elapsed = now.duration_since(self.started);
+        sink(&Event::Progress {
             request_id: None,
             graph: String::new(),
-            reason: WaitReason::DaemonStart,
-            holder: None,
-            position: 0,
-            eta_ms: Some(self.deadline.saturating_duration_since(now).as_millis() as u64),
-            since: self.since,
+            phase: ProgressPhase::Starting,
+            elapsed_ms: elapsed.as_millis() as u64,
+            remaining_ms: START_ESTIMATE.saturating_sub(elapsed).as_millis() as u64,
+            amount: None,
+            item: None,
+            blocked: None,
         });
-    }
-
-    fn end(&self) {
-        if let (Some(sink), Some(_)) = (&self.sink, self.last) {
-            sink(&Event::WaitEnd {
-                request_id: None,
-                graph: String::new(),
-            });
-        }
-    }
-}
-
-impl Drop for StartWait {
-    fn drop(&mut self) {
-        self.end();
     }
 }
 
@@ -151,7 +139,7 @@ fn running(options: &ConnectOptions) -> io::Result<bool> {
 
 pub(super) fn route(options: ConnectOptions) -> Result<Connection, ErrorResponse> {
     let deadline = Instant::now() + options.start_timeout;
-    let mut wait = StartWait::new(options.events.clone(), deadline);
+    let mut wait = StartWait::new(options.events.clone());
     match probe(&options, deadline, &mut wait)? {
         Probe::Running(socket, health) => {
             tracing::debug!(
@@ -242,7 +230,7 @@ fn attach(
             );
             replace(&options, &remote, &daemon)?;
             let deadline = Instant::now() + options.start_timeout;
-            let mut wait = StartWait::new(options.events.clone(), deadline);
+            let mut wait = StartWait::new(options.events.clone());
             let (socket, health) = start(&options, deadline, &mut wait)?;
             drop(wait);
             return attach(options, socket, health, true);

@@ -123,6 +123,7 @@ impl RemoteBackend {
         let response = serde_json::from_str::<ControlResponse>(&body)
             .map_err(|err| self.foreign(status, &body, err))?;
         response.into_result().map_err(|mut err| {
+            self.token_hint(status, &mut err);
             self.explain(&mut err);
             err
         })

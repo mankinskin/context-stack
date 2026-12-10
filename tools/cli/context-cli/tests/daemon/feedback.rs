@@ -29,11 +29,11 @@ fn a_queued_read_prints_a_finite_initial_wait_estimate() {
     assert!(first.wait().unwrap().success());
     let stderr = stderr(&output);
     assert!(output.status.success(), "{stderr}");
-    let waits: Vec<&str> = stderr.lines().filter(|line| line.starts_with("waiting for g: write by")).collect();
+    let waits: Vec<&str> = stderr.lines().filter(|line| line.starts_with("blocked on g: write by")).collect();
     assert!(!waits.is_empty(), "a wait line: {stderr}");
-    assert!(waits[0].contains(" left), 1 ahead"), "initial wait estimate: {stderr}");
+    assert!(waits[0].contains(" · 1 ahead · "), "initial wait estimate: {stderr}");
     assert!(
-        waits.iter().all(|line| line.contains(" left), 1 ahead")),
+        waits.iter().all(|line| line.contains(" · 1 ahead · ")),
         "all displayed waits have estimates: {stderr}"
     );
 }

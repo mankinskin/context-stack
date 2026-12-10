@@ -3,7 +3,10 @@
 use std::time::Duration;
 
 use crate::{
-    control::WaitReason,
+    control::{
+        WaitHolder,
+        WaitReason,
+    },
     display::{
         holder::holder_text,
         time::duration_text,
@@ -29,21 +32,9 @@ pub fn wait_text(event: &Event) -> Option<String> {
     let eta = eta_ms
         .map(|ms| format!(" ({} left)", duration_text(Duration::from_millis(ms))))
         .unwrap_or_default();
-    let by = |prefix: &str| {
-        holder
-            .as_ref()
-            .map(|holder| format!(" {prefix} {}", holder_text(holder)))
-            .unwrap_or_default()
-    };
     let what = match reason {
         WaitReason::DaemonStart => return Some(format!("waiting for the daemon to start{eta}")),
-        WaitReason::WriterQueue => format!("write{}", by("by")),
-        WaitReason::ExclusiveLease => format!("exclusive lease{}", by("of")),
-        WaitReason::LeaseUpgrade => "running requests".into(),
-        WaitReason::Loading => "loading".into(),
-        WaitReason::Closing => "closing".into(),
-        WaitReason::FileLock => format!("file lock{}", by("held by")),
-        WaitReason::Unknown => "busy".into(),
+        _ => reason_text(*reason, holder.as_ref()),
     };
     let ahead = if *position > 0 {
         format!(", {position} ahead")
@@ -51,6 +42,27 @@ pub fn wait_text(event: &Event) -> Option<String> {
         String::new()
     };
     Some(format!("waiting for {graph}: {what}{eta}{ahead}"))
+}
+
+/// What a request is held up by: `write by mcp:chat-2`, `loading`.
+pub(crate) fn reason_text(
+    reason: WaitReason,
+    holder: Option<&WaitHolder>,
+) -> String {
+    let by = |prefix: &str| {
+        holder
+            .map(|holder| format!(" {prefix} {}", holder_text(holder)))
+            .unwrap_or_default()
+    };
+    match reason {
+        WaitReason::WriterQueue => format!("write{}", by("by")),
+        WaitReason::ExclusiveLease => format!("exclusive lease{}", by("of")),
+        WaitReason::LeaseUpgrade => "running requests".into(),
+        WaitReason::Loading => "loading".into(),
+        WaitReason::Closing => "closing".into(),
+        WaitReason::FileLock => format!("file lock{}", by("held by")),
+        WaitReason::DaemonStart | WaitReason::Unknown => "busy".into(),
+    }
 }
 
 #[cfg(test)]

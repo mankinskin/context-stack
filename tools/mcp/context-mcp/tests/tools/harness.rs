@@ -75,12 +75,9 @@ impl ProgressClient {
     }
 }
 
-/// Strictly increasing progress, `total` = chars + 1, ending with the saving
-/// notification.
-pub(crate) fn assert_progress(
-    received: &[ProgressNotificationParam],
-    chars: usize,
-) {
+/// Strictly increasing progress (elapsed seconds), `total` never below it,
+/// and the daemon's text of the request in every message.
+pub(crate) fn assert_progress(received: &[ProgressNotificationParam]) {
     assert!(!received.is_empty(), "no progress notifications");
     let mut progress: Vec<f64> =
         received.iter().map(|param| param.progress).collect();
@@ -88,16 +85,16 @@ pub(crate) fn assert_progress(
     progress.sort_by(f64::total_cmp);
     progress.dedup();
     assert_eq!(progress.len(), received.len(), "repeated progress: {received:?}");
-    let total = (chars + 1) as f64;
     for param in received {
-        assert_eq!(param.total, Some(total), "{param:?}");
+        assert!(param.total.unwrap() >= param.progress, "{param:?}");
+        let message = param.message.as_deref().unwrap_or_default();
+        assert!(
+            ["reading", "running on", "saving graph", "loading graph"]
+                .iter()
+                .any(|phase| message.starts_with(phase)),
+            "{param:?}"
+        );
     }
-    let saving = received
-        .iter()
-        .find(|param| param.progress == total)
-        .unwrap_or_else(|| panic!("no saving notification: {received:?}"));
-    assert_eq!(saving.message.as_deref(), Some("saving graph"));
-    assert_eq!(progress.last(), Some(&total));
 }
 
 /// Call a tool; the parsed JSON text and the `is_error` flag.

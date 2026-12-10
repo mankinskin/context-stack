@@ -16,7 +16,6 @@ use context_api::{
 
 pub(crate) use self::remote::{
     execute_remote,
-    read_inputs,
 };
 use crate::args::Cli;
 
