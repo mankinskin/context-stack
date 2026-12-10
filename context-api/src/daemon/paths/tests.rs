@@ -101,9 +101,21 @@ fn a_store_that_others_can_write_to_keeps_no_daemon_file() {
     assert_eq!(all[0].lock, outside.join(format!("{name}.lock")));
     assert_eq!(all[0].start_lock, outside.join(format!("{name}.start.lock")));
     assert_eq!(all[0].log, outside.join(format!("{name}.log")));
+    assert_eq!(
+        all[0].measurements_file,
+        outside.join(format!("{name}.trace")).join(MEASUREMENTS_FILE)
+    );
     assert_eq!(all[1].lock, store.join(LOCK_FILE));
     assert_eq!(all[1].start_lock, store.join(START_LOCK_FILE));
     assert_eq!(all[1].log, store.join(LOG_FILE));
+    assert_eq!(
+        all[1].measurements_file,
+        store.join(TRACE_DIR).join(MEASUREMENTS_FILE)
+    );
+    assert_eq!(
+        all[1].locations().measurement_file,
+        Some(all[1].measurements_file.clone())
+    );
     all[0].prepare().unwrap();
     assert_eq!(std::fs::metadata(&outside).unwrap().mode() & 0o777, 0o700);
 

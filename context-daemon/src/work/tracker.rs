@@ -136,7 +136,6 @@ impl WorkTracker {
         self.progress.current(&self.work).map(|phase| phase.phase)
     }
 
-    #[cfg(test)]
     pub(crate) fn models(&self) -> &Arc<Models> {
         &self.models
     }

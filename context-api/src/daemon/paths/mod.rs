@@ -45,6 +45,7 @@ pub const SOCKET_FILE: &str = ".daemon.sock";
 pub const LOG_FILE: &str = ".daemon.log";
 pub const START_LOCK_FILE: &str = ".daemon.start.lock";
 pub const TRACE_DIR: &str = ".daemon.trace";
+pub const MEASUREMENTS_FILE: &str = "measurements.jsonl";
 pub const TELEMETRY_FILE: &str = ".daemon.telemetry.toml";
 
 /// Size of `sun_path` on Linux; a socket path needs its bytes plus a NUL.
@@ -81,6 +82,8 @@ pub struct DaemonPaths {
     pub log: PathBuf,
     /// The directory of the process trace and the measurements.
     pub trace_dir: PathBuf,
+    /// The measurement signal file.
+    pub measurements_file: PathBuf,
     /// The optional telemetry configuration file.
     pub telemetry_file: PathBuf,
     /// The directory outside the store that holds some of these files.
@@ -93,6 +96,7 @@ impl DaemonPaths {
         context_telemetry::Locations::daemon(
             self.log.clone(),
             self.trace_dir.clone(),
+            self.measurements_file.clone(),
             self.telemetry_file.clone(),
         )
     }
@@ -192,6 +196,7 @@ pub fn daemon_candidates_with(
         start_lock: dir.join(format!("{name}.start.lock")),
         log: dir.join(format!("{name}.log")),
         trace_dir: dir.join(format!("{name}.trace")),
+        measurements_file: dir.join(format!("{name}.trace")).join(MEASUREMENTS_FILE),
         telemetry_file: dir.join(format!("{name}.telemetry.toml")),
         private_dir: Some(dir.clone()),
     };
@@ -206,6 +211,7 @@ pub fn daemon_candidates_with(
         start_lock: store.join(START_LOCK_FILE),
         log: store.join(LOG_FILE),
         trace_dir: store.join(TRACE_DIR),
+        measurements_file: store.join(TRACE_DIR).join(MEASUREMENTS_FILE),
         telemetry_file: store.join(TELEMETRY_FILE),
         private_dir: (!fits).then_some(long_dir),
     };

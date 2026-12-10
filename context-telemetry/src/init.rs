@@ -31,7 +31,7 @@ use crate::{
             FilterHandle,
             console_layer,
         },
-        measure::measure_layer,
+        measure::selected_measure_layer,
     },
     tracing_utils::{
         config::PanicConfig,
@@ -141,8 +141,10 @@ fn build(config: TelemetryConfig) -> Result<Telemetry, InitError> {
         let file = RotatingFile::create(dir, &config.trace.prefix, config.trace.max_files, config.trace.max_bytes)?;
         layers.push(Box::new(TraceLayer::new(file, config.trace.enter_exit)));
     }
-    if let (true, true, Some(path)) = (config.measure, cfg!(debug_assertions), &config.measure_file) {
-        layers.push(measure_layer(path)?);
+    if let Some(path) = &config.measure_file {
+        if let Some(layer) = selected_measure_layer(config.measure, path)? {
+            layers.push(layer);
+        }
     }
     let subscriber = tracing_subscriber::registry().with(layers);
     tracing::subscriber::set_global_default(subscriber).map_err(|err| InitError::Install(err.to_string()))?;

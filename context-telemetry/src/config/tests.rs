@@ -11,6 +11,7 @@ fn locations() -> Locations {
     Locations {
         log_file: Some("/s/log".into()),
         trace_dir: Some("/s/trace".into()),
+        measurement_file: None,
         config_file: None,
         target_dir: Some("/t".into()),
     }

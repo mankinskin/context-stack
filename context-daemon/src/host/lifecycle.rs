@@ -260,12 +260,19 @@ impl Inner {
             let result = self.graphs.unload(&key.reference, true);
             let elapsed = self.clock.now().saturating_duration_since(start);
             let loaded = self.graphs.is_open(&key.location);
+            let sample = match &result {
+                Ok(Some(saved)) if elapsed > Duration::ZERO => {
+                    Sample::new(Kind::Save, saved.bytes as f64, elapsed)
+                },
+                _ => None,
+            };
+            if let Some(sample) = sample {
+                progress.emit_samples(&key.location.name, &[sample]);
+            }
             let mut state = self.lock();
-            if let Ok(Some(saved)) = &result
-                && elapsed > Duration::ZERO
-            {
+            if let Some(sample) = sample {
                 let models = state.models.entry(ModelKey::graph(&key.location.path)).or_default();
-                Arc::make_mut(models).train(Sample::new(Kind::Save, saved.bytes as f64, elapsed));
+                Arc::make_mut(models).train([sample]);
             }
             if let Some(graph) = state.access.get_mut(&key.location.path) {
                 graph.unloading = None;

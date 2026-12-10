@@ -19,7 +19,10 @@ use context_telemetry::{
 };
 
 use super::clock::Clock;
-use crate::signals::WorkTransition;
+use crate::signals::{
+    MeasureSample,
+    WorkTransition,
+};
 use crate::work::{
     Event,
     Models,
@@ -149,9 +152,75 @@ impl RequestProgress {
         self.with_tracker(|tracker| tracker.complete_save(bytes, now));
     }
 
-    pub(super) fn finish(&self, success: bool) -> Vec<Sample> {
+    pub(super) fn finish(
+        &self,
+        success: bool,
+        graph: &str,
+    ) -> Vec<Sample> {
         self.report_transitions(None);
-        self.with_tracker(|tracker| tracker.finish(self.clock.now(), success))
+        let samples = self.with_tracker(|tracker| tracker.finish(self.clock.now(), success));
+        if success {
+            self.emit_samples(graph, &samples);
+        }
+        samples
+    }
+
+    pub(super) fn emit_samples(
+        &self,
+        graph: &str,
+        samples: &[Sample],
+    ) {
+        let mut models = self.with_tracker(|tracker| tracker.models().as_ref().clone());
+        for sample in samples {
+            models.train([*sample]);
+            let curve = models.curve(sample.kind);
+            emit!(MeasureSample {
+                graph: graph.to_owned(),
+                kind: kind_name(sample.kind).to_owned(),
+                x: sample.size,
+                seconds: sample.elapsed.as_secs_f64(),
+                c: curve.c,
+                p: curve.p,
+            });
+        }
+    }
+}
+
+fn kind_name(kind: crate::work::Kind) -> &'static str {
+    use crate::work::Kind;
+    match kind {
+        Kind::Load => "load",
+        Kind::Save => "save",
+        Kind::Read => "read",
+        Kind::Search => "search",
+        Kind::Vertex => "vertex",
+        Kind::Render => "render",
+        Kind::Info => "info",
+        Kind::Inputs => "inputs",
+        Kind::List => "list",
+        Kind::New => "new",
+        Kind::Delete => "delete",
+        Kind::Open => "open",
+        Kind::Close => "close",
+        Kind::Validate => "validate",
+        Kind::Create => "create",
+        Kind::ReadCreate => "read_create",
+        Kind::Import => "import",
+        Kind::Export => "export",
+        #[cfg(feature = "logs")]
+        Kind::ListLogs => "list_logs",
+        #[cfg(feature = "logs")]
+        Kind::GetLog => "get_log",
+        #[cfg(feature = "logs")]
+        Kind::QueryLog => "query_log",
+        #[cfg(feature = "logs")]
+        Kind::AnalyzeLog => "analyze_log",
+        #[cfg(feature = "logs")]
+        Kind::SearchLogs => "search_logs",
+        #[cfg(feature = "logs")]
+        Kind::DeleteLog => "delete_log",
+        #[cfg(feature = "logs")]
+        Kind::DeleteLogs => "delete_logs",
     }
 }
 

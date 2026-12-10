@@ -46,7 +46,13 @@ fn private_options() -> OpenOptions {
 
 /// Open `path` for appending, mode `0600`.
 pub(crate) fn open_private(path: &Path) -> io::Result<File> {
-    private_options().open(path)
+    let file = private_options().open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(file)
 }
 
 /// A trace file `<start>.jsonl` (start in unix milliseconds) in `dir`

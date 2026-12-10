@@ -139,4 +139,16 @@ signals! {
         pub request: Option<u64>,
         pub phase: String,
     }
+
+    /// A measured work sample and the model fitted with it.
+    #[signal(name = "measure.sample", target = "context::measure", level = TRACE)]
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct MeasureSample {
+        pub graph: String,
+        pub kind: String,
+        pub x: f64,
+        pub seconds: f64,
+        pub c: f64,
+        pub p: f64,
+    }
 }

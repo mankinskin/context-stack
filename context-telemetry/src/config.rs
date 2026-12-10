@@ -127,6 +127,8 @@ pub struct Locations {
     pub log_file: Option<PathBuf>,
     /// The directory of process trace files and `measurements.jsonl`.
     pub trace_dir: Option<PathBuf>,
+    /// The measurement signal file.
+    pub measurement_file: Option<PathBuf>,
     /// `telemetry.toml`, read when `CONTEXT_TELEMETRY` is unset.
     pub config_file: Option<PathBuf>,
     /// Cargo's target directory (tests); found from the environment if unset.
@@ -137,11 +139,13 @@ impl Locations {
     pub fn daemon(
         log_file: PathBuf,
         trace_dir: PathBuf,
+        measurement_file: PathBuf,
         config_file: PathBuf,
     ) -> Self {
         Self {
             log_file: Some(log_file),
             trace_dir: Some(trace_dir),
+            measurement_file: Some(measurement_file),
             config_file: Some(config_file),
             target_dir: None,
         }

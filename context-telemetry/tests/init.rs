@@ -37,7 +37,12 @@ fn init_installs_console_trace_measurements_and_sinks() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("init-test");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
-    let locations = Locations::daemon(dir.join("daemon.log"), dir.join("trace"), dir.join("telemetry.toml"));
+    let locations = Locations::daemon(
+        dir.join("daemon.log"),
+        dir.join("trace"),
+        dir.join("trace/measurements.jsonl"),
+        dir.join("telemetry.toml"),
+    );
     let mut config = load(Profile::Dev, &locations, Overrides::default());
     config.warnings.push("a warning found while loading".to_owned());
     assert_eq!(config.console.output, ConsoleOutput::File(dir.join("daemon.log")));

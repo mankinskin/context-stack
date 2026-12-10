@@ -146,6 +146,12 @@ fn measure_file(
     config: &TelemetryConfig,
     locations: &Locations,
 ) -> Option<PathBuf> {
+    if config.profile == Profile::Test {
+        return None;
+    }
+    if let Some(path) = &locations.measurement_file {
+        return Some(path.clone());
+    }
     let dir = match config.profile {
         Profile::Test => None,
         _ => locations.trace_dir.as_ref().or(config.trace.dir.as_ref()),

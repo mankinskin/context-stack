@@ -51,6 +51,7 @@ impl Drop for Active<'_> {
 pub(super) struct RunGuard<'a> {
     inner: &'a Inner,
     path: PathBuf,
+    graph: String,
     run: u64,
     tenant: Option<TenantId>,
     progress: RequestProgress,
@@ -75,6 +76,7 @@ impl<'a> RunGuard<'a> {
         Self {
             inner,
             path: key.location.path.clone(),
+            graph: key.location.name.clone(),
             run: admitted.run,
             tenant,
             progress: admitted.progress.clone(),
@@ -192,7 +194,7 @@ impl Inner {
         &self,
         guard: &RunGuard<'_>,
     ) {
-        let samples = guard.progress.finish(guard.success);
+        let samples = guard.progress.finish(guard.success, &guard.graph);
         let mut state = self.lock();
         let now = self.clock.now();
         let State {

@@ -18,6 +18,7 @@ pub use self::paths::{
     EXIT_ALREADY_RUNNING,
     LOCK_FILE,
     LOG_FILE,
+    MEASUREMENTS_FILE,
     SOCKET_FILE,
     START_LOCK_FILE,
     SUN_PATH_LEN,
