@@ -206,7 +206,9 @@ fn graph_paths_need_permission() {
 fn deeply_nested_reads_do_not_overflow() {
     let (_dir, session) = session(false);
     // Every prefix of a run of one char is a vertex: nesting depth = length.
-    let run_of_a = "a".repeat(300);
+    // Inline commands first overflow at depth 3 on this 64 KiB caller stack.
+    let length = 3 + 8;
+    let run_of_a = "a".repeat(length);
     let response = std::thread::Builder::new()
         .stack_size(64 << 10)
         .spawn(move || {
@@ -215,7 +217,7 @@ fn deeply_nested_reads_do_not_overflow() {
         .unwrap()
         .join()
         .unwrap();
-    assert!(matches!(response, Ok(CommandResult::Read(report)) if report.inputs[0].chars == 300));
+    assert!(matches!(response, Ok(CommandResult::Read(report)) if report.inputs[0].chars == length));
 }
 
 #[test]

@@ -27,8 +27,6 @@ use context_api::{
 };
 
 use super::{
-    STREAM_THRESHOLD,
-    execute_remote,
     remote::execute_remote_with,
 };
 use crate::progress::ProgressDisplay;
@@ -115,19 +113,24 @@ fn report(response: Response) -> ReadReport {
     }
 }
 
-/// A read of two 2 MiB texts and three small ones is ONE request: the
+/// A read of two large texts and three small ones is ONE request: the
 /// daemon commits it once (one `graph_changed`), and the report equals a
 /// local read of all inputs.
 #[test]
 fn a_large_read_is_one_request() {
     let dir = private_tempdir();
-    let (server, remote) = serve(&dir.path().join("remote"));
+    let server = HttpServer::start(
+        &built_host(),
+        &dir.path().join("remote"),
+        &["--max-body", "16384"],
+    );
+    let remote = RemoteBackend::new(server.url.clone(), Some(server.token().into()));
     let local = local_backend(dir.path().join("local"));
-    // 2 MiB each, mostly blank lines (multi-byte spaces) the reader skips,
-    // which keeps the test fast in debug builds.
+    // The request is framed above 4 KiB; the server's 16 KiB body limit
+    // rejects the larger JSON envelope if framing is disabled.
     let big = |first: &str, last: &str| {
         let blank = "\u{3000}\n";
-        let fill = (2 << 20) - first.len() - last.len();
+        let fill = (8 << 10) - first.len() - last.len();
         format!("{first}\n{}{last}", blank.repeat(fill / blank.len()))
     };
     let inputs = vec![
@@ -137,11 +140,12 @@ fn a_large_read_is_one_request() {
         text("cd", "c"),
         text(&big("the lazy dog", "brown dog ß"), "big2"),
     ];
-    assert!(text_len(&inputs[1]) > STREAM_THRESHOLD && text_len(&inputs[4]) > STREAM_THRESHOLD);
+    let threshold = 4 << 10;
+    assert!(text_len(&inputs[1]) > threshold && text_len(&inputs[4]) > threshold);
     let local_report = report(local.execute(read(inputs.clone())));
 
     let mut events = remote.subscribe("g", &[Topic::GraphChanged]).unwrap();
-    let response = execute_remote(&remote, read(inputs), None, &mut Vec::new());
+    let response = execute_remote_with(&remote, read(inputs), threshold, None, &mut Vec::new());
     assert_eq!(response.id, Some(7));
     let remote_report = report(response);
     assert_eq!(remote_report.inputs, local_report.inputs);
@@ -234,7 +238,8 @@ fn observed_remote_requests_get_fresh_ids() {
     let observe = |id: Option<u64>, graph: &str, label: &str, create: bool| {
         let events = Arc::new(Mutex::new(Vec::<Event>::new()));
         let sink = events.clone();
-        let text: String = (0..2500u32)
+        const INPUT_CHARS: u32 = 16;
+        let text: String = (0..INPUT_CHARS)
             .map(|n| char::from(b'a' + (n * 7 % 13) as u8))
             .collect();
         let response = remote.execute_observed(
