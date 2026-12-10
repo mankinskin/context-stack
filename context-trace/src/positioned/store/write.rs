@@ -13,6 +13,8 @@ use super::GraphRead;
 /// Only those crates write, so without `edit` parts of it are unused here.
 #[cfg_attr(not(feature = "edit"), allow(dead_code))]
 pub mod raw {
+    use context_telemetry::emit;
+
     use super::GraphRead;
     use crate::{
         AtomOf,
@@ -29,6 +31,13 @@ pub mod raw {
             Occurrence,
             VertexNode,
         },
+        signals::{
+            GraphChild,
+            GraphRemoved,
+            GraphStable,
+            GraphVertex,
+            Space,
+        },
     };
 
     /// Proof of being inside `context-trace` (or, with feature `edit`,
@@ -39,6 +48,9 @@ pub mod raw {
     pub const SEAL: Seal = Seal(());
 
     pub trait Write: GraphRead {
+        /// Edits to committed vertices in this store are still staged.
+        const OVERLAY: bool = false;
+
         type VertexMut<'a>: VertexWrite<Kind = Self::Kind, Index = Self::Index>
         where
             Self: 'a;
@@ -71,6 +83,80 @@ pub mod raw {
         );
     }
 
+    /// Create a locally checked composite. Raw `push` also carries already
+    /// recorded stage vertices across a commit, without recording them again.
+    #[inline]
+    pub fn push_composite<S: Write + ?Sized>(
+        graph: &mut S,
+        composition: Composition<S::Index>,
+        width: TokenWidth,
+    ) -> S::Index {
+        let index = graph.push(SEAL, VertexNode::Composite(composition), width);
+        emit!(GraphVertex {
+            index: slot(index),
+            width: width.0,
+            space: space(index),
+        });
+        index
+    }
+
+    /// Edit the reciprocal link of a checked child occurrence. Recording
+    /// here yields one event for both sides of the composition change.
+    #[inline]
+    pub fn edit_child<S: Write + ?Sized>(
+        graph: &mut S,
+        parent: S::Index,
+        occurrence: &Occurrence<S::Index>,
+        linked: bool,
+    ) {
+        let child = occurrence.child.index;
+        let mut vertex = graph.vertex_mut(SEAL, child).expect("checked vertex");
+        if linked {
+            vertex.link_parent(parent, occurrence.offset);
+        } else {
+            vertex.unlink_parent(parent, occurrence.offset);
+        }
+        if tracing::level_enabled!(tracing::Level::TRACE) {
+            record_child(parent, occurrence, linked, S::OVERLAY);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn record_child<I: VertexId>(
+        parent: I,
+        occurrence: &Occurrence<I>,
+        linked: bool,
+        overlay: bool,
+    ) {
+        let child = occurrence.child.index;
+        emit!(GraphChild {
+            parent: slot(parent),
+            parent_space: space(parent),
+            offset: occurrence.offset.0,
+            child: slot(child),
+            child_space: space(child),
+            linked,
+            overlay,
+        });
+    }
+
+    fn slot(index: impl VertexId) -> usize {
+        if let Some(index) = index.committed() {
+            index.0
+        } else {
+            index.staged().expect("stage index").slot()
+        }
+    }
+
+    fn space(index: impl VertexId) -> Space {
+        if index.committed().is_some() {
+            Space::Committed
+        } else {
+            Space::Stage
+        }
+    }
+
     /// Removal of staged vertices (stages only).
     pub trait Remove: Write {
         /// Remove the unstable staged vertex `index`, which has no parent
@@ -82,6 +168,18 @@ pub mod raw {
             seal: Seal,
             index: StageIndex,
         );
+
+        fn remove_checked(
+            &mut self,
+            seal: Seal,
+            index: StageIndex,
+        ) {
+            self.remove(seal, index);
+            emit!(GraphRemoved {
+                index: slot(index),
+                space: Space::Stage,
+            });
+        }
     }
 
     impl<T: Remove + ?Sized> Remove for &mut T {
@@ -104,6 +202,15 @@ pub mod raw {
             seal: Seal,
             index: StageIndex,
         );
+
+        fn stabilize_checked(
+            &mut self,
+            seal: Seal,
+            index: StageIndex,
+        ) {
+            self.stabilize(seal, index);
+            emit!(GraphStable { index: slot(index) });
+        }
     }
 
     impl<T: Stabilize + ?Sized> Stabilize for &mut T {
@@ -205,6 +312,8 @@ pub mod raw {
     }
 
     impl<T: Write + ?Sized> Write for &mut T {
+        const OVERLAY: bool = T::OVERLAY;
+
         type VertexMut<'a>
             = T::VertexMut<'a>
         where

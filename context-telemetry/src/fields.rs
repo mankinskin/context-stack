@@ -51,6 +51,28 @@ impl Field {
 pub trait FieldValue: Sized {
     fn as_value(&self) -> impl Value + '_;
     fn parse(field: &Field) -> Option<Self>;
+
+    /// Decode a field that may not have been recorded.
+    fn decode(field: Option<&Field>) -> Option<Self> {
+        Self::parse(field?)
+    }
+}
+
+impl<T: FieldValue> FieldValue for Option<T> {
+    fn as_value(&self) -> impl Value + '_ {
+        self.as_ref().map(T::as_value)
+    }
+
+    fn parse(field: &Field) -> Option<Self> {
+        T::parse(field).map(Some)
+    }
+
+    fn decode(field: Option<&Field>) -> Option<Self> {
+        match field {
+            Some(field) => Self::parse(field),
+            None => Some(None),
+        }
+    }
 }
 
 macro_rules! direct_value {

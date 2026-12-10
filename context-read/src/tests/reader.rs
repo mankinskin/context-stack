@@ -100,7 +100,10 @@ fn signals_frame_each_sequence() {
         ReadSet::decode(set),
         Some(ReadSet { sequences: 4, chars: 14 })
     );
-    let events: Vec<_> = records.iter().filter(|record| record.kind == RecordKind::Event).collect();
+    let events: Vec<_> = records
+        .iter()
+        .filter(|record| record.kind == RecordKind::Event && record.target == ReadStep::TARGET)
+        .collect();
     assert!(std::ptr::eq(events[0], set), "read.set comes first");
     let set_span = set.span.unwrap();
     let set_new = records.iter().find(|record| record.kind == RecordKind::SpanNew && record.span == Some(set_span)).unwrap();
@@ -138,7 +141,7 @@ fn signals_frame_each_sequence() {
         assert!(steps.iter().all(|step| step.sequence == index));
         assert!(steps.windows(2).all(|pair| pair[0].root <= pair[1].root));
         assert_eq!(steps.last().map_or(0, |step| step.root), chars);
-        assert_eq!(done.token.0.is_none(), chars == 0);
+        assert_eq!(done.token.is_none(), chars == 0);
         assert_eq!(done.width, chars);
     }
     assert_eq!(cursor, events.len());

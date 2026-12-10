@@ -36,6 +36,7 @@ use context_trace::{
             SEAL,
             VertexWrite,
             Write as _,
+            push_composite,
         },
         VertexNode,
         VertexRead,
@@ -98,9 +99,7 @@ impl<'g, S: GraphWrite + ?Sized> GraphEdit<'g, S> {
         for occurrence in composition.occurrences() {
             self.link(index, occurrence);
         }
-        let pushed =
-            self.graph
-                .push(SEAL, VertexNode::Composite(composition), width);
+        let pushed = push_composite(self.graph, composition, width);
         debug_assert_eq!(pushed, index);
         #[cfg(debug_assertions)]
         self.vertex_mut(index).set_label(label);

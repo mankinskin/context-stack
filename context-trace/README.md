@@ -60,6 +60,10 @@ lower layers (test `crates_depend_only_on_lower_layers` in
   `Scenario`, `fixtures_dir`, `manifest`, `snapshot`, `fixture_snapshots`,
   `fixture_graphs` → `FixtureGraph { name, corpus, graph, names }`, shared
   with the higher crates).
+- `replay` (`test-api`): decode `context_trace::signals` graph events
+  with `GraphSignal::decode` and pass them in order to `replay`. The
+  result preserves committed slots and covers from a trace starting with
+  an empty graph; runtime keys and generation are not recorded.
 
 Tests (`src/positioned/tests/`) round-trip and validate every v3 fixture of
 `context-read/tests/fixtures/v3` and check `read_interval` and the

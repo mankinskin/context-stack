@@ -148,6 +148,8 @@ impl<G: GraphKind> GraphRead for OverlayView<'_, G> {
 }
 
 impl<G: GraphKind> raw::Write for OverlayView<'_, G> {
+    const OVERLAY: bool = true;
+
     type VertexMut<'a>
         = OverlayVertexMut<'a, G>
     where

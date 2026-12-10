@@ -73,6 +73,7 @@ use context_trace::{
         raw::{
             SEAL,
             VertexWrite,
+            edit_child,
         },
         VertexNode,
         VertexRead,
@@ -210,8 +211,7 @@ impl<'g, S: GraphWrite + ?Sized> GraphEdit<'g, S> {
         parent: S::Index,
         occurrence: &Occurrence<S::Index>,
     ) {
-        self.vertex_mut(occurrence.child.index)
-            .link_parent(parent, occurrence.offset);
+        edit_child(self.graph, parent, occurrence, true);
         self.touched.insert(occurrence.child.index);
     }
 
@@ -220,8 +220,7 @@ impl<'g, S: GraphWrite + ?Sized> GraphEdit<'g, S> {
         parent: S::Index,
         occurrence: &Occurrence<S::Index>,
     ) {
-        self.vertex_mut(occurrence.child.index)
-            .unlink_parent(parent, occurrence.offset);
+        edit_child(self.graph, parent, occurrence, false);
         self.touched.insert(occurrence.child.index);
     }
 

@@ -5,6 +5,8 @@ edition = "2024"
 
 [features]
 test-api = ["interchange"]
+# Derive TypeScript types of the graph signals.
+ts = ["context-telemetry/ts"]
 # `PositionedGraph` <-> interchange conversion (`from_interchange`,
 # `to_interchange`, `store_interchange`).
 interchange = []

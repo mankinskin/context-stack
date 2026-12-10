@@ -46,6 +46,8 @@ pub mod check;
 mod committed;
 pub mod interchange;
 mod model;
+#[cfg(feature = "test-api")]
+pub mod replay;
 mod store;
 
 #[cfg(any(test, feature = "test-api"))]

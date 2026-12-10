@@ -33,8 +33,10 @@ to carry the dispatcher and enter the span on a worker. Sinks run on the emittin
 keep callbacks bounded and avoid re-entering tracing.
 
 `signals!` gives each signal a stable name, target, level, and named
-fields. Use flat primitives and owned `String` for decoded text. Enums
-can implement `FieldValue` by encoding and parsing a string. Enable
+fields. Use flat primitives and owned `String` for decoded text. An
+`Option<T>` field is omitted at `None`; an absent required field or an
+invalid present field fails decoding. Enums can implement `FieldValue`
+by encoding and parsing a string. Enable
 `ts` to derive TypeScript types; use `ts_rs::TS` to export them.
 
 ```

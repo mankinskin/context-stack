@@ -36,13 +36,18 @@ trace layer (process trace) and the request-trace sink (one request):
 
 | Group | Signals (target) | Emitted at (one place each) |
 |-------|------------------|-----------------------------|
-| graph | `graph.atom{index, char}`, `graph.vertex{index, width, space}`, `graph.child{parent, offset, child}`, `graph.removed{index, space}`, `graph.stable{index}`, `graph.commit{stage, committed}` per translated vertex (`context::graph`) | the vertex-local edit helpers of `context-trace` (the only mutation path, repository rule) and the stage commit (`context-read/src/stage/overlay/handle.rs` l. 76, 128) |
+| graph | `graph.atom{index, char}`, `graph.vertex{index, width, space}`, `graph.child{parent, parent_space, offset, child, child_space, linked, overlay}`, `graph.removed{index, space}`, `graph.stable{index}`, `graph.commit{stage?, committed?}` (`context::graph`) | the vertex-local edit helpers of `context-trace` (the only mutation path, repository rule) and atom insertion and stage commit (`context-read/src/stage/overlay/handle.rs`) |
 | read | `read.set`, span `sequence`, `read.step`, `read.expand{postfix, expansion, accepted}`, `read.done{sequence, token}` (`context::read`) | `context-read` `Reader`, `expand.rs`, `forward.rs` |
 | search | span `lookup`/`search`, `search.start{atom}`, `search.parent{child, parent, offset}`, `search.compare{parent, offset, query_pos, equal}`, `search.match{root, start, end}` (`context::search`) | `context-search` traversal (parent climb, sibling comparison, end) |
 | insert | span `insert{width}`, `insert.split{vertex, offset}`, `insert.join{parent, children}` (`context::insert`) | `context-insert` split and join |
 
-`space` is `stage` or `committed`; `graph.commit` maps stage indices to
-committed ones, so the viewer follows a vertex across the commit.
+`space` is `stage` or `committed`. Atoms are committed immediately;
+`char` is the reader's one-character string. Child additions and removals
+carry the namespace of each end and whether the edit is in the overlay
+(even if both ends are committed). Initial child links precede the new
+composite's `graph.vertex`; later links also describe changes to its cover
+and width. `graph.commit` maps stage indices to committed ones, followed
+by a record without either field to close the overlay, even when empty.
 
 **Completeness test (V2), the contract with the viewer:**
 `context-read/tests/trace_replay.rs` — for every v3 fixture scenario,

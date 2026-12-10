@@ -69,24 +69,31 @@ macro_rules! signals {
     (@fields $head:tt $fields:tt [$($attrs:tt)*] $cfg:tt #[$attr:meta] $($rest:tt)*) => {
         $crate::signals!(@fields $head $fields [$($attrs)* #[$attr]] $cfg $($rest)*);
     };
+    // Keep Option visible to the TS derive: a forwarded `ty` is opaque.
+    (
+        @fields $head:tt [$($fields:tt)*] $attrs:tt $cfg:tt
+        $vis:vis $field:ident : Option<$inner:ty> $(, $($rest:tt)*)?
+    ) => {
+        $crate::signals!(@fields $head [$($fields)* $attrs $cfg $vis $field : [Option<$inner>],] [] [] $($($rest)*)?);
+    };
     (
         @fields $head:tt [$($fields:tt)*] $attrs:tt $cfg:tt
         $vis:vis $field:ident : $ty:ty $(, $($rest:tt)*)?
     ) => {
-        $crate::signals!(@fields $head [$($fields)* $attrs $cfg $vis $field : $ty,] [] [] $($($rest)*)?);
+        $crate::signals!(@fields $head [$($fields)* $attrs $cfg $vis $field : [$ty],] [] [] $($($rest)*)?);
     };
     (@fields $head:tt $fields:tt [] []) => {
         $crate::signals!(@expand $head $fields);
     };
     (
         @expand [[$($attrs:tt)*] [$($cfg:tt)*] [$name:literal $target:literal $level:ident] $vis:vis $signal:ident]
-        [$([$($field_attrs:tt)*] [$($field_cfg:tt)*] $field_vis:vis $field:ident : $ty:ty,)*]
+        [$([$($field_attrs:tt)*] [$($field_cfg:tt)*] $field_vis:vis $field:ident : [$($ty:tt)*],)*]
     ) => {
         $crate::__signal_struct! {
             $($cfg)*
             $($attrs)*
             $vis struct $signal {
-                $($($field_cfg)* $($field_attrs)* $field_vis $field: $ty,)*
+                $($($field_cfg)* $($field_attrs)* $field_vis $field: $($ty)*,)*
             }
         }
 
@@ -108,8 +115,8 @@ macro_rules! signals {
                 Some(Self {
                     $(
                         $($field_cfg)*
-                        $field: <$ty as $crate::FieldValue>::parse(
-                            record.fields.get(stringify!($field))?,
+                        $field: <$($ty)* as $crate::FieldValue>::decode(
+                            record.fields.get(stringify!($field)),
                         )?,
                     )*
                 })

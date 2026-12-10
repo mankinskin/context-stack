@@ -253,6 +253,36 @@ mod tests {
     }
 
     #[test]
+    fn optional_signal_field_round_trip() {
+        signals! {
+            #[signal(name = "test.optional", target = "context::test", level = TRACE)]
+            #[derive(Debug, PartialEq)]
+            struct Optional {
+                #[cfg_attr(feature = "ts", ts(optional))]
+                index: Option<usize>,
+            }
+        }
+
+        dispatcher::with_default(&dispatch(), || {
+            debug_span!("request").in_scope(|| {
+                let recorder = record_current(Interest::signal::<Optional>());
+                emit!(Optional { index: None });
+                emit!(Optional { index: Some(usize::MAX) });
+                let mut records = recorder.records();
+                assert!(!records[0].fields.contains_key("index"));
+                assert_eq!(Optional::decode(&records[0]), Some(Optional { index: None }));
+                assert_eq!(records[1].fields["index"], Field::U64(usize::MAX as u64));
+                assert_eq!(
+                    Optional::decode(&records[1]),
+                    Some(Optional { index: Some(usize::MAX) }),
+                );
+                records[1].fields.insert("index", Field::I64(-1));
+                assert_eq!(Optional::decode(&records[1]), None);
+            });
+        });
+    }
+
+    #[test]
     fn cross_thread_attach_routes_later_events_in_an_entered_scope() {
         dispatcher::with_default(&dispatch(), || {
             let root = debug_span!("root");

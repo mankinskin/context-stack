@@ -55,7 +55,8 @@ let tokens = reader.read_set(&["ab", "", "ab"]); // by input index; equal inputs
 only through `tracing` (target `context::read`): spans `read_set{sequences,
 chars}` and `sequence{sequence, chars}` and the signals `ReadSet`,
 `ReadSequence`, `ReadStep` (one per committed step, with its kind, commit,
-consumed width, root width and settlement counts) and `ReadDone`. Record them
+consumed width, root width and settlement counts) and `ReadDone` (the
+`token` field is absent for empty input). Record them
 by attaching a sink to a span around the call:
 
 ```rust

@@ -1,6 +1,10 @@
 //! [`OverlayHandle`]: a read's handle with an overlay stage.
 
 use context_insert::edit::EditExt as _;
+use context_telemetry::{
+    Signal,
+    emit,
+};
 use std::cell::RefCell;
 
 use super::{
@@ -32,6 +36,10 @@ use context_trace::{
         HasGraph,
         HasGraphMut,
         VertexNode,
+    },
+    signals::{
+        GraphAtom,
+        GraphCommit,
     },
     Token,
 };
@@ -93,6 +101,10 @@ impl<'g, G: GraphKind> OverlayHandle<'g, G> {
         let token = edit.atom(value);
         edit.finish();
         stage.base_generation = base.generation().base;
+        emit!(GraphAtom {
+            index: token.index.0,
+            char: value.to_string(),
+        });
         Ok(Token::new(StageIndex::lift(token.index), token.width))
     }
     /// Number of live staged vertices.
@@ -157,6 +169,20 @@ impl<G: GraphKind> StageHandle for OverlayHandle<'_, G> {
             }
         }
         let translation = stage.commit_into(&mut base);
+        if tracing::event_enabled!(target: GraphCommit::TARGET, GraphCommit::LEVEL) {
+            for (stage, committed) in translation.slots().iter().enumerate() {
+                if let Some(committed) = committed {
+                    emit!(GraphCommit {
+                        stage: Some(stage),
+                        committed: Some(committed.0),
+                    });
+                }
+            }
+            emit!(GraphCommit {
+                stage: None,
+                committed: None,
+            });
+        }
         Ok((translation.token(root), translation))
     }
 }

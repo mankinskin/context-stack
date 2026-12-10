@@ -56,7 +56,7 @@ impl<S: Stage + ?Sized> GraphEdit<'_, S> {
         if count < 2 {
             return Err(PositionedError::FixedParentCount { vertex: t, count });
         }
-        self.graph.stabilize(SEAL, t);
+        self.graph.stabilize_checked(SEAL, t);
         Ok(true)
     }
 

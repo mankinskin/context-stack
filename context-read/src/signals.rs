@@ -54,27 +54,9 @@ signals! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct ReadDone {
         pub sequence: usize,
-        #[cfg_attr(feature = "ts", ts(type = "number | null"))]
-        pub token: OptionalIndex,
+        #[cfg_attr(feature = "ts", ts(optional))]
+        pub token: Option<usize>,
         pub width: usize,
-    }
-}
-
-/// A vertex index that may be absent; encoded as `-1` when absent.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct OptionalIndex(pub Option<usize>);
-
-impl FieldValue for OptionalIndex {
-    fn as_value(&self) -> impl Value + '_ {
-        self.0.map_or(-1, |index| index as i64)
-    }
-
-    fn parse(field: &Field) -> Option<Self> {
-        match field {
-            Field::I64(-1) => Some(Self(None)),
-            Field::I64(index) => usize::try_from(*index).ok().map(|index| Self(Some(index))),
-            _ => None,
-        }
     }
 }
 
@@ -163,7 +145,7 @@ pub(crate) fn emit_done(
 ) {
     emit!(ReadDone {
         sequence,
-        token: OptionalIndex(token.map(|token| token.index.0)),
+        token: token.map(|token| token.index.0),
         width: token.map_or(0, |token| token.width.0),
     });
 }

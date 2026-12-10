@@ -5,6 +5,7 @@ pub mod graph;
 pub mod position;
 /// Positioned composition model, independent of `legacy`.
 pub mod positioned;
+pub mod signals;
 
 // Logging utilities (tracing and formatting)
 pub mod logging;

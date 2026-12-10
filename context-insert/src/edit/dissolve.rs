@@ -319,7 +319,7 @@ impl<S: Stage + ?Sized> GraphEdit<'_, S> {
         host: Option<StageIndex>,
         children: &[Occurrence<StageIndex>],
     ) -> Removal {
-        self.graph.remove(SEAL, t);
+        self.graph.remove_checked(SEAL, t);
         self.touched.remove(&t);
         self.created.retain(|token| token.index != t);
         self.edits.remove(&t);
