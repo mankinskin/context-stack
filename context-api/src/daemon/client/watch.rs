@@ -74,7 +74,7 @@ impl RemoteBackend {
         Ok(EventWatcher::spawn(self.events()?, on_event))
     }
 
-    /// Watch the `read_progress`, `wait` and `wait_end` events of `graph`
+    /// Watch the `progress`, `read_progress`, `wait` and `wait_end` events of `graph`
     /// tagged with request `id` (untagged events and those of other
     /// requests are dropped).
     pub fn watch_request(
@@ -83,14 +83,17 @@ impl RemoteBackend {
         id: u64,
         mut on_event: impl FnMut(Event) + Send + 'static,
     ) -> Result<EventWatcher, ErrorResponse> {
+        let expected = graph.to_owned();
         self.watch(graph, &[Topic::ReadProgress, Topic::Wait], move |event| {
             let request = match &event {
                 Event::ReadProgress { request, .. } => *request,
-                Event::Wait { request_id, .. } | Event::WaitEnd { request_id, .. } =>
+                Event::Progress { request_id, .. }
+                | Event::Wait { request_id, .. }
+                | Event::WaitEnd { request_id, .. } =>
                     *request_id,
                 _ => None,
             };
-            if request == Some(id) {
+            if request == Some(id) && event.graph() == Some(expected.as_str()) {
                 on_event(event);
             }
         })

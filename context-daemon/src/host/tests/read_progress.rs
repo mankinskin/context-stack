@@ -61,7 +61,9 @@ fn legacy_event_sequence_and_global_order() {
     let captured = observed.clone();
     let opts = ExecOptions {
         on_event: Some(Arc::new(move |event| {
-            captured.lock().unwrap().push(event.clone())
+            if matches!(event, Event::ReadProgress { .. }) {
+                captured.lock().unwrap().push(event.clone());
+            }
         })),
         ..Default::default()
     };
@@ -91,6 +93,7 @@ fn legacy_event_sequence_and_global_order() {
         event(3, 0, 0, Some("tail"), 4, 2, 2, ReadPhase::Saving),
     ];
     assert_eq!(*observed.lock().unwrap(), expected);
+    wait_for(&global, |events| events.iter().any(|event| matches!(event, Event::Saved { .. })));
     let global = global.lock().unwrap();
     let sequence: Vec<_> = global
         .iter()
@@ -152,7 +155,9 @@ fn empty_items_save_preexisting_dirty_graph() {
         let captured = observed.clone();
         let opts = ExecOptions {
             on_event: Some(Arc::new(move |event| {
-                captured.lock().unwrap().push(event.clone())
+                if matches!(event, Event::ReadProgress { .. }) {
+                    captured.lock().unwrap().push(event.clone());
+                }
             })),
             ..Default::default()
         };
@@ -177,6 +182,17 @@ fn recorder() -> (Arc<Mutex<Vec<Event>>>, EventSink) {
     (events, Arc::new(move |event: &Event| captured.lock().unwrap().push(event.clone())))
 }
 
+fn wait_for(
+    events: &Mutex<Vec<Event>>,
+    predicate: impl Fn(&[Event]) -> bool,
+) {
+    let start = Instant::now();
+    while !predicate(&events.lock().unwrap()) {
+        assert!(start.elapsed() < TIMEOUT, "subscriber did not catch up");
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
 #[test]
 fn observed_events_belong_to_their_request() {
     let dir = tempfile::tempdir().unwrap();
@@ -199,7 +215,10 @@ fn observed_events_belong_to_their_request() {
             .into_result()
             .unwrap();
     });
-    let seen = observed.lock().unwrap();
+    let seen: Vec<_> = observed.lock().unwrap().iter()
+        .filter(|event| matches!(event, Event::ReadProgress { .. }))
+        .cloned()
+        .collect();
     assert!(seen.len() >= 4, "{seen:?}");
     for event in seen.iter() {
         assert!(
@@ -207,6 +226,11 @@ fn observed_events_belong_to_their_request() {
             "{event:?}"
         );
     }
+    wait_for(&global, |events| {
+        ["a", "b"].iter().all(|name| events.iter().any(|event| {
+            matches!(event, Event::Saved { graph, .. } if graph == name)
+        }))
+    });
     let global = global.lock().unwrap();
     assert!(global.iter().any(|e| matches!(e, Event::ReadProgress { request: Some(2), .. })));
     assert!(seen.iter().all(|e| global.contains(e)));
@@ -235,6 +259,13 @@ fn saving_is_announced_before_saved() {
         host.execute(Caller::Anonymous, Request::with_id(7, command), &opts)
             .into_result()
             .unwrap();
+        wait_for(&global, |events| events.iter().any(|event| {
+            if saves {
+                matches!(event, Event::Saved { .. })
+            } else {
+                matches!(event, Event::GraphChanged { .. })
+            }
+        }));
         let (observed, global) = (observed.lock().unwrap(), global.lock().unwrap());
         let is_saving = |event: &Event| {
             matches!(event, Event::ReadProgress { phase: Some(ReadPhase::Saving), .. })
@@ -244,7 +275,7 @@ fn saving_is_announced_before_saved() {
         if saves {
             assert!(saving.unwrap() < saved.unwrap(), "{global:?}");
             let last = event(1, 2, 2, Some("b"), 2, 7, 7, ReadPhase::Saving);
-            assert_eq!(observed.last(), Some(&last));
+            assert_eq!(observed.iter().rfind(|event| matches!(event, Event::ReadProgress { .. })), Some(&last));
         } else {
             assert_eq!((saving, saved), (None, None), "{global:?}");
             assert!(!observed.iter().any(is_saving));

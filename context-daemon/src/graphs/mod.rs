@@ -44,13 +44,7 @@ use std::{
 
 use context_trace::positioned::PositionedGraphRef;
 
-use context_api::{
-    event::{
-        Event,
-        EventSink,
-    },
-    util::sync::lock,
-};
+use context_api::util::sync::lock;
 
 use crate::store::{
     GraphLocation,
@@ -137,7 +131,6 @@ impl Drop for WriteAccess<'_> {
 pub struct Shared {
     config: GraphsConfig,
     store: GraphStore,
-    events: Option<EventSink>,
     loaded: Mutex<HashMap<PathBuf, Arc<LoadedGraph>>>,
     /// One lock per graph path, held while the graph is loaded or created,
     /// so `loaded` is not held during a load (other graphs stay usable).
@@ -171,7 +164,6 @@ impl Graphs {
         context_telemetry::test::init();
         Self(Arc::new(Shared {
             store: GraphStore::new(config.store_dir.clone()).with_lock_wait(config.lock_wait),
-            events: None,
             loaded: Mutex::new(HashMap::new()),
             loading: Mutex::new(HashMap::new()),
             save_on_write: AtomicBool::new(config.save == SaveMode::OnWrite),
@@ -212,23 +204,4 @@ impl Graphs {
         &self.store
     }
 
-    /// Receive events of mutating commands (read progress, graph changed,
-    /// saved).
-    pub fn set_event_sink(
-        &mut self,
-        sink: EventSink,
-    ) {
-        let shared = Arc::get_mut(&mut self.0).expect("the event sink is set before the handle is shared");
-        shared.store.set_wait_sink(sink.clone());
-        shared.events = Some(sink);
-    }
-
-    fn emit(
-        &self,
-        event: Event,
-    ) {
-        if let Some(sink) = &self.events {
-            sink(&event);
-        }
-    }
 }

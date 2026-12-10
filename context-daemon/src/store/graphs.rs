@@ -37,24 +37,17 @@ use super::{
     summary,
 };
 use context_api::{
-    control::{
-        WaitHolder,
-        WaitReason,
-    },
     error::ApiError,
-    event::{
-        Event,
-        EventSink,
-    },
     types::GraphSummary,
 };
+use context_telemetry::emit;
+use crate::host::FileWait;
 
 /// The graphs of one store directory.
 #[derive(Clone)]
 pub struct GraphStore {
     dir: PathBuf,
     lock_wait: Option<Duration>,
-    wait_sink: Option<EventSink>,
 }
 
 impl std::fmt::Debug for GraphStore {
@@ -77,7 +70,6 @@ impl GraphStore {
         Self {
             dir: dir.into(),
             lock_wait: None,
-            wait_sink: None,
         }
     }
 
@@ -89,15 +81,6 @@ impl GraphStore {
     ) -> Self {
         self.lock_wait = wait;
         self
-    }
-
-    /// Receive a `Wait` event (naming the holder pid) when a lock wait
-    /// begins and when the holder changes, and a `WaitEnd` when it ends.
-    pub fn set_wait_sink(
-        &mut self,
-        sink: EventSink,
-    ) {
-        self.wait_sink = Some(sink);
     }
 
     /// Run `attempt` (a non-blocking lock try) until it succeeds; with a
@@ -126,14 +109,11 @@ impl GraphStore {
             }
             if reported != Some(pid) {
                 reported = Some(pid);
-                self.report(Event::Wait {
-                    request_id: None,
+                emit!(FileWait {
                     graph: location.name.clone(),
-                    reason: WaitReason::FileLock,
-                    holder: Some(WaitHolder { pid, ..WaitHolder::default() }),
-                    position: 0,
-                    eta_ms: None,
+                    pid,
                     since,
+                    ended: false,
                 });
             }
             let now = Instant::now();
@@ -145,20 +125,13 @@ impl GraphStore {
                 break true;
             }
         };
-        self.report(Event::WaitEnd {
-            request_id: None,
+        emit!(FileWait {
             graph: location.name.clone(),
+            pid: None,
+            since,
+            ended: true,
         });
         if granted { Ok(()) } else { Err(self.locked(location)) }
-    }
-
-    fn report(
-        &self,
-        event: Event,
-    ) {
-        if let Some(sink) = &self.wait_sink {
-            sink(&event);
-        }
     }
 
     pub fn dir(&self) -> &Path {

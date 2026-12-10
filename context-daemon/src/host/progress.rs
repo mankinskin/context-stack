@@ -4,6 +4,10 @@ use std::{
     sync::{
         Arc,
         Mutex,
+        atomic::{
+            AtomicBool,
+            Ordering,
+        },
     },
     time::{
         Duration,
@@ -17,10 +21,16 @@ use context_telemetry::{
     Record,
     Signal,
     Sink,
+    defer,
     emit,
 };
 
-use super::clock::Clock;
+use super::{
+    clock::Clock,
+    delivery::RequestProgressEvent,
+    request::RequestEvents,
+    state::millis,
+};
 use crate::signals::{
     MeasureSample,
     WorkTransition,
@@ -40,6 +50,8 @@ pub(super) struct RequestProgress {
     tracker: Arc<Mutex<WorkTracker>>,
     clock: Arc<dyn Clock>,
     request: Option<u64>,
+    events: Option<RequestEvents>,
+    published: Arc<AtomicBool>,
     /// Transitions caused by signals. A subscriber cannot emit while it
     /// dispatches, so the next host call reports them.
     deferred: Arc<Mutex<Vec<Phase>>>,
@@ -60,9 +72,80 @@ impl RequestProgress {
             tracker: Arc::new(Mutex::new(WorkTracker::new(work, now, models))),
             clock,
             request: None,
+            events: None,
+            published: Arc::default(),
             deferred: Default::default(),
             finished: Default::default(),
         }
+    }
+
+    pub(super) fn with_events(
+        mut self,
+        events: Option<RequestEvents>,
+    ) -> Self {
+        self.events = events;
+        self
+    }
+
+    pub(super) fn events(&self) -> Option<&RequestEvents> {
+        self.events.as_ref()
+    }
+
+    pub(super) fn publish(&self) {
+        let snapshot = self.with_tracker(|tracker| {
+            self.published.store(true, Ordering::Relaxed);
+            self.snapshot(tracker, self.clock.now())
+        });
+        if let (Some(events), Some(snapshot)) = (&self.events, snapshot) {
+            publish(events, snapshot);
+        }
+    }
+
+    pub(super) fn ensure_published(&self) {
+        if !self.published.load(Ordering::Relaxed) {
+            self.publish();
+        }
+    }
+
+    pub(super) fn update_for_timer(
+        &self,
+        now: Instant,
+    ) -> Option<RequestProgressEvent> {
+        self.with_tracker(|tracker| {
+            if self.published.load(Ordering::Relaxed) {
+                self.snapshot(tracker, now)
+            } else {
+                None
+            }
+        })
+    }
+
+    fn snapshot(
+        &self,
+        tracker: &WorkTracker,
+        now: Instant,
+    ) -> Option<RequestProgressEvent> {
+        let events = self.events.as_ref()?;
+        let phase = match tracker.current_phase()? {
+            Phase::Loading => "loading",
+            Phase::Running => "running",
+            Phase::Reading => "reading",
+            Phase::Saving => "saving",
+        };
+        let (done, total, unit, index) = tracker.amount().map_or(
+            (None, None, None, None),
+            |(done, total, unit, item)| (Some(done), Some(total), Some(unit.to_owned()), item),
+        );
+        let labels = &events.route.labels;
+        let label = index.and_then(|index| labels.get(index)).cloned();
+        let mut snapshot = events.snapshot(now, phase, tracker.remaining(now));
+        snapshot.done = done;
+        snapshot.total = total;
+        snapshot.unit = unit;
+        snapshot.item_index = index;
+        snapshot.item_count = label.as_ref().map(|_| labels.len());
+        snapshot.item_label = label;
+        Some(snapshot)
     }
 
     pub(super) fn for_request(
@@ -99,9 +182,27 @@ impl RequestProgress {
         event: Event,
         now: Instant,
     ) -> Option<Phase> {
-        let phase = self.with_tracker(|tracker| tracker.update(event, now));
+        let (phase, snapshot) = self.update(event, now);
         self.report_transitions(phase);
+        if let (Some(events), Some(snapshot)) = (&self.events, snapshot) {
+            publish(events, snapshot);
+        }
         phase
+    }
+
+    fn update(
+        &self,
+        event: Event,
+        now: Instant,
+    ) -> (Option<Phase>, Option<RequestProgressEvent>) {
+        self.with_tracker(|tracker| {
+            let phase = tracker.update(event, now);
+            let snapshot = phase.and_then(|_| {
+                self.published.store(true, Ordering::Relaxed);
+                self.snapshot(tracker, now)
+            });
+            (phase, snapshot)
+        })
     }
 
     fn report_transitions(
@@ -240,12 +341,84 @@ impl Sink for RequestProgress {
         if let Some(done) = ReadDone::decode(record) {
             lock(&self.finished).extend(done.token);
         }
-        if let Some(event) = Event::decode(record)
-            && let Some(phase) = self.with_tracker(|tracker| tracker.update(event, self.clock.now()))
-        {
+        let Some(event) = Event::decode(record) else { return };
+        let (phase, snapshot) = self.update(event, self.clock.now());
+        if let Some(phase) = phase {
             lock(&self.deferred).push(phase);
         }
+        if let (Some(events), Some(snapshot)) = (&self.events, snapshot) {
+            let events = events.clone();
+            defer(move || publish(&events, snapshot));
+        }
     }
+}
+
+impl RequestEvents {
+    pub(super) fn snapshot(
+        &self,
+        now: Instant,
+        phase: &str,
+        remaining: Duration,
+    ) -> RequestProgressEvent {
+        RequestProgressEvent {
+            revision: self.route.revision(),
+            request_id: self.request,
+            graph: self.graph.clone(),
+            phase: phase.to_owned(),
+            elapsed_ms: millis(now.saturating_duration_since(self.route.received)),
+            remaining_ms: millis(remaining),
+            done: None,
+            total: None,
+            unit: None,
+            item_index: None,
+            item_count: None,
+            item_label: None,
+            reason: None,
+            holder: None,
+            position: None,
+        }
+    }
+}
+
+pub(super) fn publish(
+    events: &RequestEvents,
+    snapshot: RequestProgressEvent,
+) {
+    let Some(span) = events.span.upgrade() else { return };
+    let RequestProgressEvent {
+        revision,
+        request_id,
+        graph,
+        phase,
+        done,
+        total,
+        unit,
+        elapsed_ms,
+        remaining_ms,
+        item_index,
+        item_count,
+        item_label,
+        reason,
+        holder,
+        position,
+    } = snapshot;
+    emit!(parent: span.as_ref(), RequestProgressEvent {
+        revision,
+        request_id,
+        graph,
+        phase,
+        done,
+        total,
+        unit,
+        elapsed_ms,
+        remaining_ms,
+        item_index,
+        item_count,
+        item_label,
+        reason,
+        holder,
+        position,
+    });
 }
 
 #[cfg(debug_assertions)]

@@ -12,7 +12,6 @@ use context_api::{
         CommandResult,
     },
     error::ApiError,
-    event::Event,
     input,
     types::SavePolicy,
     util::sync::lock,
@@ -23,6 +22,7 @@ use super::read::{
     Target,
 };
 use crate::{
+    host::GraphSaved,
     ops,
     signals::RequestCreated,
     store::OpenMode,
@@ -64,8 +64,9 @@ impl Graphs {
                 let mut open = self.write_access(&slot)?;
                 let report = open.save()?;
                 slot.publish(&open);
-                self.emit(Event::Saved {
+                emit!(GraphSaved {
                     graph: slot.location.name.clone(),
+                    path: slot.location.path.to_str().map(str::to_owned),
                     generation: report.generation,
                 });
                 Ok(CommandResult::Saved(report))
@@ -111,7 +112,7 @@ impl Graphs {
             } => {
                 let sequences = input::split(inputs, split)?;
                 let slot = self.create_with(&graph, overwrite, false)?;
-                emit!(RequestCreated {});
+                emit!(deferred: RequestCreated {});
                 // Not kept open: the read must reuse this slot and its lock.
                 let target = match (!self.config.keep_open).then_some(slot) {
                     Some(slot) => Target::Created(slot),

@@ -287,6 +287,7 @@ impl ContextServer {
     )]
     async fn context_open_graph(
         &self,
+        progress: Progress,
         Parameters(p): Parameters<OpenParams>,
     ) -> Result<CallToolResult, McpError> {
         if let Err(response) = plain_graph(&p.graph) {
@@ -298,7 +299,7 @@ impl ContextServer {
             wait_ms: None,
             ttl_ms: p.ttl.map(|seconds| seconds.saturating_mul(1000)),
         };
-        Ok(self.control_call(control).await)
+        Ok(self.control_call(control, progress).await)
     }
 
     #[tool(
@@ -307,6 +308,7 @@ impl ContextServer {
     )]
     async fn context_close_graph(
         &self,
+        progress: Progress,
         Parameters(p): Parameters<CloseParams>,
     ) -> Result<CallToolResult, McpError> {
         if let Err(response) = plain_graph(&p.graph) {
@@ -322,7 +324,7 @@ impl ContextServer {
         } else {
             Control::Release { graph: p.graph }
         };
-        Ok(self.control_call(control).await)
+        Ok(self.control_call(control, progress).await)
     }
 
     #[tool(

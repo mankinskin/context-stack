@@ -23,6 +23,7 @@
 //! `wait_end` of its requests; `graph_changed`, `saved` and `graph_busy` of
 //! the graphs it leases), and its requests run as the tenant. Subscriptions
 //! add daemon-wide events; an event that arrives both ways is sent once.
+//! Excess channels for a tenant are closed with a policy violation.
 //!
 //! The server pings every connection every `keepalive` (15 s); a peer that
 //! sends nothing (not even a pong) for two intervals is dropped, and its
@@ -50,9 +51,11 @@ use std::{
 use axum::{
     extract::{
         ws::{
+            CloseFrame,
             Message,
             WebSocket,
             WebSocketUpgrade,
+            close_code,
         },
         State,
     },
@@ -127,19 +130,34 @@ async fn run(
     state: AppState,
     caller: Caller,
     access: Access,
-    socket: WebSocket,
+    mut socket: WebSocket,
 ) {
     // Read before the drain check: a socket that passes it was open before
     // the shutdown, and the shutdown's later close reaches it.
     let mut closing = state.closing_receiver();
     let generation = *closing.borrow_and_update();
     if state.host().is_draining() {
-        let mut socket = socket;
         let _ = socket.send(Message::Close(None)).await;
         return;
     }
-    let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = mpsc::channel::<Message>(OUTGOING_CAPACITY);
+    let recent = Recent::default();
+    let channel = match caller {
+        Caller::Tenant(tenant) => match open_channel(&state, tenant, &tx, &recent) {
+            Ok(channel) => Some(channel),
+            Err(error) => {
+                let mut reason = error.to_string();
+                reason.truncate(reason.floor_char_boundary(123));
+                let _ = socket.send(Message::Close(Some(CloseFrame {
+                    code: close_code::POLICY,
+                    reason: reason.into(),
+                }))).await;
+                return;
+            },
+        },
+        Caller::Anonymous => None,
+    };
+    let (mut sink, mut stream) = socket.split();
     let writer = tokio::spawn(async move {
         while let Some(message) = rx.recv().await {
             if sink.send(message).await.is_err() {
@@ -148,7 +166,6 @@ async fn run(
         }
         let _ = sink.close().await;
     });
-    let recent = Recent::default();
     let subscriptions = Subscriptions::default();
     let forwarder = tokio::spawn(forward_events(
         state.subscribe(),
@@ -156,10 +173,6 @@ async fn run(
         tx.clone(),
         recent.clone(),
     ));
-    let channel = match caller {
-        Caller::Tenant(tenant) => open_channel(&state, tenant, &tx, &recent),
-        Caller::Anonymous => None,
-    };
     let connection = Connection {
         state: state.clone(),
         caller,

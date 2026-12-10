@@ -19,6 +19,8 @@ ts_export! {
     #[serde(rename_all = "snake_case")]
     pub enum Topic {
         GraphChanged,
+        /// Progress of a request, delivered only on its own event route.
+        Progress,
         ReadProgress,
         Saved,
         /// `wait`, `wait_end` and `graph_busy`.
@@ -33,6 +35,50 @@ ts_export! {
         Reading,
         /// All characters are read; the graph is being saved.
         Saving,
+    }
+
+    /// What a request is doing now.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ProgressPhase {
+        Starting,
+        Blocked,
+        Loading,
+        Reading,
+        Running,
+        Saving,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ProgressUnit {
+        Chars,
+        Bytes,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+    pub struct Amount {
+        #[cfg_attr(feature = "ts-gen", ts(type = "number"))]
+        pub done: u64,
+        #[cfg_attr(feature = "ts-gen", ts(type = "number"))]
+        pub total: u64,
+        pub unit: ProgressUnit,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+    pub struct ItemProgress {
+        pub index: usize,
+        pub count: usize,
+        pub label: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+    pub struct Blocked {
+        pub reason: WaitReason,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts-gen", ts(optional))]
+        pub holder: Option<WaitHolder>,
+        pub position: usize,
     }
 
     /// An event about a graph.
@@ -128,6 +174,27 @@ ts_export! {
             #[cfg_attr(feature = "ts-gen", ts(type = "number | null"))]
             eta_ms: Option<u64>,
         },
+        /// The phase and whole-request estimate, computed by the daemon.
+        Progress {
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[cfg_attr(feature = "ts-gen", ts(type = "number | null"))]
+            request_id: Option<u64>,
+            graph: String,
+            phase: ProgressPhase,
+            #[cfg_attr(feature = "ts-gen", ts(type = "number"))]
+            elapsed_ms: u64,
+            #[cfg_attr(feature = "ts-gen", ts(type = "number"))]
+            remaining_ms: u64,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[cfg_attr(feature = "ts-gen", ts(optional))]
+            amount: Option<Amount>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[cfg_attr(feature = "ts-gen", ts(optional))]
+            item: Option<ItemProgress>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[cfg_attr(feature = "ts-gen", ts(optional))]
+            blocked: Option<Blocked>,
+        },
         /// An event this version does not know (a newer peer); ignore it.
         #[serde(other)]
         Unknown,
@@ -137,6 +204,7 @@ ts_export! {
 impl Event {
     pub fn topic(&self) -> Option<Topic> {
         match self {
+            Event::Progress { .. } => Some(Topic::Progress),
             Event::ReadProgress { .. } => Some(Topic::ReadProgress),
             Event::GraphChanged { .. } => Some(Topic::GraphChanged),
             Event::Saved { .. } => Some(Topic::Saved),
@@ -148,7 +216,8 @@ impl Event {
 
     pub fn graph(&self) -> Option<&str> {
         match self {
-            Event::ReadProgress { graph, .. }
+            Event::Progress { graph, .. }
+            | Event::ReadProgress { graph, .. }
             | Event::GraphChanged { graph, .. }
             | Event::Saved { graph, .. }
             | Event::Wait { graph, .. }

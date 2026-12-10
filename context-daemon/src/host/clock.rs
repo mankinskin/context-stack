@@ -44,6 +44,8 @@ pub struct HostTiming {
     pub poll: Duration,
     /// `wait` events of one request are at least this far apart.
     pub wait_events: Duration,
+    /// Interval between snapshots of running and blocked requests.
+    pub progress: Duration,
 }
 
 impl Default for HostTiming {
@@ -54,6 +56,7 @@ impl Default for HostTiming {
             graph_idle: Duration::from_secs(10 * 60),
             poll: Duration::from_millis(250),
             wait_events: Duration::from_secs(1),
+            progress: Duration::from_secs(1),
         }
     }
 }

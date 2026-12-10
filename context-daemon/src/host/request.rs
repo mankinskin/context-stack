@@ -1,7 +1,10 @@
 //! Open the request span and attach its progress observers.
 
 use std::{
-    sync::Arc,
+    sync::{
+        Arc,
+        Weak,
+    },
     time::Instant,
 };
 
@@ -12,16 +15,13 @@ use context_api::{
         Response,
     },
     error::ApiError,
+    types::Input,
 };
 use context_telemetry::{
-    CaptureConfig,
-    Field,
-    Fields,
     Interest,
     attach,
     emit,
     fields,
-    layers::RequestTrace,
 };
 use tracing::{
     Level,
@@ -31,7 +31,6 @@ use tracing::{
 use crate::{
     graphs::PendingInputs,
     signals::RequestFinished,
-    traces,
 };
 
 use super::{
@@ -40,6 +39,10 @@ use super::{
     TenantId,
     access::Access,
     admission::Admitted,
+    delivery::{
+        Registration,
+        Route,
+    },
     read_progress::LegacyProgress,
     state::GraphKey,
 };
@@ -52,109 +55,199 @@ pub(super) struct RequestRun<'a> {
     pub(super) opts: &'a ExecOptions,
 }
 
+#[derive(Clone)]
+pub(super) struct RequestEvents {
+    pub(super) span: Weak<Span>,
+    pub(super) id: u64,
+    pub(super) route: Arc<Route>,
+    pub(super) request: Option<u64>,
+    pub(super) graph: String,
+}
+
+pub(super) fn labels(inputs: &[Input]) -> Vec<String> {
+    inputs.iter().enumerate().map(|(index, input)| match input {
+        Input::Text { label: Some(label), .. } => label.clone(),
+        _ => format!("input {}", index + 1),
+    }).collect()
+}
+
 const INTEREST: Interest = Interest {
     targets: &["context::read", "context::request"],
     level: Level::TRACE,
     spans: false,
 };
 
+const LEGACY_INTEREST: Interest = Interest {
+    targets: &["context::read", "context::request", "context::delivery"],
+    ..INTEREST
+};
+
 impl Inner {
+    pub(super) fn with_request<T>(
+        &self,
+        key: &GraphKey,
+        tenant: Option<TenantId>,
+        id: Option<u64>,
+        command: &str,
+        labels: Vec<String>,
+        opts: &ExecOptions,
+        received: Instant,
+        trace_result: Option<fn(&T) -> bool>,
+        f: impl FnOnce() -> T,
+    ) -> T {
+        let session = self.session_channels(tenant);
+        let span = Arc::new(self.new_request_span(key, id, command, session.as_ref().map(|(name, _)| name.as_str())));
+        let started = Instant::now();
+        let trace = trace_result.and_then(|outcome| {
+            let tenant = session.as_ref().map(|(name, _)| name.as_str());
+            self.start_trace(key, id, command, tenant, &span).map(|trace| (outcome, trace))
+        });
+        // A reentrant call from another tracing subscriber may not create
+        // spans, but its functional result does not depend on telemetry.
+        let _registration: Option<Registration<'_>> = span.id().map(|_| {
+            self.delivery.register(
+                &span,
+                opts.on_event.clone(),
+                session.as_ref().map(|(_, channels)| channels),
+                received,
+                labels,
+                self.public_graph(key),
+                id,
+            )
+        });
+        let result = span.in_scope(f);
+        if let Some((success, trace)) = trace {
+            trace.end(success(&result), started.elapsed(), self.graphs.open_generation(&key.location));
+        }
+        result
+    }
+
+    fn public_graph(
+        &self,
+        key: &GraphKey,
+    ) -> bool {
+        self.graphs.store().resolve(&key.location.name)
+            .is_ok_and(|location| location.path == key.location.path)
+    }
+
+    pub(super) fn in_host<T>(
+        &self,
+        f: impl FnOnce() -> T,
+    ) -> T {
+        let dispatch = self.span.with_subscriber(|(_, dispatch)| dispatch.clone())
+            .expect("an enabled host span");
+        tracing::dispatcher::with_default(&dispatch, || self.span.in_scope(f))
+    }
+
+    fn new_request_span(
+        &self,
+        key: &GraphKey,
+        id: Option<u64>,
+        command: &str,
+        tenant: Option<&str>,
+    ) -> Span {
+        tracing::debug_span!(
+            parent: &self.span,
+            "request",
+            { fields::HOST } = self.id,
+            { fields::REQUEST } = id,
+            { fields::TENANT } = tenant,
+            { fields::GRAPH } = %key.location.name,
+            { fields::COMMAND } = command,
+        )
+    }
+
+    fn session_channels(
+        &self,
+        tenant: Option<TenantId>,
+    ) -> Option<(String, super::state::Channels)> {
+        self.lock().sessions.get(&tenant?).map(|session| {
+            (session.name.clone(), session.channels.clone())
+        })
+    }
+
+    pub(super) fn request_events(
+        &self,
+        key: &GraphKey,
+        request: Option<u64>,
+    ) -> Option<RequestEvents> {
+        let id = Span::current().id()?.into_u64();
+        let route = self.delivery.route(Some(id))?;
+        Some(RequestEvents { span: route.span.clone(), id, route, request, graph: key.location.name.clone() })
+    }
+
     pub(super) fn execute_in_span(
         &self,
         run: &RequestRun<'_>,
         request: Request,
     ) -> Response {
-        let span = match self.request_span(run, &request) {
-            Ok(span) => span,
-            Err(error) => return Response::from_result(request.id, Err(error)),
+        let span = Span::current();
+        let legacy = if self.delivery.route(span.id().map(|id| id.into_u64())).is_some() {
+            match self.attach_request_sinks(&span, run, &request) {
+                Ok(legacy) => legacy,
+                Err(error) => return Response::from_result(request.id, Err(error)),
+            }
+        } else {
+            None
         };
-        let trace = self.start_trace(run, &request, &span);
         let started = Instant::now();
-        let response = span.in_scope(|| {
-            let pending = match Access::of(&request.command) {
-                Access::Query => self.pending_source(),
-                _ => PendingInputs::none(),
-            };
-            let response = self.graphs.execute_with(request, pending);
-            emit!(RequestFinished {
-                ok: response.is_ok(),
-                ms: started.elapsed().as_millis() as u64,
-            });
-            run.admitted.progress.flush_transitions();
-            response
-        });
-        // The span's close is the last record of the trace.
-        drop(span);
-        if let Some(trace) = trace {
-            let generation = self.graphs.open_generation(&run.key.location);
-            traces::finish(&trace, response.is_ok(), started.elapsed(), generation);
+        let pending = match Access::of(&request.command) {
+            Access::Query => self.pending_source(),
+            _ => PendingInputs::none(),
+        };
+        let response = self.graphs.execute_with(request, pending);
+        if let Some(legacy) = legacy {
+            legacy.flush();
         }
+        emit!(RequestFinished {
+            ok: response.is_ok(),
+            ms: started.elapsed().as_millis() as u64,
+        });
+        run.admitted.progress.flush_transitions();
         response
     }
 
+    #[cfg(test)]
     pub(super) fn request_span(
         &self,
         run: &RequestRun<'_>,
         request: &Request,
     ) -> Result<Span, ApiError> {
-        let (tenant, channels) = run.tenant.and_then(|tenant| {
-            self.lock().sessions.get(&tenant).map(|session| {
-                (Some(session.name.clone()), Some(session.channels.clone()))
-            })
-        }).unwrap_or_default();
-        let span = tracing::debug_span!(
-            "request",
-            { fields::HOST } = self.id,
-            { fields::REQUEST } = request.id,
-            { fields::TENANT } = tenant.as_deref(),
-            { fields::GRAPH } = %run.key.location.name,
-            { fields::COMMAND } = request.command.name(),
+        let session = self.session_channels(run.tenant);
+        let span = self.new_request_span(
+            run.key,
+            request.id,
+            request.command.name(),
+            session.as_ref().map(|(name, _)| name.as_str()),
         );
-        span.follows_from(&self.span);
-        let telemetry_error = |error| ApiError::Internal(format!("request telemetry: {error}"));
-        attach(&span, INTEREST, Arc::new(run.admitted.progress.clone())).map_err(telemetry_error)?;
-        if matches!(&request.command, Command::Read { .. } | Command::Create { .. }) {
-            let legacy = LegacyProgress::new(run, request, channels, self.events.clone());
-            attach(&span, INTEREST, Arc::new(legacy)).map_err(telemetry_error)?;
-        }
+        self.attach_request_sinks(&span, run, request)?;
         Ok(span)
     }
 
-    /// The request-trace sink on `span`, if the process or host setting asks for one.
-    fn start_trace(
+    fn attach_request_sinks(
         &self,
+        span: &Span,
         run: &RequestRun<'_>,
         request: &Request,
-        span: &Span,
-    ) -> Option<Arc<RequestTrace>> {
-        let CaptureConfig::On { level, retention } = self.capture.clone().unwrap_or_else(context_telemetry::capture) else {
-            return None;
-        };
-        let command = request.command.name();
-        if !traces::is_traced(command) {
-            return None;
+    ) -> Result<Option<Arc<LegacyProgress>>, ApiError> {
+        let telemetry_error = |error| ApiError::Internal(format!("request telemetry: {error}"));
+        self.attach_progress(span, &run.admitted)?;
+        if matches!(&request.command, Command::Read { .. } | Command::Create { .. }) {
+            let channels = self.session_channels(run.tenant).map(|(_, channels)| channels);
+            let subscribers = self.delivery.subscribers.clone().filter(|_| self.public_graph(run.key));
+            let legacy = Arc::new(LegacyProgress::new(run, request, channels, subscribers));
+            attach(span, LEGACY_INTEREST, legacy.clone()).map_err(telemetry_error)?;
+            return Ok(Some(legacy));
         }
-        let tenant = run.tenant.and_then(|tenant| self.lock().sessions.get(&tenant).map(|session| session.name.clone()));
-        let tenant = tenant.as_deref();
-        let graph = run.key.location.name.as_str();
-        let header = traces::Header {
-            graph,
-            request: request.id,
-            tenant,
-            command,
-            daemon_version: &self.daemon.version,
-            generation_before: self.graphs.open_generation(&run.key.location),
-        };
-        let mut fields = Fields::from([
-            (fields::HOST, Field::U64(self.id)),
-            (fields::GRAPH, Field::Str(graph.to_owned())),
-            (fields::COMMAND, Field::Str(command.to_owned())),
-        ]);
-        fields.extend(request.id.map(|id| (fields::REQUEST, Field::U64(id))));
-        fields.extend(tenant.map(|name| (fields::TENANT, Field::Str(name.to_owned()))));
-        let trace = traces::start(&run.key.location.logs_dir(), retention, span, header, fields)?;
-        let interest = Interest { targets: &[], level, spans: true };
-        attach(span, interest, trace.clone()).ok()?;
-        Some(trace)
+        Ok(None)
+    }
+
+    pub(super) fn attach_progress(
+        &self,
+        span: &Span,
+        admitted: &Admitted,
+    ) -> Result<(), ApiError> {
+        attach(span, INTEREST, Arc::new(admitted.progress.clone()))
+            .map_err(|error| ApiError::Internal(format!("request telemetry: {error}")))
     }
 }

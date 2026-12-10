@@ -157,10 +157,8 @@ fn events<'a>(
 fn a_read_and_a_search_leave_the_spans_and_signals_of_the_plan() {
     test::init();
     let dir = tempfile::tempdir().unwrap();
-    // Built before the test span: requests still run under the caller's span.
     let host = new_host(dir.path());
-    let host_signals = host_recorder(&host);
-    let guard = test::span("daemon_coverage");
+    let recorder = host_recorder(&host);
     execute(
         &host,
         1,
@@ -183,8 +181,7 @@ fn a_read_and_a_search_leave_the_spans_and_signals_of_the_plan() {
             limits: Limits::default(),
         },
     );
-    let recorder = guard.recorder();
-    let spans = spans(recorder);
+    let spans = spans(&recorder);
 
     let sequences: Vec<_> = spans.iter().filter(|(_, span)| span.name == "sequence").collect();
     assert_eq!(sequences.len(), 2);
@@ -196,12 +193,13 @@ fn a_read_and_a_search_leave_the_spans_and_signals_of_the_plan() {
     assert!(matches!(hosts[0], Some(Field::U64(_))) && hosts.iter().all(|host| *host == hosts[0]), "{hosts:?}");
     let read = spans.values().find(|span| span.name == "request" && is(span.fields.get(fields::COMMAND), "read"));
     assert!(read.is_some(), "no request{{command=\"read\"}}");
+    assert_eq!(read.unwrap().parent, host.span().id().map(|id| id.into_u64()));
     assert!(is(read.unwrap().fields.get(fields::GRAPH), "g"));
 
     assert_eq!(recorder.signals::<ReadSet>().len(), 1);
-    assert_eq!(recorder.signals::<ReadDone>().len(), 2, "the caller's span sees the request's signals");
+    assert_eq!(recorder.signals::<ReadDone>().len(), 2, "the host sees the request's signals");
     assert!(!recorder.signals::<SearchStart>().is_empty(), "no search signal");
-    let admissions = host_signals.signals::<Admission>();
+    let admissions = recorder.signals::<Admission>();
     assert!(
         admissions.iter().any(|a| a.request == Some(1) && a.graph == "g" && a.decision == Decision::Granted),
         "{admissions:?}"
@@ -220,6 +218,7 @@ fn a_read_and_a_search_leave_the_spans_and_signals_of_the_plan() {
     assert!(spans.values().any(|span| span.name == "save"));
 
     let second = new_host(dir.path());
+    let recorder = host_recorder(&second);
     drop(host);
     execute(
         &second,
@@ -235,7 +234,7 @@ fn a_read_and_a_search_leave_the_spans_and_signals_of_the_plan() {
     let loaded = events(&records, "graph loaded");
     assert_eq!(loaded.len(), 1, "one load, by the second host");
     assert!(matches!(loaded[0].fields.get(fields::BYTES), Some(Field::U64(bytes)) if *bytes > 0));
-    let spans = self::spans(recorder);
+    let spans = self::spans(&recorder);
     let load = spans.values().find(|span| span.name == "load");
     assert!(load.is_some_and(|load| is(load.fields.get(fields::GRAPH), "g")), "no load span");
 }
@@ -329,12 +328,12 @@ fn work_transitions_carry_the_id_of_their_request() {
     test::init();
     let dir = tempfile::tempdir().unwrap();
     let host = new_host(dir.path());
-    let guard = test::span("transitions");
+    let recorder = host_recorder(&host);
     let threads: Vec<_> = [11u64, 12]
         .into_iter()
         .map(|id| {
             let host = host.clone();
-            spawn_in(guard.span().clone(), "reader", 1 << 24, move || {
+            spawn_in(host.span().clone(), "reader", 1 << 24, move || {
                 let command = Command::Read {
                     graph: format!("g{id}"),
                     inputs: vec![text("abcab"), text("bcabc")],
@@ -351,7 +350,7 @@ fn work_transitions_carry_the_id_of_their_request() {
     for thread in threads {
         thread.join().unwrap();
     }
-    let transitions = guard.recorder().signals::<WorkTransition>();
+    let transitions = recorder.signals::<WorkTransition>();
     for id in [11, 12] {
         let phases: Vec<_> = transitions.iter().filter(|t| t.request == Some(id)).map(|t| t.phase.as_str()).collect();
         assert!(phases.contains(&"Reading") && phases.contains(&"Saving"), "{id}: {phases:?}");

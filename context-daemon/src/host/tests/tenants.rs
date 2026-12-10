@@ -42,3 +42,25 @@ fn a_renamed_tenant_keeps_its_identity_and_an_ended_one_is_unknown() {
     f.host.end_tenant(a);
     assert!(matches!(f.host.rename_tenant(a, "b"), Err(ApiError::UnknownTenant)));
 }
+
+#[test]
+fn event_channel_limit_is_per_tenant_and_a_closed_slot_is_reusable() {
+    let f = fixture();
+    let limit = HostConfig::this_process().max_event_channels_per_tenant;
+    let (a, _) = f.tenant("a");
+    let channels: Vec<_> = (0..limit).map(|_| f.host.open_channel(a, noop()).unwrap()).collect();
+    let error = f.host.open_channel(a, noop()).unwrap_err();
+    assert!(matches!(error, ApiError::InvalidInput(message)
+        if message.contains(&format!("{limit} open event channels"))));
+
+    let (b, _) = f.tenant("b");
+    f.host.open_channel(b, noop()).unwrap();
+
+    f.host.close_channel(a, channels[0]);
+    f.host.open_channel(a, noop()).unwrap();
+    assert!(f.host.open_channel(a, noop()).is_err());
+    f.host.end_tenant(a);
+    assert!(matches!(f.host.open_channel(a, noop()), Err(ApiError::UnknownTenant)));
+    let (replacement, _) = f.tenant("a");
+    f.host.open_channel(replacement, noop()).unwrap();
+}

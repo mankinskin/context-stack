@@ -136,6 +136,10 @@ impl WorkTracker {
         self.progress.current(&self.work).map(|phase| phase.phase)
     }
 
+    pub(crate) fn amount(&self) -> Option<(u64, u64, &'static str, Option<usize>)> {
+        self.progress.amount(&self.work)
+    }
+
     pub(crate) fn models(&self) -> &Arc<Models> {
         &self.models
     }

@@ -4,6 +4,7 @@ use super::{
     Caller,
     ExecOptions,
     Host,
+    delivery::Observer,
 };
 use context_api::{
     backend::Backend,
@@ -11,7 +12,6 @@ use context_api::{
         Request,
         Response,
     },
-    event::EventSink,
 };
 
 impl Host {
@@ -46,7 +46,7 @@ impl Backend for HostBackend {
     fn execute_observed(
         &self,
         request: Request,
-        on_event: EventSink,
+        on_event: Observer,
     ) -> Response {
         let opts = ExecOptions {
             wait_ms: None,

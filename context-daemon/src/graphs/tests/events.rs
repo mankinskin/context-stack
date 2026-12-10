@@ -4,14 +4,6 @@ use crate::signals::{
     RequestSaving,
 };
 
-type Recorded = Arc<StdMutex<Vec<Event>>>;
-
-pub(super) fn recorder() -> (Recorded, EventSink) {
-    let events: Recorded = Arc::default();
-    let sink = events.clone();
-    (events, Arc::new(move |event: &Event| sink.lock().unwrap().push(event.clone())))
-}
-
 #[test]
 fn request_signals_report_creation_and_saving_only_when_they_happen() {
     let span = context_telemetry::test::span("request_signals");

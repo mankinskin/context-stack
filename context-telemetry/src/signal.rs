@@ -152,14 +152,22 @@ macro_rules! __signal_struct {
 /// Field expressions are not evaluated when the callsite is disabled.
 #[macro_export]
 macro_rules! emit {
+    (deferred: $($signal:tt)+) => {
+        $crate::__with_deferred(|| $crate::emit!($($signal)+))
+    };
+    (parent: $parent:expr, $($signal:ident)::+ { $($field:ident $(: $value:expr)?),* $(,)? }) => {{
+        let _ = |$($signal)::+ { $($field: _,)* }| {};
+        $crate::emit!(@event [$($signal)::+] [parent: $parent,] [$($field $(: $value)?),*]);
+    }};
     ($($signal:ident)::+ { $($field:ident $(: $value:expr)?),* $(,)? }) => {{
         let _ = |$($signal)::+ { $($field: _,)* }| {};
-        $crate::emit!(@event [$($signal)::+] [$($field $(: $value)?),*]);
+        $crate::emit!(@event [$($signal)::+] [] [$($field $(: $value)?),*]);
     }};
-    (@event [$signal:path] [$($field:ident $(: $value:expr)?),*]) => {
+    (@event [$signal:path] [$($parent:tt)*] [$($field:ident $(: $value:expr)?),*]) => {
         $crate::__tracing::event!(
             name: <$signal as $crate::Signal>::NAME,
             target: <$signal as $crate::Signal>::TARGET,
+            $($parent)*
             <$signal as $crate::Signal>::LEVEL,
             {$(
                 $field = $crate::__field_value(

@@ -12,12 +12,19 @@ use super::{
         AdmitRequest,
         LeaseAction,
     },
+    delivery::{
+        GraphBusy,
+        assert_not_in_sink,
+    },
     guards::{
         Active,
         RunGuard,
     },
     progress::RequestProgress,
-    request::RequestRun,
+    request::{
+        RequestRun,
+        labels,
+    },
     state::{
         GraphKey,
         Lease,
@@ -29,8 +36,6 @@ use super::{
         Pending,
         Step,
         Waiter,
-        assert_not_in_sink,
-        emit,
     },
 };
 use context_api::{
@@ -46,10 +51,10 @@ use context_api::{
         WaitReason,
     },
     error::ApiError,
-    event::Event,
     input,
     types::SaveReport,
 };
+use context_telemetry::emit;
 use crate::work::{
     Event as WorkEvent,
     Fixed,
@@ -69,10 +74,12 @@ impl Host {
     ) -> Response {
         assert_not_in_sink();
         let id = request.id;
-        self.inner
-            .enter(caller.tenant())
-            .and_then(|_call| self.inner.execute(caller, request, opts))
-            .unwrap_or_else(|err| Response::from_result(id, Err(err)))
+        let received = self.inner.clock.now();
+        self.inner.in_host(|| {
+            self.inner.enter(caller.tenant())
+                .and_then(|_call| self.inner.execute(caller, request, opts, received))
+                .unwrap_or_else(|err| Response::from_result(id, Err(err)))
+        })
     }
 }
 
@@ -83,7 +90,7 @@ impl Inner {
         &self,
         run: &RequestRun<'_>,
     ) -> Result<(), ApiError> {
-        let RequestRun { key, admitted, tenant, request, opts } = *run;
+        let RequestRun { key, admitted, request, opts, .. } = *run;
         let progress = &admitted.progress;
         if !key.location.path.is_file() {
             progress.apply(WorkEvent::LoadReady { measured: None });
@@ -91,7 +98,8 @@ impl Inner {
         }
         let path = key.location.path.clone();
         let file_size = key.file_size();
-        let mut waiter = Waiter::new(self, key, tenant, request, opts);
+        let mut waiter = Waiter::new(self, key, request, opts)
+            .loading(admitted.run);
         let loader = self.wait_until(
             &mut waiter,
             |state, now, _| {
@@ -128,6 +136,7 @@ impl Inner {
             progress.apply(WorkEvent::LoadReady { measured: None });
             return Ok(());
         }
+        progress.publish();
         let start = self.clock.now();
         let result = self.graphs.load(&key.reference);
         let now = self.clock.now();
@@ -152,7 +161,7 @@ impl Inner {
         key: &GraphKey,
         run: u64,
     ) {
-        let event = {
+        let signal = {
             let state = self.lock();
             let State {
                 sessions: tenants, access: graphs, ..
@@ -161,17 +170,17 @@ impl Inner {
                 return;
             };
             let tenant = running.tenant;
-            let event = Event::GraphBusy {
+            GraphBusy {
                 graph: key.location.name.clone(),
-                holder: holder_of(tenants, tenant, running.request),
-                eta_ms: Some(millis(running.progress.remaining())),
-            };
-            (event, tenant)
+                path: key.location.path.to_str().map(str::to_owned),
+                except: tenant.map(|tenant| tenant.0),
+                holder: serde_json::to_string(&holder_of(tenants, tenant, running.request))
+                    .expect("serializable wait holder"),
+                eta_ms: millis(running.progress.remaining()),
+            }
         };
-        if let Some(sink) = &self.events {
-            emit(sink, &event.0);
-        }
-        self.broadcast(&event.0, event.1);
+        let GraphBusy { graph, path, except, holder, eta_ms } = signal;
+        emit!(GraphBusy { graph, path, except, holder, eta_ms });
     }
 
     fn execute(
@@ -179,6 +188,7 @@ impl Inner {
         caller: Caller,
         request: Request,
         opts: &ExecOptions,
+        received: std::time::Instant,
     ) -> Result<Response, ApiError> {
         let request = Request {
             id: request.id,
@@ -190,6 +200,31 @@ impl Inner {
             return Ok(self.execute_list(request));
         };
         let key = self.key(&graph)?;
+        let labels = match &request.command {
+            Command::Read { inputs, .. } | Command::Create { inputs, .. } => labels(inputs),
+            _ => Vec::new(),
+        };
+        let command = request.command.name();
+        self.with_request(
+            &key,
+            tenant,
+            request.id,
+            command,
+            labels,
+            opts,
+            received,
+            Some(|result| result.as_ref().is_ok_and(Response::is_ok)),
+            || self.execute_graph(tenant, request, opts, key.clone()),
+        )
+    }
+
+    fn execute_graph(
+        &self,
+        tenant: Option<TenantId>,
+        request: Request,
+        opts: &ExecOptions,
+        key: GraphKey,
+    ) -> Result<Response, ApiError> {
         let id = request.id;
         let access = Access::of(&request.command);
         let context = self.work_context(&key)?;
@@ -220,6 +255,7 @@ impl Inner {
                 self.ensure_loaded(&run)?;
             }
             progress.apply(WorkEvent::BeginFixed(Fixed::Operation));
+            progress.ensure_published();
             let operation_started = self.clock.now();
             let response = self.execute_in_span(&run, request);
             guard.success = response.is_ok();
@@ -272,6 +308,7 @@ impl Inner {
         if let Some(phase) = fixed {
             progress.apply(WorkEvent::BeginFixed(phase));
         }
+        progress.ensure_published();
         let delete = matches!(request.command, Command::Delete { .. });
         let operation_started = self.clock.now();
         let response = self.execute_in_span(&run, request);
@@ -334,8 +371,11 @@ impl Inner {
         )?;
         let mut guard = RunGuard::new(self, key, &admitted, tenant);
         let progress = &admitted.progress;
-        let begin = if save { WorkEvent::CloseSaving } else { WorkEvent::BeginFixed(Fixed::Close) };
-        progress.apply(begin);
+        if let Some(span) = progress.events().and_then(|events| events.span.upgrade()) {
+            self.attach_progress(&span, &admitted)?;
+        }
+        progress.apply(WorkEvent::BeginFixed(Fixed::Close));
+        progress.ensure_published();
         let start = self.clock.now();
         let result = self.graphs.unload(&key.reference, save);
         let now = self.clock.now();

@@ -5,6 +5,7 @@ extern crate self as context_telemetry;
 
 pub mod compact_format;
 mod config;
+mod deferred;
 pub mod fields;
 pub mod format_utils;
 mod init;
@@ -36,6 +37,9 @@ pub use config::{
     load,
     load_with,
 };
+pub use deferred::defer;
+#[doc(hidden)]
+pub use deferred::with_deferred as __with_deferred;
 pub use fields::{
     Field,
     FieldValue,

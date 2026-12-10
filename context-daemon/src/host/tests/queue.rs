@@ -264,22 +264,14 @@ fn locked_graphs_name_the_holding_process() {
     assert_eq!(err.eta_ms, None);
 }
 
-/// A sink that panics while its write waits in the queue, or while an
-/// exclusive lease is announced, leaves nothing behind.
+/// A request observer that panics while its write waits in the queue
+/// leaves nothing behind.
 #[test]
 fn panicking_sinks_leave_no_ticket_or_run_behind() {
     let f = fixture();
     f.create("g");
     let (a, _) = f.tenant("a");
     let (b, _) = f.tenant("b");
-    let (c, _) = f.tenant("c");
-    let panics_on = |wait: bool| -> EventSink {
-        Arc::new(move |event: &Event| {
-            if matches!(event, Event::Wait { .. }) == wait && matches!(event, Event::Wait { .. } | Event::GraphBusy { .. }) {
-                panic!("sink panics");
-            }
-        })
-    };
     let idle_graph = || {
         let state = f.host.inner.lock();
         let graph = &state.access[&f.host.inner.key("g").unwrap().location.path];
@@ -294,7 +286,11 @@ fn panicking_sinks_leave_no_ticket_or_run_behind() {
         stepper.next();
         let opts = ExecOptions {
             wait_ms: None,
-            on_event: Some(panics_on(true)),
+            on_event: Some(Arc::new(|event| {
+                if matches!(event, Event::Wait { .. }) {
+                    panic!("sink panics");
+                }
+            })),
         };
         let request = Request::with_id(2, read("g", &["qq".into()]));
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -306,16 +302,6 @@ fn panicking_sinks_leave_no_ticket_or_run_behind() {
         assert!(reader.join().unwrap().is_ok());
     });
     assert!(idle_graph());
-
-    f.lease(c, LeaseMode::Shared);
-    f.host.open_channel(c, panics_on(false)).unwrap();
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        f.host.lease(b, "g", LeaseMode::Exclusive, None, &ExecOptions::default())
-    }));
-    assert!(result.is_err());
-    assert!(idle_graph());
-    assert!(f.leases("g").iter().all(|lease| lease.mode == LeaseMode::Shared));
-    f.host.release(c, "g").unwrap();
 
     f.run(Caller::Tenant(b), read("g", &["zz".into()])).unwrap();
     f.host.close(Caller::Tenant(b), "g", true, false, &ExecOptions::default()).unwrap();
@@ -329,14 +315,10 @@ fn panicking_sinks_leave_no_ticket_or_run_behind() {
 fn sinks_calling_back_into_the_host_are_detected() {
     let f = fixture();
     f.create("g");
-    let (a, _) = f.tenant("a");
-    let (b, _) = f.tenant("b");
-    f.lease(a, LeaseMode::Shared);
-    let host = Arc::downgrade(&f.host.inner);
-    f.host.open_channel(a, Arc::new(move |_: &Event| {
-        if let Some(inner) = host.upgrade() {
-            Host { inner }.reap();
-        }
-    })).unwrap();
-    let _ = f.host.lease(b, "g", LeaseMode::Exclusive, None, &ExecOptions::default());
+    let host = f.host.clone();
+    let opts = ExecOptions {
+        on_event: Some(Arc::new(move |_: &Event| { host.reap(); })),
+        ..Default::default()
+    };
+    let _ = f.host.execute(Caller::Anonymous, Request::new(search("g")), &opts);
 }

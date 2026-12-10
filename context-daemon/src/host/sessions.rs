@@ -38,8 +38,11 @@ use context_api::{
         TenantKind,
     },
     error::ApiError,
-    event::EventSink,
     util::sync::lock,
+};
+use super::delivery::{
+    EventChannel,
+    Observer,
 };
 
 impl Host {
@@ -94,21 +97,28 @@ impl Host {
 
     /// The tenant's event channel opened: it stays alive while the channel
     /// is open, and receives events of its leased graphs and of requests
-    /// sent without their own sink. `sink` runs on the threads of other
-    /// requests: it must not block or call back into the host (see the
-    /// module docs). Opening a channel removes the caps that closing the
-    /// tenant's last one put on its pinned leases.
+    /// sent without their own sink. A bounded worker runs the sink; a slow
+    /// consumer can miss events. A tenant at its channel limit must close
+    /// one before opening another. Opening a channel removes the caps that
+    /// closing the tenant's last one put on its pinned leases.
     pub fn open_channel(
         &self,
         tenant: TenantId,
-        sink: EventSink,
+        sink: Observer,
     ) -> Result<ChannelId, ApiError> {
         let mut state = self.inner.lock();
         let now = self.inner.clock.now();
         self.inner.sweep(&mut state, now);
         let id = state.next_id();
         let entry = state.sessions.get_mut(&tenant).ok_or(ApiError::UnknownTenant)?;
-        lock(&entry.channels).insert(id, sink);
+        let limit = self.inner.max_event_channels;
+        if lock(&entry.channels).len() >= limit {
+            return Err(ApiError::InvalidInput(format!(
+                "tenant already has the maximum of {limit} open event channels; close one first"
+            )));
+        }
+        let channel = EventChannel::new(sink).map_err(ApiError::from)?;
+        lock(&entry.channels).insert(id, channel);
         entry.last_active = now;
         for lease in state.access.values_mut().filter_map(|graph| graph.leases.get_mut(&tenant)) {
             lease.channel_cap = None;
@@ -140,7 +150,12 @@ impl Host {
             (closed, channels.is_empty())
         };
         entry.last_active = now;
-        if closed.is_some() && empty {
+        if let Some(closed) = closed {
+            closed.close();
+        } else {
+            return;
+        }
+        if empty {
             let cap = now + timing.lease_idle;
             for lease in graphs.values_mut().filter_map(|graph| graph.leases.get_mut(&tenant)) {
                 if lease.pinned {
@@ -221,7 +236,7 @@ impl Inner {
                 break id;
             }
         };
-        let id = TenantId(state.next_id());
+        let id = TenantId(super::NEXT_TENANT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
         self.span.in_scope(|| {
             emit!(Session {
                 tenant: public_id.clone(),
@@ -251,7 +266,9 @@ impl Inner {
         tenant: TenantId,
     ) -> Option<String> {
         let removed = state.sessions.remove(&tenant)?;
-        let _channels = std::mem::take(&mut *lock(&removed.channels));
+        for (_, channel) in std::mem::take(&mut *lock(&removed.channels)) {
+            channel.close();
+        }
         state.secrets.remove(&removed.secret);
         for graph in state.access.values_mut() {
             graph.leases.remove(&tenant);

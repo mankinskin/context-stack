@@ -5,10 +5,7 @@ mod pending;
 mod plan;
 
 use std::{
-    sync::{
-        Arc,
-        Mutex as StdMutex,
-    },
+    sync::Mutex as StdMutex,
     thread,
     time::Duration,
 };
@@ -126,10 +123,8 @@ fn kept_open_graphs_lock_other_sessions_and_save_on_shutdown() {
     let mut config = GraphsConfig::new(dir.path());
     config.keep_open = true;
     config.save = SaveMode::Manual;
-    let mut server = Graphs::new(config);
-    let events = Arc::new(StdMutex::new(Vec::new()));
-    let sink = events.clone();
-    server.set_event_sink(Arc::new(move |event: &Event| sink.lock().unwrap().push(event.clone())));
+    let server = Graphs::new(config);
+    let span = context_telemetry::test::span("graph_changed_and_saved");
     run(&server, Command::New { graph: "g".into(), overwrite: false }).unwrap();
     run(&server, read("g", vec![text("abcabc")])).unwrap();
     assert!(info(&server, "g").dirty);
@@ -141,9 +136,9 @@ fn kept_open_graphs_lock_other_sessions_and_save_on_shutdown() {
 
     server.shutdown().unwrap();
     assert_eq!(info(&client, "g").input_count, 1);
-    let events = events.lock().unwrap();
-    assert!(events.iter().any(|e| matches!(e, Event::GraphChanged { new_inputs, .. } if new_inputs == &[0])));
-    assert!(events.iter().any(|e| matches!(e, Event::Saved { .. })));
+    let changed = span.recorder().signals::<crate::host::GraphChanged>();
+    assert_eq!(changed[0].new_inputs, "[0]");
+    assert_eq!(span.recorder().signals::<crate::host::GraphSaved>().len(), 1);
 }
 
 

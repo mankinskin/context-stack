@@ -44,6 +44,21 @@ impl Item {
 }
 
 impl Reading {
+    pub(super) fn amount(
+        &self,
+        items: &[f64],
+    ) -> (u64, u64, Option<usize>) {
+        let index = self.item.as_ref().map(|item| item.index);
+        let done = items[..index.unwrap_or(self.next)].iter().sum::<f64>() as u64
+            + self.item.as_ref().map_or(0, |item| item.done as u64);
+        let total = items.iter().sum::<f64>() as u64;
+        let item = index.or_else(|| {
+            items.iter().enumerate().skip(self.next)
+                .find_map(|(index, size)| (*size > 0.0).then_some(index))
+        });
+        (done, total, item)
+    }
+
     pub(super) fn start_item(
         &mut self,
         index: usize,

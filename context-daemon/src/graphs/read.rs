@@ -11,7 +11,6 @@ use super::{
 };
 use context_api::{
     error::ApiError,
-    event::Event,
     input::Sequence,
     types::{
         ReadReport,
@@ -20,6 +19,10 @@ use context_api::{
 };
 
 use crate::{
+    host::{
+        GraphChanged,
+        GraphSaved,
+    },
     ops,
     signals::{
         RequestCreated,
@@ -67,7 +70,7 @@ impl Graphs {
         let slot = match (found, create) {
             (Err(ApiError::GraphNotFound { .. }), true) => {
                 let slot = self.create(&graph, false)?;
-                emit!(RequestCreated {});
+                emit!(deferred: RequestCreated {});
                 slot
             },
             (found, _) => found?,
@@ -86,19 +89,22 @@ impl Graphs {
         if !outcome.inputs.is_empty() {
             open.mark_dirty();
             slot.publish(&open);
-            self.emit(Event::GraphChanged {
+            emit!(GraphChanged {
                 graph: name.clone(),
+                path: slot.location.path.to_str().map(str::to_owned),
                 generation,
                 vertex_count: after,
-                new_inputs: outcome.inputs.iter().map(|input| input.id).collect(),
+                new_inputs: serde_json::to_string(&outcome.inputs.iter().map(|input| input.id).collect::<Vec<_>>())
+                    .expect("serializable input IDs"),
             });
         }
         let saved = if open.is_dirty() && self.should_save(save) {
-            emit!(RequestSaving {});
+            emit!(deferred: RequestSaving {});
             let report = open.save()?;
             slot.publish(&open);
-            self.emit(Event::Saved {
+            emit!(GraphSaved {
                 graph: name.clone(),
+                path: slot.location.path.to_str().map(str::to_owned),
                 generation: report.generation,
             });
             Some(report)

@@ -26,7 +26,7 @@ const BANNED: [&str; 9] = [
 ];
 
 /// Progress plumbing that graph code no longer takes as a parameter.
-const NO_CALLBACKS: [&str; 2] = ["EventSink", "SignalSink"];
+const NO_CALLBACKS: [&str; 3] = ["EventSink", "SignalSink", "Observer"];
 
 fn sources(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
@@ -110,4 +110,17 @@ fn graph_code_takes_no_progress_callbacks() {
         })
         .collect();
     assert!(hits.is_empty(), "progress callbacks in graphs/: {hits:#?}");
+}
+
+#[test]
+fn event_sink_is_owned_by_delivery() {
+    let delivery = Path::new(ROOT).join("src/host/delivery");
+    let tests = Path::new(ROOT).join("src/host/tests");
+    let hits: Vec<_> = src().into_iter()
+        .filter(|(path, text)| {
+            !path.starts_with(&delivery) && !path.starts_with(&tests) && text.contains("EventSink")
+        })
+        .map(|(path, _)| path)
+        .collect();
+    assert!(hits.is_empty(), "EventSink used outside delivery: {hits:#?}");
 }

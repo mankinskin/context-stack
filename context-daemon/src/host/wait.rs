@@ -1,7 +1,7 @@
-//! Waiting under the state mutex, `wait` events and event delivery.
+//! Waiting under the state mutex and publishing wait signals.
 
 use std::{
-    cell::Cell,
+    path::PathBuf,
     time::{
         Duration,
         Instant,
@@ -12,12 +12,20 @@ use super::{
     ExecOptions,
     Inner,
     TenantId,
+    delivery::LegacyEvent,
+    progress::publish,
+    request::RequestEvents,
     state::{
         GraphKey,
         State,
         millis,
     },
+    timer::{
+        BlockedEntry,
+        WaitSource,
+    },
 };
+pub(super) use super::delivery::assert_not_in_sink;
 use context_telemetry::emit;
 use tracing::Span;
 
@@ -33,12 +41,9 @@ use context_api::{
         WaitReason,
     },
     error::ApiError,
-    event::{
-        Event,
-        EventSink,
-    },
-    util::sync::lock,
+    event::Event,
 };
+use crate::work::Work;
 
 /// A `wait` event repeats only when the estimate changes by more than
 /// this share (or the reason or position changes).
@@ -52,35 +57,6 @@ pub(super) struct Pending {
     pub(super) eta: Option<Duration>,
 }
 
-thread_local! {
-    /// Event sinks running on this thread.
-    static IN_SINK: Cell<usize> = const { Cell::new(0) };
-}
-
-/// Run an event sink, marking its thread as inside one.
-pub(super) fn emit(
-    sink: &EventSink,
-    event: &Event,
-) {
-    struct Mark;
-    impl Drop for Mark {
-        fn drop(&mut self) {
-            IN_SINK.with(|depth| depth.set(depth.get() - 1));
-        }
-    }
-    IN_SINK.with(|depth| depth.set(depth.get() + 1));
-    let _mark = Mark;
-    sink(event);
-}
-
-/// Debug check of the sink contract: sinks do not call back into the host.
-pub(super) fn assert_not_in_sink() {
-    debug_assert!(
-        IN_SINK.with(Cell::get) == 0,
-        "an event sink called back into the Host (sinks must not block or reenter it)"
-    );
-}
-
 pub(super) enum Step<T> {
     Done(T),
     Fail(ApiError),
@@ -88,11 +64,12 @@ pub(super) enum Step<T> {
 }
 
 /// The `wait` events of one waiting request.
-pub(super) struct Waiter<'a> {
+pub(super) struct Waiter {
     graph: String,
     request: Option<u64>,
-    tenant: Option<TenantId>,
-    on_event: Option<&'a EventSink>,
+    path: PathBuf,
+    events: Option<RequestEvents>,
+    source: WaitSource,
     deadline: Option<Instant>,
     since: Option<u64>,
     /// Whether this wait is an admission (its decisions are signals).
@@ -104,19 +81,22 @@ pub(super) struct Waiter<'a> {
     last: Option<(Instant, WaitReason, usize, Option<u64>)>,
 }
 
-impl<'a> Waiter<'a> {
+impl Waiter {
     pub(super) fn new(
         inner: &Inner,
         key: &GraphKey,
-        tenant: Option<TenantId>,
         request: Option<u64>,
-        opts: &'a ExecOptions,
+        opts: &ExecOptions,
     ) -> Self {
         Self {
             graph: key.location.name.clone(),
             request,
-            tenant,
-            on_event: opts.on_event.as_ref(),
+            path: key.location.path.clone(),
+            events: inner.request_events(key, request),
+            source: WaitSource::Query {
+                work: None,
+                tenant: None,
+            },
             deadline: opts
                 .wait_ms
                 .map(|ms| inner.clock.now() + Duration::from_millis(ms)),
@@ -129,8 +109,29 @@ impl<'a> Waiter<'a> {
     }
 
     /// Report the decisions of this wait as `Admission` signals.
-    pub(super) fn admitting(mut self) -> Self {
+    pub(super) fn admitting(
+        mut self,
+        work: Option<Work>,
+        tenant: Option<TenantId>,
+    ) -> Self {
         self.admission = true;
+        self.source = WaitSource::Query { work, tenant };
+        self
+    }
+
+    pub(super) fn ticket(
+        mut self,
+        ticket: u64,
+    ) -> Self {
+        self.source = WaitSource::Ticket(ticket);
+        self
+    }
+
+    pub(super) fn loading(
+        mut self,
+        run: u64,
+    ) -> Self {
+        self.source = WaitSource::Loading(run);
         self
     }
 
@@ -215,81 +216,31 @@ impl<'a> Waiter<'a> {
             }
         })
     }
+
+    fn legacy(
+        &self,
+        event: Event,
+    ) {
+        if let Some(span) = self.events.as_ref().and_then(|events| events.span.upgrade()) {
+            emit!(parent: span.as_ref(), LegacyEvent {
+                event: serde_json::to_string(&event).expect("serializable wait"),
+            });
+        }
+    }
 }
 
 impl Inner {
-    /// Send a request's event to its sink, else to its tenant's channels.
-    pub(super) fn deliver(
-        &self,
-        tenant: Option<TenantId>,
-        on_event: Option<&EventSink>,
-        event: &Event,
-    ) {
-        if let Some(sink) = on_event {
-            emit(sink, event);
-            return;
-        }
-        let Some(tenant) = tenant else { return };
-        let sinks: Vec<EventSink> = self
-            .lock()
-            .sessions
-            .get(&tenant)
-            .map(|t| lock(&t.channels).values().cloned().collect())
-            .unwrap_or_default();
-        for sink in sinks {
-            emit(&sink, event);
-        }
-    }
-
-    /// Send a request's `wait` or `wait_end` like [`Self::deliver`]; an
-    /// anonymous request's (no sink, no tenant) goes to `HostConfig::events`
-    /// instead, where its read progress goes too, so a one-shot client
-    /// subscribed to the `wait` topic sees its own waits.
-    fn deliver_wait(
-        &self,
-        tenant: Option<TenantId>,
-        on_event: Option<&EventSink>,
-        event: &Event,
-    ) {
-        match (tenant, on_event, &self.events) {
-            (None, None, Some(sink)) => emit(sink, event),
-            _ => self.deliver(tenant, on_event, event),
-        }
-    }
-
-    /// Send a graph event to the channels of all tenants leasing it.
-    pub(super) fn broadcast(
-        &self,
-        event: &Event,
-        except: Option<TenantId>,
-    ) {
-        let Some(name) = event.graph() else { return };
-        let sinks: Vec<EventSink> = {
-            let state = self.lock();
-            state
-                .access
-                .values()
-                .filter(|graph| graph.name() == name)
-                .flat_map(|graph| graph.leases.keys())
-                .filter(|tenant| Some(**tenant) != except)
-                .filter_map(|tenant| state.sessions.get(tenant))
-                .flat_map(|tenant| lock(&tenant.channels).values().cloned().collect::<Vec<_>>())
-                .collect()
-        };
-        for sink in sinks {
-            emit(&sink, event);
-        }
-    }
-
     /// Wait until `step` is done, sending `wait` events. On a failure or
     /// after the deadline `cleanup` runs under the lock; a deadline gives
     /// `Busy` with the holder and estimate of the last wait.
     pub(super) fn wait_until<T>(
         &self,
-        waiter: &mut Waiter<'_>,
+        waiter: &mut Waiter,
         mut step: impl FnMut(&mut State, Instant, bool) -> Step<T>,
         mut cleanup: impl FnMut(&mut State),
     ) -> Result<T, ApiError> {
+        let id = waiter.events.as_ref().map(|events| events.id);
+        let mut blocked = Blocking { inner: self, id, installed: false };
         let mut state = self.lock();
         let result = loop {
             let now = self.clock.now();
@@ -320,10 +271,36 @@ impl Inner {
                     if !std::mem::replace(&mut waiter.queued, true) {
                         waiter.decide(Decision::Queued, pending.position);
                     }
+                    let mut phase = None;
+                    if let (Some(id), Some(events)) = (id, &waiter.events) {
+                        let changed = state.blocked.get(&id).is_none_or(|old| {
+                            old.pending.reason != pending.reason
+                                || old.pending.position != pending.position
+                                || old.pending.holder != pending.holder
+                        });
+                        let entry = BlockedEntry {
+                            events: events.clone(),
+                            path: waiter.path.clone(),
+                            pending: pending.clone(),
+                            source: waiter.source.clone(),
+                            sampled: now,
+                        };
+                        if changed {
+                            phase = entry.snapshot(&state, now);
+                        }
+                        state.blocked.insert(id, entry);
+                        blocked.installed = true;
+                    }
                     let interval = state.timing.wait_events;
-                    if let Some(event) = waiter.update(&pending, now, self.clock.unix_ms(), interval) {
+                    let legacy = waiter.update(&pending, now, self.clock.unix_ms(), interval);
+                    if phase.is_some() || legacy.is_some() {
                         drop(state);
-                        self.deliver_wait(waiter.tenant, waiter.on_event, &event);
+                        if let Some(event) = legacy {
+                            waiter.legacy(event);
+                        }
+                        if let (Some(events), Some(phase)) = (&waiter.events, phase) {
+                            publish(events, phase);
+                        }
                         state = self.lock();
                         continue;
                     }
@@ -339,10 +316,39 @@ impl Inner {
                 },
             }
         };
+        blocked.remove(&mut state);
         drop(state);
         self.changed.notify_all();
         if let Some(event) = waiter.end() {
-            self.deliver_wait(waiter.tenant, waiter.on_event, &event);
+            waiter.legacy(event);
+        }
+
+        struct Blocking<'a> {
+            inner: &'a Inner,
+            id: Option<u64>,
+            installed: bool,
+        }
+
+        impl Blocking<'_> {
+            fn remove(
+                &mut self,
+                state: &mut State,
+            ) {
+                if let Some(id) = self.id
+                    && let Some(entry) = state.blocked.remove(&id)
+                {
+                    entry.events.route.invalidate();
+                }
+                self.installed = false;
+            }
+        }
+
+        impl Drop for Blocking<'_> {
+            fn drop(&mut self) {
+                if self.installed {
+                    self.remove(&mut self.inner.lock());
+                }
+            }
         }
         result
     }

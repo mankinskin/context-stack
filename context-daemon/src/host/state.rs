@@ -39,10 +39,11 @@ use context_api::{
         LeaseMode,
         TenantKind,
         WaitHolder,
+        WaitReason,
     },
-    event::EventSink,
     util::sync::lock,
 };
+use super::delivery::EventChannel;
 
 use crate::store::GraphLocation;
 use crate::work::{
@@ -50,7 +51,7 @@ use crate::work::{
     Work,
 };
 
-pub(super) type Channels = Arc<Mutex<HashMap<u64, EventSink>>>;
+pub(super) type Channels = Arc<Mutex<HashMap<u64, EventChannel>>>;
 
 pub(super) struct TenantSession {
     pub(super) secret: String,
@@ -372,6 +373,7 @@ pub(super) struct State {
     /// Host calls in progress (admitted before any drain), by id, with
     /// their tenant.
     pub(super) calls: HashMap<u64, Option<TenantId>>,
+    pub(super) blocked: HashMap<u64, super::timer::BlockedEntry>,
 }
 
 impl State {
@@ -405,4 +407,71 @@ pub(super) fn holder_of(
 
 pub(super) fn millis(duration: Duration) -> u64 {
     duration.as_millis() as u64
+}
+
+impl GraphAccess {
+    /// An exclusive operation of another caller runs or drains.
+    pub(super) fn exclusive_operation(
+        &self,
+        tenant: Option<TenantId>,
+        models: &Models,
+        now: Instant,
+    ) -> Option<(Option<TenantId>, Option<u64>, Duration)> {
+        let blocker = if let Some(writer) = self.writer() {
+            writer.access.exclusive()
+                .then(|| (writer.tenant, writer.request, writer.progress.remaining_at(now)))
+        } else {
+            self.queue.iter()
+                .find(|ticket| self.exclusive_holder(ticket.tenant).is_none())
+                .filter(|ticket| ticket.access.exclusive())
+                .map(|ticket| {
+                    let drain = self.drain_for(ticket.access, ticket.tenant, now)
+                        .map_or(Duration::ZERO, |(_, eta)| eta);
+                    (ticket.tenant, ticket.request, drain.saturating_add(ticket.work.estimate(models)))
+                })
+        };
+        blocker.filter(|(other, _, _)| other.is_none() || *other != tenant)
+    }
+
+    pub(super) fn writers_ahead(
+        &self,
+        index: usize,
+    ) -> Vec<usize> {
+        (0..index).filter(|&i| self.exclusive_holder(self.queue[i].tenant).is_none()).collect()
+    }
+
+    pub(super) fn writer_pending(
+        &self,
+        index: usize,
+        ahead: Vec<usize>,
+        tenants: &HashMap<TenantId, TenantSession>,
+        models: &Models,
+        now: Instant,
+    ) -> Option<Pending> {
+        let writer = self.writer();
+        if writer.is_none() && ahead.is_empty() {
+            return None;
+        }
+        let writer_eta = writer.map_or(Duration::ZERO, |run| run.progress.remaining_at(now));
+        let eta = ahead.iter().fold(writer_eta, |eta, &i| {
+            let ticket = &self.queue[i];
+            let drain = self.drain_for(ticket.access, ticket.tenant, now)
+                .map_or(Duration::ZERO, |(_, eta)| eta);
+            eta.max(drain).saturating_add(ticket.work.estimate(models))
+        });
+        let ticket = &self.queue[index];
+        let eta = self.drain_for(ticket.access, ticket.tenant, now)
+            .map_or(eta, |(_, drain)| eta.max(drain));
+        let holder = if let Some(run) = writer {
+            Some(holder_of(tenants, run.tenant, run.request))
+        } else {
+            ahead.first().map(|&i| holder_of(tenants, self.queue[i].tenant, self.queue[i].request))
+        };
+        Some(Pending {
+            reason: WaitReason::WriterQueue,
+            holder,
+            position: usize::from(writer.is_some()) + ahead.len(),
+            eta: Some(eta),
+        })
+    }
 }

@@ -1,5 +1,4 @@
 use super::{
-    events::recorder,
     leases::{
         create_g,
         leased,
@@ -27,9 +26,8 @@ fn lock_wait_reports_the_holder_and_succeeds_after_release() {
     config.keep_open = true;
     config.lease = true;
     config.lock_wait = Some(Duration::from_secs(10));
-    let mut waiter = Graphs::new(config);
-    let (events, sink) = recorder();
-    waiter.set_event_sink(sink);
+    let waiter = Graphs::new(config);
+    let span = context_telemetry::test::span("file_lock_wait");
     info(&waiter, "g");
 
     let held = lock_file(&waiter);
@@ -40,7 +38,10 @@ fn lock_wait_reports_the_holder_and_succeeds_after_release() {
     run(&waiter, read("g", vec![text("xyzxyz")])).unwrap();
     release.join().unwrap();
     assert_eq!(info(&waiter, "g").input_count, 2);
-    let events = events.lock().unwrap();
+    use context_api::event::Event;
+    let events: Vec<_> = span.recorder().signals::<crate::host::FileWait>().into_iter()
+        .map(|signal| crate::host::file_wait(signal, None))
+        .collect();
     let waits: Vec<_> = events
         .iter()
         .filter_map(|e| match e {

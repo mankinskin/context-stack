@@ -13,9 +13,13 @@ use super::Graphs;
 use context_trace::positioned::GraphRead;
 use context_api::{
     error::ApiError,
-    event::Event,
     types::SaveReport,
     util::sync::lock,
+};
+use context_telemetry::emit;
+use crate::{
+    host::GraphSaved,
+    signals::RequestSaving,
 };
 
 use crate::store::{
@@ -87,8 +91,9 @@ impl Graphs {
                     let saved = self.save_open(&mut open);
                     if saved.is_ok() {
                         slot.publish(&open);
-                        self.emit(Event::Saved {
+                        emit!(GraphSaved {
                             graph: slot.location.name.clone(),
+                            path: slot.location.path.to_str().map(str::to_owned),
                             generation: open.meta.generation,
                         });
                     }
@@ -128,8 +133,9 @@ impl Graphs {
             let report = self.save_open(&mut open);
             if let Ok(report) = &report {
                 slot.publish(&open);
-                self.emit(Event::Saved {
+                emit!(GraphSaved {
                     graph: slot.location.name.clone(),
+                    path: slot.location.path.to_str().map(str::to_owned),
                     generation: report.generation,
                 });
             }
@@ -209,8 +215,15 @@ impl Graphs {
         {
             let mut open = lock(&slot.open);
             if save && open.is_dirty() {
-                saved = Some(self.save_open(&mut open)?);
+                emit!(deferred: RequestSaving {});
+                let report = self.save_open(&mut open)?;
                 slot.publish(&open);
+                emit!(GraphSaved {
+                    graph: slot.location.name.clone(),
+                    path: slot.location.path.to_str().map(str::to_owned),
+                    generation: report.generation,
+                });
+                saved = Some(report);
             }
         }
         self.drop_loaded(&slot);

@@ -48,8 +48,18 @@ impl AppState {
         access: &Access,
         request: ControlRequest,
     ) -> ControlResponse {
+        self.control_with(caller, access, request, ExecOptions::default()).await
+    }
+
+    pub(crate) async fn control_with(
+        &self,
+        caller: Caller,
+        access: &Access,
+        request: ControlRequest,
+        opts: ExecOptions,
+    ) -> ControlResponse {
         let id = request.id;
-        let outcome = match self.run_control(caller, access, request.control).await {
+        let outcome = match self.run_control(caller, access, request, opts).await {
             Ok(reply) => ControlOutcome::Ok(reply),
             Err(mut error) => {
                 self.add_log_tail(access, &mut error);
@@ -63,8 +73,10 @@ impl AppState {
         &self,
         caller: Caller,
         access: &Access,
-        control: Control,
+        request: ControlRequest,
+        opts: ExecOptions,
     ) -> Result<ControlReply, ErrorResponse> {
+        let ControlRequest { id, control } = request;
         let daemon = &self.inner.daemon;
         if access.scope == Scope::Client {
             let Some(needed) = control_permission(&control) else {
@@ -199,8 +211,8 @@ impl AppState {
                 })
             },
             control => {
-                let request = ControlRequest::new(control);
-                tokio::task::spawn_blocking(move || host.control(caller, request, &ExecOptions::default()))
+                let request = ControlRequest { id, control };
+                tokio::task::spawn_blocking(move || host.control(caller, request, &opts))
                     .await
                     .map_err(|err| api(ApiError::Internal(format!("control task failed: {err}"))))?
                     .into_result()

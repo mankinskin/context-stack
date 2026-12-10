@@ -86,15 +86,18 @@ impl Host {
                 wait_ms,
                 ttl_ms,
             } => need_tenant()
-                .and_then(|tenant| self.lease(tenant, &graph, mode, ttl_ms, &opts.with_wait(wait_ms))),
+                .and_then(|tenant| self.lease_request(tenant, &graph, mode, ttl_ms, id, &opts.with_wait(wait_ms))),
             Control::Release { graph } => need_tenant().and_then(|tenant| self.release(tenant, &graph)),
-            Control::Load { graph } => self.load(caller, &graph, opts),
+            Control::Load { graph } => self.load_request(caller, &graph, id, opts),
             Control::Close {
                 graph,
                 save,
                 wait_ms,
                 force,
-            } => self.close(caller, &graph, save, force, &opts.with_wait(wait_ms)),
+            } => {
+                let _ = force;
+                self.close_request(caller, &graph, save, id, &opts.with_wait(wait_ms))
+            },
             _ => Err(ApiError::Unsupported("this control is handled by the daemon".into())),
         };
         ControlResponse {
@@ -119,9 +122,28 @@ impl Host {
         ttl_ms: Option<u64>,
         opts: &ExecOptions,
     ) -> Result<ControlReply, ApiError> {
+        self.lease_request(tenant, graph, mode, ttl_ms, None, opts)
+    }
+
+    fn lease_request(
+        &self,
+        tenant: TenantId,
+        graph: &str,
+        mode: LeaseMode,
+        ttl_ms: Option<u64>,
+        id: Option<u64>,
+        opts: &ExecOptions,
+    ) -> Result<ControlReply, ApiError> {
         assert_not_in_sink();
-        let _call = self.inner.enter(Some(tenant))?;
-        self.inner.lease(tenant, graph, mode, ttl_ms, opts)
+        let inner = &self.inner;
+        let received = inner.clock.now();
+        inner.in_host(|| {
+            let _call = inner.enter(Some(tenant))?;
+            let key = inner.key(graph)?;
+            inner.with_request(&key, Some(tenant), id, "lease", Vec::new(), opts, received, None, || {
+                inner.lease(key.clone(), tenant, mode, ttl_ms, id, opts)
+            })
+        })
     }
 
     pub fn release(
@@ -165,9 +187,26 @@ impl Host {
         graph: &str,
         opts: &ExecOptions,
     ) -> Result<ControlReply, ApiError> {
+        self.load_request(caller, graph, None, opts)
+    }
+
+    fn load_request(
+        &self,
+        caller: Caller,
+        graph: &str,
+        id: Option<u64>,
+        opts: &ExecOptions,
+    ) -> Result<ControlReply, ApiError> {
         assert_not_in_sink();
-        let _call = self.inner.enter(caller.tenant())?;
-        self.inner.load(caller, graph, opts)
+        let inner = &self.inner;
+        let received = inner.clock.now();
+        inner.in_host(|| {
+            let _call = inner.enter(caller.tenant())?;
+            let key = inner.key(graph)?;
+            inner.with_request(&key, caller.tenant(), id, "load", Vec::new(), opts, received, None, || {
+                inner.load(key.clone(), caller, id, opts)
+            })
+        })
     }
 
     /// Save (if `save`), unload and drop the file lock and all leases, as
@@ -185,16 +224,30 @@ impl Host {
         force: bool,
         opts: &ExecOptions,
     ) -> Result<ControlReply, ApiError> {
-        assert_not_in_sink();
         let _ = force;
-        let _call = self.inner.enter(caller.tenant())?;
-        let key = self.inner.key(graph)?;
-        let tenant = self.inner.begin(caller)?;
-        let _active = Active(&self.inner, tenant);
-        let saved = self.inner.close(tenant, &key, save, None, opts)?;
-        Ok(ControlReply::Closed {
-            graph: key.location.name,
-            saved,
+        self.close_request(caller, graph, save, None, opts)
+    }
+
+    fn close_request(
+        &self,
+        caller: Caller,
+        graph: &str,
+        save: bool,
+        id: Option<u64>,
+        opts: &ExecOptions,
+    ) -> Result<ControlReply, ApiError> {
+        assert_not_in_sink();
+        let inner = &self.inner;
+        let received = inner.clock.now();
+        inner.in_host(|| {
+            let _call = inner.enter(caller.tenant())?;
+            let key = inner.key(graph)?;
+            let tenant = inner.begin(caller)?;
+            let _active = Active(inner, tenant);
+            let saved = inner.with_request(&key, tenant, id, "close", Vec::new(), opts, received, None, || {
+                inner.close(tenant, &key, save, id, opts)
+            })?;
+            Ok(ControlReply::Closed { graph: key.location.name, saved })
         })
     }
 }
@@ -202,13 +255,13 @@ impl Host {
 impl Inner {
     fn lease(
         &self,
+        key: GraphKey,
         tenant: TenantId,
-        graph: &str,
         mode: LeaseMode,
         ttl_ms: Option<u64>,
+        request: Option<u64>,
         opts: &ExecOptions,
     ) -> Result<ControlReply, ApiError> {
-        let key = self.key(graph)?;
         if !key.location.path.is_file() {
             return Err(ApiError::GraphNotFound {
                 graph: key.location.name,
@@ -237,7 +290,7 @@ impl Inner {
                     access: Access::Upgrade,
                     work,
                     lease: Some(lease),
-                    request: None,
+                    request,
                 },
                 opts,
             )?
@@ -248,12 +301,12 @@ impl Inner {
                     tenant: Some(tenant),
                     action: LeaseAction::Pin(lease),
                     work: Some(work),
-                    request: None,
+                    request,
                 },
                 opts,
             )?
         };
-        let run = RequestRun { key: &key, admitted: &admitted, tenant: Some(tenant), request: None, opts };
+        let run = RequestRun { key: &key, admitted: &admitted, tenant: Some(tenant), request, opts };
         let progress = &admitted.progress;
         let mut guard = RunGuard::new(self, &key, &admitted, Some(tenant));
         guard.rollback = true;
@@ -263,6 +316,7 @@ impl Inner {
         self.ensure_loaded(&run)?;
         guard.loaded = Some(self.graphs.is_open(&key.location));
         progress.apply(WorkEvent::BeginFixed(Fixed::Open));
+        progress.ensure_published();
         let opened_at = self.clock.now();
         let (ttl_ms, capped) = self.grant(tenant, &key, ttl_ms)?;
         guard.success = true;
@@ -326,11 +380,11 @@ impl Inner {
 
     fn load(
         &self,
+        key: GraphKey,
         caller: Caller,
-        graph: &str,
+        request: Option<u64>,
         opts: &ExecOptions,
     ) -> Result<ControlReply, ApiError> {
-        let key = self.key(graph)?;
         if !key.location.path.is_file() {
             return Err(ApiError::GraphNotFound {
                 graph: key.location.name,
@@ -344,12 +398,12 @@ impl Inner {
                 tenant,
                 action: LeaseAction::None,
                 work: Some(Work::load(self.graphs.is_open(&key.location), key.file_size())),
-                request: None,
+                request,
             },
             opts,
         )?;
         let mut guard = RunGuard::new(self, &key, &admitted, tenant);
-        self.ensure_loaded(&RequestRun { key: &key, admitted: &admitted, tenant, request: None, opts })?;
+        self.ensure_loaded(&RequestRun { key: &key, admitted: &admitted, tenant, request, opts })?;
         guard.loaded = Some(self.graphs.is_open(&key.location));
         guard.success = true;
         Ok(ControlReply::Loaded {

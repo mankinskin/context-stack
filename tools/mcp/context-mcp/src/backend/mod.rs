@@ -101,6 +101,17 @@ impl DaemonClient {
     pub fn is_connected(&self) -> bool {
         lock(&self.state).live().is_some()
     }
+
+    fn run_control(
+        &self,
+        control: Control,
+        sink: Option<EventSink>,
+    ) -> Result<ControlReply, ErrorResponse> {
+        if let Control::Lease { graph, .. } | Control::Load { graph } = &control {
+            lock(&self.state).leased.insert(graph.clone());
+        }
+        self.tenant_control(&control, sink)
+    }
 }
 
 impl Backend for DaemonClient {
@@ -139,13 +150,15 @@ impl Controls for DaemonClient {
         &self,
         control: Control,
     ) -> Result<ControlReply, ErrorResponse> {
-        if let Some(graph) = match &control {
-            Control::Lease { graph, .. } | Control::Load { graph } => Some(graph),
-            _ => None,
-        } {
-            lock(&self.state).leased.insert(graph.clone());
-        }
-        self.tenant_control(&control)
+        self.run_control(control, None)
+    }
+
+    fn control_observed(
+        &self,
+        control: Control,
+        on_event: EventSink,
+    ) -> Result<ControlReply, ErrorResponse> {
+        self.run_control(control, Some(on_event))
     }
 
     fn take_notes(&self) -> Vec<String> {

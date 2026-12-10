@@ -47,18 +47,16 @@
 //! [`Host::unload_all`] saves and unloads; a graph that fails to save stays
 //! loaded, and [`Host::end_shutdown`] admits requests again.
 //!
-//! **Event sinks** (`ExecOptions::on_event`, channel sinks of
-//! [`Host::open_channel`], `HostConfig::events`) run synchronously on the
-//! thread of a request, for example in the middle of a read. They must not
-//! block and must not call back into the [`Host`]: a sink that, say, closes
-//! the graph it gets events of would wait for the very request that runs
-//! it. A transport hands events to its own queue and sends them from
-//! another task. Debug builds assert that no host call comes from a sink.
+//! Request observers ([`ExecOptions::on_event`]) are trusted synchronous
+//! adapters: they must not block or call back into the host. Tenant channels
+//! and the subscriber sink use bounded queues; lagging consumers lose events
+//! rather than blocking a request. Debug builds reject reentrant sink calls.
 
 mod access;
 mod admission;
 mod backend;
 mod clock;
+mod delivery;
 mod execute;
 mod guards;
 mod leases;
@@ -68,9 +66,11 @@ mod pending;
 mod progress;
 mod read_progress;
 mod request;
+mod request_trace;
 mod state;
 mod status;
 mod sessions;
+mod timer;
 mod work_context;
 #[cfg(test)]
 mod tests;
@@ -103,8 +103,11 @@ use context_telemetry::fields;
 use tracing::Span;
 
 use self::{
+    delivery::{
+        Delivery,
+        Observer,
+    },
     state::State,
-    wait::emit,
 };
 use context_api::{
     PROTOCOL_VERSION,
@@ -113,11 +116,15 @@ use context_api::{
         Secret,
     },
     error::ErrorResponse,
-    event::{
-        Event,
-        EventSink,
-    },
 };
+
+pub(crate) use delivery::{
+    FileWait,
+    GraphChanged,
+    GraphSaved,
+};
+#[cfg(test)]
+pub(crate) use delivery::file_wait;
 
 use crate::graphs::{
     Graphs,
@@ -133,10 +140,10 @@ pub struct HostConfig {
     /// Requests one tenant may have waiting in writer queues; the next one
     /// gets `Busy`.
     pub max_queued_per_tenant: usize,
-    /// Receives every session event and every `graph_busy` (subscribers
-    /// that are not tenants). Must not block or call back into the host
-    /// (see the module docs).
-    pub events: Option<EventSink>,
+    /// Maximum number of open event channels (and their workers) per tenant.
+    pub max_event_channels_per_tenant: usize,
+    /// Receives public graph and legacy events through a bounded channel.
+    pub events: Option<Observer>,
     /// Request-trace setting; `None` follows the process's
     /// (`context_telemetry::capture`, changed by `configure`).
     pub capture: Option<context_telemetry::CaptureConfig>,
@@ -148,6 +155,7 @@ impl HostConfig {
             timing: HostTiming::default(),
             daemon,
             max_queued_per_tenant: 4,
+            max_event_channels_per_tenant: 16,
             events: None,
             capture: None,
         }
@@ -201,10 +209,10 @@ pub struct ExecOptions {
     /// `Busy` at once while another tenant holds an exclusive lease).
     pub wait_ms: Option<u64>,
     /// Receives this request's events (read progress, `wait`, `wait_end`);
-    /// without it they go to the tenant's open event channels. Runs on the
-    /// request's thread: it must not block or call back into the host
+    /// without it they go to the tenant's open event channels. May run on
+    /// the request or timer thread: it must not block or call back into the host
     /// (see the module docs).
-    pub on_event: Option<EventSink>,
+    pub on_event: Option<Observer>,
 }
 
 impl ExecOptions {
@@ -240,17 +248,18 @@ pub struct Reaped {
 
 /// Distinguishes the `host` spans of hosts in one process.
 static NEXT_HOST: AtomicU64 = AtomicU64::new(1);
+static NEXT_TENANT: AtomicU64 = AtomicU64::new(1);
 
 struct Inner {
-    /// The `host` span: the scope of the host's own signals (request spans
-    /// keep the caller's span as parent and follow from this one).
+    /// The root of the host's request and background signals.
     span: Span,
     id: u64,
     graphs: Graphs,
     clock: Arc<dyn Clock>,
     daemon: DaemonInfo,
     max_queued: usize,
-    events: Option<EventSink>,
+    max_event_channels: usize,
+    delivery: Arc<Delivery>,
     capture: Option<context_telemetry::CaptureConfig>,
     state: Mutex<State>,
     me: std::sync::Weak<Inner>,
@@ -261,6 +270,7 @@ struct Inner {
 /// Cheap to clone; all clones share the state.
 #[derive(Clone)]
 pub struct Host {
+    _timer: Arc<timer::Timer>,
     inner: Arc<Inner>,
 }
 
@@ -292,46 +302,36 @@ impl Host {
         config.keep_open = true;
         config.lease = false;
         let id = NEXT_HOST.fetch_add(1, Ordering::Relaxed);
-        let span = tracing::info_span!("host", { fields::HOST } = id);
-        let inner = Arc::new_cyclic(|weak: &std::sync::Weak<Inner>| {
-            let mut graphs = Graphs::new(config);
-            let external = host.events.clone();
-            let me = weak.clone();
-            let weak = weak.clone();
-            graphs.set_event_sink(Arc::new(move |event: &Event| {
-                if let Some(sink) = &external {
-                    emit(sink, event);
-                }
-                if matches!(event, Event::GraphChanged { .. } | Event::Saved { .. })
-                    && let Some(inner) = weak.upgrade()
-                {
-                    inner.broadcast(event, None);
-                }
-            }));
-            Inner {
-                span,
-                id,
-                graphs,
-                clock,
-                daemon: host.daemon,
-                max_queued: host.max_queued_per_tenant,
-                events: host.events.clone(),
-                capture: host.capture,
-                state: Mutex::new(State {
-                    timing: host.timing,
-                    next_id: 0,
-                    sessions: HashMap::new(),
-                    secrets: HashMap::new(),
-                    access: HashMap::new(),
-                    models: HashMap::new(),
-                    draining: false,
-                    calls: HashMap::new(),
-                }),
-                me,
-                changed: Condvar::new(),
-            }
+        let span = tracing::info_span!(parent: None, "host", { fields::HOST } = id);
+        let interval = host.timing.progress;
+        let inner = Arc::new_cyclic(|weak| Inner {
+            span,
+            id,
+            graphs: Graphs::new(config),
+            clock,
+            daemon: host.daemon,
+            max_queued: host.max_queued_per_tenant,
+            max_event_channels: host.max_event_channels_per_tenant,
+            delivery: Arc::new(Delivery::new(weak.clone(), host.events)),
+            capture: host.capture,
+            state: Mutex::new(State {
+                timing: host.timing,
+                next_id: 0,
+                sessions: HashMap::new(),
+                secrets: HashMap::new(),
+                access: HashMap::new(),
+                models: HashMap::new(),
+                draining: false,
+                calls: HashMap::new(),
+                blocked: HashMap::new(),
+            }),
+            me: weak.clone(),
+            changed: Condvar::new(),
         });
-        Self { inner }
+        context_telemetry::attach(&inner.span, delivery::INTEREST, inner.delivery.clone())
+            .expect("a Host needs an enabled span with SinkLayer");
+        let timer = Arc::new(timer::Timer::start(&inner, interval));
+        Self { _timer: timer, inner }
     }
 
     /// The `host` span. A thread or task the daemon runs for the host

@@ -204,15 +204,19 @@ impl Mcp {
     /// Whether a message arrives within `limit`.
     pub(crate) fn answers_within(
         &mut self,
+        id: u64,
         limit: Duration,
     ) -> bool {
-        match self.lines.recv_timeout(limit) {
-            Ok(message) => {
-                self.backlog.push_back(message.unwrap());
-                true
-            },
-            Err(_) => false,
+        let deadline = Instant::now() + limit;
+        while let Ok(message) = self.lines.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            let message = message.unwrap();
+            let answer = message["id"].as_u64() == Some(id);
+            self.backlog.push_back(message);
+            if answer {
+                return true;
+            }
         }
+        false
     }
 
     pub(crate) fn read(&mut self) -> Value {

@@ -19,7 +19,6 @@ use context_api::{
     },
     event::{
         Event,
-        EventSink,
         ReadPhase,
     },
     progress::plan_read,
@@ -27,13 +26,19 @@ use context_api::{
 };
 use context_telemetry::{
     Record,
+    Signal,
     Sink,
 };
 
 use super::{
     request::RequestRun,
     state::Channels,
-    wait::emit,
+    delivery::{
+        EventChannel,
+        GraphChanged,
+        Observer,
+        send,
+    },
 };
 use crate::work::Event as WorkEvent;
 
@@ -92,9 +97,10 @@ impl Pacing {
 
 pub(super) struct LegacyProgress {
     state: Mutex<ReadProgress>,
-    on_event: Option<EventSink>,
+    deferred_end: Mutex<Option<Event>>,
+    on_event: Option<Observer>,
     channels: Option<Channels>,
-    host_events: Option<EventSink>,
+    host_events: Option<EventChannel>,
 }
 
 impl LegacyProgress {
@@ -102,7 +108,7 @@ impl LegacyProgress {
         run: &RequestRun<'_>,
         request: &Request,
         channels: Option<Channels>,
-        host_events: Option<EventSink>,
+        host_events: Option<EventChannel>,
     ) -> Self {
         let items = match &request.command {
             Command::Read { inputs, split, .. } | Command::Create { inputs, split, .. } =>
@@ -113,28 +119,58 @@ impl LegacyProgress {
         };
         Self {
             state: Mutex::new(ReadProgress::new(run.key.location.name.clone(), request.id, items)),
+            deferred_end: Mutex::default(),
             on_event: run.opts.on_event.clone(),
             channels,
             host_events,
         }
     }
-}
+    pub(super) fn flush(&self) {
+        let end = lock(&self.deferred_end).take();
+        if let Some(end) = end {
+            self.deliver(&end);
+        }
+    }
 
-impl Sink for LegacyProgress {
-    fn record(&self, record: &Record) {
-        let Some(signal) = WorkEvent::decode(record) else { return };
-        let event = lock(&self.state).update(signal, Instant::now());
-        let Some(event) = event else { return };
+    fn deliver(
+        &self,
+        event: &Event,
+    ) {
         if let Some(sink) = &self.on_event {
-            emit(sink, &event);
+            send(sink, event);
         } else if let Some(channels) = &self.channels {
             let sinks: Vec<_> = lock(channels).values().cloned().collect();
             for sink in sinks {
-                emit(&sink, &event);
+                sink.push(event);
             }
         }
         if let Some(sink) = &self.host_events {
-            emit(sink, &event);
+            sink.push(event);
+        }
+    }
+}
+
+impl Sink for LegacyProgress {
+    fn record(
+        &self,
+        record: &Record,
+    ) {
+        if record.name == GraphChanged::NAME {
+            self.flush();
+            return;
+        }
+        let Some(signal) = WorkEvent::decode(record) else { return };
+        let event = lock(&self.state).update(signal, Instant::now());
+        if matches!(signal, WorkEvent::ItemEnd { .. }) {
+            // read.done is emitted while the committed graph is write-locked.
+            if event.is_some() {
+                *lock(&self.deferred_end) = event;
+            }
+            return;
+        }
+        self.flush();
+        if let Some(event) = event {
+            self.deliver(&event);
         }
     }
 }

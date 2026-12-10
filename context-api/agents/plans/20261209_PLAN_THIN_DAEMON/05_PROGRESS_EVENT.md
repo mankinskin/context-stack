@@ -43,6 +43,18 @@ Emission on the new base:
   others; `context_open_graph`/`context_close_graph` get an event channel
   (gap from redesign 3.2); `amount.unit` = chars for `reading`, bytes for
   `loading`/`saving`.
+- Request progress goes only to the per-request observer or the owner's
+  tenant channels, not to graph-wide subscribers. The legacy graph-wide
+  read feed remains until E3. Channel and subscriber callbacks drain bounded
+  queues; a slow consumer can lose events (`lagged`) but cannot stall a read.
+  The host limits open channels per tenant (default 16); excess
+  tenant WebSockets close with a policy violation.
+  The legacy `read.done` update defers callback delivery until after the
+  graph write lock has been released.
+- Load amounts use the file length and save amounts use the daemon's size
+  estimate. The format layer does not expose partial I/O counters, so bytes
+  done are zero while those phases are active. Controls that do not do graph
+  work (such as releasing a lease without unloading) do not emit progress.
 - Files: `context-api/src/event.rs`, `context-daemon/src/host/**`
   (`progress.rs`, new `timer.rs`), `context-daemon/src/work/**`,
   `packages/context-types`.

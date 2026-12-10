@@ -79,6 +79,7 @@ use crate::{
 };
 
 mod concurrent;
+mod delivery;
 mod inputs;
 mod leases;
 mod lifecycle;
@@ -137,6 +138,10 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
+    fixture_with_progress(Duration::from_secs(1))
+}
+
+fn fixture_with_progress(progress: Duration) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let clock = Arc::new(ManualClock {
         base: Instant::now(),
@@ -156,6 +161,7 @@ fn fixture() -> Fixture {
         poll: Duration::from_millis(2),
         // The test clock stands still while a test waits for an event.
         wait_events: Duration::ZERO,
+        progress,
     };
     let host = Host::with_clock(GraphsConfig::new(dir.path()), config, clock.clone());
     Fixture { dir, clock, host }

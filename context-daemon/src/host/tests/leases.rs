@@ -342,14 +342,26 @@ fn cold_exclusive_lease_exposes_loading_work_before_open() {
         .unwrap();
 
     let (busy_tx, busy_rx) = mpsc::channel();
+    let (loading_tx, loading_rx) = mpsc::channel();
     let (continue_tx, continue_rx) = mpsc::channel();
-    let continue_rx = Mutex::new(continue_rx);
+    let continue_rx = Mutex::new(Some(continue_rx));
     let events: EventSink = Arc::new(move |event| {
         if matches!(event, Event::GraphBusy { .. }) {
-            busy_tx.send(()).unwrap();
-            let _ = continue_rx.lock().unwrap().recv_timeout(TIMEOUT);
+            let _ = busy_tx.send(());
         }
     });
+    let opts = ExecOptions {
+        on_event: Some(Arc::new(move |event| {
+            if matches!(event, Event::Progress { phase: context_api::event::ProgressPhase::Loading, .. }) {
+                let resume = continue_rx.lock().unwrap().take();
+                if let Some(resume) = resume {
+                    let _ = loading_tx.send(());
+                    let _ = resume.recv_timeout(TIMEOUT);
+                }
+            }
+        })),
+        ..ExecOptions::default()
+    };
     let mut config = HostConfig::this_process();
     config.events = Some(events);
     let host = Host::new(GraphsConfig::new(dir.path()), config);
@@ -359,18 +371,22 @@ fn cold_exclusive_lease_exposes_loading_work_before_open() {
         .tenant;
 
     thread::scope(|scope| {
+        let continue_tx = continue_tx;
         let lease = scope.spawn(|| {
             host.lease(
                 tenant,
                 "g",
                 LeaseMode::Exclusive,
                 None,
-                &ExecOptions::default(),
+                &opts,
             )
         });
         busy_rx
             .recv_timeout(TIMEOUT)
             .expect("cold lease emits graph busy");
+        loading_rx
+            .recv_timeout(TIMEOUT)
+            .expect("cold lease emits loading progress");
         let key = host.inner.key("g").unwrap();
         let state = host.inner.lock();
         let running = state.access[&key.location.path].running.first().unwrap();

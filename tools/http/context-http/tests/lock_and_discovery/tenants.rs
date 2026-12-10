@@ -3,6 +3,32 @@
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_excess_tenant_websocket_closes_with_a_channel_limit_error() {
+    let daemon = TestDaemon::start_with(|_| {}).await;
+    let sock = daemon.sock.clone();
+    let (secret, _) = sock.hello("watcher").await;
+    let limit = context_daemon::HostConfig::this_process().max_event_channels_per_tenant;
+    let list = || Message::Text(json!({"id": 1, "command": "list"}).to_string().into());
+    let mut channels = Vec::new();
+    for _ in 0..limit {
+        let mut ws = sock.ws(Some(&secret), "").await;
+        ws.send(list()).await.unwrap();
+        let reply = ws_until(&mut ws, |frame| frame["id"] == 1).await;
+        assert!(reply.get("ok").is_some(), "{reply}");
+        channels.push(ws);
+    }
+
+    let mut excess = sock.ws(Some(&secret), "").await;
+    let _ = excess.send(list()).await;
+    let message = tokio::time::timeout(WAIT, excess.next()).await.unwrap().unwrap().unwrap();
+    let Message::Close(Some(close)) = message else { panic!("expected channel rejection, got {message:?}") };
+    assert_eq!(u16::from(close.code), 1008);
+    assert!(close.reason.contains(&format!("{limit} open event channels")), "{close:?}");
+    drop(channels);
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_dropped_websocket_follows_the_idle_rule() {
     let daemon = TestDaemon::start_with(|config| {
         config.keepalive = Duration::from_millis(100);

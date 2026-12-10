@@ -147,6 +147,22 @@ impl Event {
 }
 
 impl Progress {
+    pub(super) fn amount(
+        &self,
+        work: &Work,
+    ) -> Option<(u64, u64, &'static str, Option<usize>)> {
+        let phase = self.current(work)?;
+        match (&self.active, phase.kind) {
+            (Active::Reading(reading), Kind::Read) => {
+                let (done, total, item) = reading.amount(phase.read_inputs());
+                Some((done, total, "chars", item))
+            }
+            (_, Kind::Load) => Some((0, work.load_bytes?, "bytes", None)),
+            (_, Kind::Save) => Some((0, phase.sample_size() as u64, "bytes", None)),
+            _ => None,
+        }
+    }
+
     pub(crate) fn untouched(&self) -> bool {
         !self.touched
     }
@@ -246,7 +262,7 @@ pub(crate) fn apply(
                 (progress, None)
             }
         }
-        Event::CloseSaving
+        Event::CloseSaving | Event::Saving
             if phase.is_some_and(|phase| phase.kind == Kind::Close)
                 && work.phases.get(progress.index + 1).is_some_and(|p| p.kind == Kind::Save) =>
         {

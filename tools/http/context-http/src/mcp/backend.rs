@@ -94,6 +94,18 @@ impl Controls for SlotControls {
             .block_on(slot.state.control(slot.caller(), &slot.access, ControlRequest::new(control)))
             .into_result()
     }
+
+    fn control_observed(
+        &self,
+        control: Control,
+        on_event: EventSink,
+    ) -> Result<ControlReply, ErrorResponse> {
+        let slot = &self.0;
+        let opts = ExecOptions { on_event: Some(on_event), ..Default::default() };
+        tokio::runtime::Handle::current()
+            .block_on(slot.state.control_with(slot.caller(), &slot.access, ControlRequest::new(control), opts))
+            .into_result()
+    }
 }
 
 /// The backend of the template: never used, every session has its own.

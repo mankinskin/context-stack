@@ -2,10 +2,7 @@
 
 use std::{
     path::PathBuf,
-    time::{
-        Duration,
-        Instant,
-    },
+    time::Instant,
 };
 
 use crate::{
@@ -85,7 +82,7 @@ impl Inner {
     ) -> Result<Admitted, ApiError> {
         let AdmitQuery { key, tenant, action, work, request } = query;
         let path = key.location.path.clone();
-        let mut waiter = Waiter::new(self, key, tenant, request, opts).admitting();
+        let mut waiter = Waiter::new(self, key, request, opts).admitting(work.clone(), tenant);
         let admission = Admission::new(self, key, tenant, None, matches!(action, LeaseAction::Pin(_)));
         let mut action = Some(action);
         self.wait_until(
@@ -134,25 +131,7 @@ impl Inner {
                         eta,
                     });
                 }
-                // An exclusive operation of another caller runs or drains.
-                let exclusive_run = graph
-                    .writer()
-                    .filter(|run| run.access.exclusive())
-                    .map(|run| (run.tenant, run.request, run.progress.remaining_at(now)));
-                let draining = graph
-                    .queue
-                    .iter()
-                    .find(|ticket| graph.exclusive_holder(ticket.tenant).is_none())
-                    .filter(|ticket| graph.writer.is_none() && ticket.access.exclusive())
-                    .map(|ticket| {
-                        let drain = graph.drain_for(ticket.access, ticket.tenant, now)
-                            .map_or(Duration::ZERO, |(_, eta)| eta);
-                        let eta = drain.saturating_add(ticket.work.estimate(&models));
-                        (ticket.tenant, ticket.request, eta)
-                    });
-                if let Some((other, request, eta)) = exclusive_run.or(draining)
-                    && (other.is_none() || other != tenant)
-                {
+                if let Some((other, request, eta)) = graph.exclusive_operation(tenant, &models, now) {
                     return Step::Wait(Pending {
                         reason: WaitReason::ExclusiveLease,
                         holder: Some(holder_of(tenants, other, request)),
@@ -186,7 +165,8 @@ impl Inner {
                     self.clock.clone(),
                     now,
                 )
-                .for_request(request);
+                .for_request(request)
+                .with_events(self.request_events(key, request));
                 graph.running.push(Running {
                     id,
                     tenant,
@@ -213,7 +193,7 @@ impl Inner {
         let AdmitRequest { key, tenant, access, work, lease, request } = request;
         let path = key.location.path.clone();
         let rollback = lease.is_some();
-        let mut waiter = Waiter::new(self, key, tenant, request, opts).admitting();
+        let mut waiter = Waiter::new(self, key, request, opts).admitting(None, tenant);
         let ticket = {
             let mut state = self.lock();
             let now = self.clock.now();
@@ -259,11 +239,13 @@ impl Inner {
             });
             id
         };
+        waiter = waiter.ticket(ticket);
+        let events = self.request_events(key, request);
         let admission = Admission::new(self, key, tenant, Some(ticket), rollback);
         self.wait_until(
             &mut waiter,
             |state, now, patient| {
-                let step = self.ticket_step(state, &path, ticket, now, patient);
+                let step = self.ticket_step(state, &path, ticket, now, patient, events.clone());
                 if let Step::Done(admitted) = &step {
                     admission.grant(admitted);
                 }
@@ -285,6 +267,7 @@ impl Inner {
         ticket: u64,
         now: Instant,
         patient: bool,
+        events: Option<super::request::RequestEvents>,
     ) -> Step<Admitted> {
         let model_key = ModelKey::graph(path);
         let models = state.models.get(&model_key).cloned().unwrap_or_default();
@@ -352,33 +335,9 @@ impl Inner {
         }
         // Tickets ahead that wait for another tenant's exclusive lease do
         // not hold this one up.
-        let ahead: Vec<usize> = (0..index)
-            .filter(|&i| graph.exclusive_holder(graph.queue[i].tenant).is_none())
-            .collect();
-        let writer = graph.writer();
-        if writer.is_some() || !ahead.is_empty() {
-            let writer_eta = writer.map_or(Duration::ZERO, |run| run.progress.remaining_at(now));
-            let eta = ahead.iter().fold(writer_eta, |eta, &i| {
-                let ticket = &graph.queue[i];
-                let drain = graph.drain_for(ticket.access, ticket.tenant, now)
-                    .map_or(Duration::ZERO, |(_, eta)| eta);
-                eta.max(drain).saturating_add(ticket.work.estimate(&models))
-            });
-            // An exclusive request also waits for the running queries.
-            let eta = graph.drain_for(access, me, now)
-                .map_or(eta, |(_, drain)| eta.max(drain));
-            let holder = match writer {
-                Some(run) => Some(holder_of(tenants, run.tenant, run.request)),
-                None => ahead
-                    .first()
-                    .map(|&i| holder_of(tenants, graph.queue[i].tenant, graph.queue[i].request)),
-            };
-            return self.pending(graph, index, Pending {
-                reason: WaitReason::WriterQueue,
-                holder,
-                position: usize::from(writer.is_some()) + ahead.len(),
-                eta: Some(eta),
-            });
+        let ahead = graph.writers_ahead(index);
+        if let Some(pending) = graph.writer_pending(index, ahead, tenants, &models, now) {
+            return self.pending(graph, index, pending);
         }
         if access.exclusive() {
             if access == Access::Close && graph.closing.is_none() {
@@ -410,7 +369,8 @@ impl Inner {
             self.clock.clone(),
             now,
         )
-        .for_request(ticket.request);
+        .for_request(ticket.request)
+        .with_events(events);
         graph.running.push(Running {
             id,
             tenant: me,
@@ -422,10 +382,12 @@ impl Inner {
         if access != Access::Upgrade {
             graph.writer = Some(id);
         }
+
         graph.last_used = now;
         if let Some(lease) = me.and_then(|tenant| graph.leases.get_mut(&tenant)) {
             lease.last_used = now;
         }
+
         Step::Done(Admitted { run: id, progress })
     }
 

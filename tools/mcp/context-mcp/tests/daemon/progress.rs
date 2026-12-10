@@ -58,13 +58,18 @@ fn unloading_waits_for_the_other_servers_running_request() {
     });
     let close = a.start("context_close_graph", json!({"graph": "g", "unload": true}));
     // The close is still waiting while B's read runs.
-    assert!(!a.answers_within(Duration::from_millis(500)));
+    assert!(!a.answers_within(close.id, Duration::from_millis(500)));
     assert!(!store.status()["graphs"][0]["running"].is_null());
     let read = b.finish(running);
     assert!(!read.is_error, "{:?}", read.texts);
     let close = a.finish(close);
     assert!(!close.is_error, "{:?}", close.texts);
+    assert!(close.messages().iter().any(|message| message == "blocked"), "{:?}", close.progress);
     assert!(store.status()["graphs"].as_array().unwrap().is_empty());
+    let open = a.start("context_open_graph", json!({"graph": "g"}));
+    let open = a.finish(open);
+    assert!(!open.is_error, "{:?}", open.texts);
+    assert!(open.messages().iter().any(|message| message == "loading graph"), "{:?}", open.progress);
     // B's read was saved before the unload: using the graph loads it again.
     let again = a.call("context_search", json!({"graph": "g", "query": "alpha"}));
     assert!(!again.is_error, "{:?}", again.texts);

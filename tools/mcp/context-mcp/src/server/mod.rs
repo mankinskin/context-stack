@@ -70,6 +70,14 @@ pub trait Controls: Send + Sync {
         control: Control,
     ) -> Result<ControlReply, ErrorResponse>;
 
+    fn control_observed(
+        &self,
+        control: Control,
+        _on_event: context_api::EventSink,
+    ) -> Result<ControlReply, ErrorResponse> {
+        self.control(control)
+    }
+
     /// Notes for the agent since the last call (a renewed registration,
     /// lost pinned leases); shown with the next tool result.
     fn take_notes(&self) -> Vec<String> {

@@ -15,6 +15,7 @@ use std::{
 
 use axum::extract::ws::Message;
 use context_api::{
+    ApiError,
     util::sync::lock,
     Event,
     EventSink,
@@ -89,7 +90,7 @@ pub(super) fn open_channel(
     tenant: TenantId,
     tx: &mpsc::Sender<Message>,
     recent: &Recent,
-) -> Option<Channel> {
+) -> Result<Channel, ApiError> {
     let (events, mut queued) = mpsc::channel::<Event>(CHANNEL_CAPACITY);
     let lagged = Arc::new(AtomicU64::new(0));
     let dropped = lagged.clone();
@@ -98,7 +99,7 @@ pub(super) fn open_channel(
             dropped.fetch_add(1, Ordering::Relaxed);
         }
     });
-    let id = state.host().open_channel(tenant, sink).ok()?;
+    let id = state.host().open_channel(tenant, sink)?;
     tracing::info!({ fields::TENANT } = %state.caller_label(Caller::Tenant(tenant)), "event channel opened");
     let tx = tx.clone();
     let recent = recent.clone();
@@ -122,7 +123,7 @@ pub(super) fn open_channel(
             }
         }
     });
-    Some(Channel { tenant, id, task })
+    Ok(Channel { tenant, id, task })
 }
 
 pub(super) async fn forward_events(
@@ -137,7 +138,8 @@ pub(super) async fn forward_events(
                 let wanted = {
                     let subscriptions =
                         lock(&subscriptions);
-                    event.graph().zip(event.topic()).is_some_and(
+                    (matches!(&event, Event::Lagged { .. }) && !subscriptions.is_empty())
+                    || event.graph().zip(event.topic()).is_some_and(
                         |(graph, topic)| {
                             subscriptions
                                 .get(graph)

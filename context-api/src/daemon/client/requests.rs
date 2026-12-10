@@ -22,12 +22,14 @@ use crate::{
     ControlResponse,
     ErrorKind,
     ErrorResponse,
+    EventSink,
     Request,
     Response,
     framed::{
         INPUTS_CONTENT_TYPE,
         InputsHeader,
     },
+    progress::unique_request_id,
     util::sync::lock,
 };
 
@@ -38,10 +40,37 @@ impl RemoteBackend {
         &self,
         control: Control,
     ) -> Result<ControlReply, ErrorResponse> {
+        self.control_with_id(control, None)
+    }
+
+    /// Observe the events of this control through the tenant's event channel.
+    pub fn control_observed(
+        &self,
+        control: Control,
+        on_event: EventSink,
+    ) -> Result<ControlReply, ErrorResponse> {
+        let graph = match &control {
+            Control::Lease { graph, .. } | Control::Load { graph } | Control::Close { graph, .. } => graph,
+            _ => return self.control(control),
+        };
+        let wire = unique_request_id();
+        let _watcher = self.watch_request(graph, wire, move |event| on_event(&event))
+            .map_err(|error| tracing::warn!("no control progress from {}: {}", self.url, error.message))
+            .ok();
+        self.control_with_id(control, Some(wire))
+    }
+
+    fn control_with_id(
+        &self,
+        control: Control,
+        id: Option<u64>,
+    ) -> Result<ControlReply, ErrorResponse> {
         if matches!(control, Control::Hello { .. }) {
             return self.control_once(control, self.token.as_deref());
         }
-        let reply = self.send(|credential| self.control_once(control.clone(), credential))?;
+        let reply = self.send(|credential| {
+            self.send_control(ControlRequest { id, control: control.clone() }, credential)
+        })?;
         match &reply {
             ControlReply::Lease {
                 graph,
@@ -74,8 +103,16 @@ impl RemoteBackend {
         control: Control,
         credential: Option<&str>,
     ) -> Result<ControlReply, ErrorResponse> {
-        let write = !matches!(control, Control::Status {} | Control::Hello { .. } | Control::TokenList {});
-        let body = serde_json::to_string(&ControlRequest::new(control)).map_err(|err| {
+        self.send_control(ControlRequest::new(control), credential)
+    }
+
+    fn send_control(
+        &self,
+        request: ControlRequest,
+        credential: Option<&str>,
+    ) -> Result<ControlReply, ErrorResponse> {
+        let write = !matches!(request.control, Control::Status {} | Control::Hello { .. } | Control::TokenList {});
+        let body = serde_json::to_string(&request).map_err(|err| {
             error(ErrorKind::Internal, format!("cannot encode the control: {err}"), None)
         })?;
         let result = self

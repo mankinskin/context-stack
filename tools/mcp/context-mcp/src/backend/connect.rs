@@ -175,14 +175,19 @@ impl DaemonClient {
     pub(super) fn tenant_control(
         &self,
         control: &Control,
+        sink: Option<EventSink>,
     ) -> Result<ControlReply, ErrorResponse> {
         let mut retried = false;
         loop {
-            let (_, generation) = self.backend(None)?;
+            let (_, generation) = self.backend(sink.clone())?;
             let Some(remote) = self.remote() else {
                 return Err(unexpected("connecting"));
             };
-            match remote.control(control.clone()) {
+            let result = match &sink {
+                Some(sink) => remote.control_observed(control.clone(), sink.clone()),
+                None => remote.control(control.clone()),
+            };
+            match result {
                 Err(error) if unreachable(&error) && !retried => {
                     retried = true;
                     self.mark_stale(generation);
