@@ -23,7 +23,8 @@ cargo run -p context-http -- serve --store ./.context-engine corpus
 
 Once listening, the server prints exactly one JSON line to stdout (logs go
 to stderr, filter with `CONTEXT_LOG` or `RUST_LOG`; a debug build also writes
-the maximal trace to `<store>/.daemon.trace/`, see
+the maximal trace to the daemon's process trace directory (normally
+`<store>/.daemon.trace/`), see
 [context-telemetry](../../../context-telemetry/README.md)). Use `--http 127.0.0.1:0` for an
 ephemeral port and read the URL from that line. Without `--token` a token is
 generated and printed once in the line (`"token"`).
@@ -82,7 +83,9 @@ daemon with the admin scope.
   `write` (`read`, `create`, `new`, `import`, `save`, `close`) and `delete`
   (`delete`, and `new`/`create`/`import` with `overwrite`). It is created
   through the socket (`POST /v1/daemon/tokens`, or `context-cli daemon token
-  issue NAME --permissions query,write`), its value is shown once, and the
+  issue NAME --permissions query,write`); issue a distinct token per
+  external client so its permissions and tenant names stay separate. Its
+  value is shown once, and the
   daemon keeps only its hash in memory: a restart forgets all tokens.
   `DELETE /v1/daemon/tokens/{name}` revokes a token: its tenants end, their
   leases are released, its WebSockets close and it gets 403 from then on.
@@ -90,12 +93,13 @@ daemon with the admin scope.
 - Credentials travel in `Authorization: Bearer <credential>` (a token, or the
   tenant secret of `hello` afterwards) or, on `/v1/ws` from a browser, in
   `Sec-WebSocket-Protocol: context.v1, context.bearer.<credential>`. A query
-  string never carries a credential: a `token` query parameter is ignored, so
-  a request with only that gets 401 on a public listener.
-- An MCP session of `/v1/mcp` is a tenant bound to the token that created it:
-  the `Authorization` header carries the token on every request. The
-  `Mcp-Session-Id` header only selects the session. It is not a credential,
-  and sent as a bearer credential it is refused.
+  string never carries a credential: `?token=` is not read for authentication,
+  so a request with only that gets 401 on a public listener (and strict routes
+  may reject it as an unknown parameter).
+- An MCP session of `/v1/mcp` on a public listener is a tenant bound to the
+  token that created it: the `Authorization` header carries the token on
+  every request. The `Mcp-Session-Id` header only selects the session. It is
+  not a credential, and sent as a bearer credential it is refused.
 
 ## Routes
 
@@ -217,18 +221,30 @@ Text frames, one JSON message per frame. Authentication: the
 - `subscribe` without `topics` subscribes to all graph topics
   (`graph_changed`, `saved`). `graph_busy` has its own opt-in topic;
   request `progress` is never part of graph-wide subscriptions. Unknown
-  topic names are ignored, and the removed `read_progress` topic is dropped;
-  the old `wait` topic is accepted as an alias for `graph_busy`.
+  topic names are ignored; the old `wait` topic is accepted as an alias for
+  `graph_busy`.
 - `observe` registers a 128-bit request token on this WebSocket. A command
   carries the same value in `observe_token`; progress is then delivered only
   to that observer. `/v1/execute` and the framed read route accept it in the
   `X-Context-Observe` header. The event reports its phase, elapsed and
   remaining milliseconds, optional amount and item, and blocked reason,
   holder and queue position. A connection can observe at most 16 live
-  requests.
-- Events come from a bounded broadcast channel (1024); a subscriber that
-  falls behind receives `{"event":"lagged","skipped":N}` instead of slowing
-  the server.
+  requests. It needs `query` permission on a public listener and does not
+  require a tenant registration.
+- `trace` subscribes to live trace/v1 records of requests that start while
+  subscribed. It is not part of the default topics and is available only on
+  the store socket to a caller with `query` permission. Each record includes
+  a host-unique `trace` stream id (span ids repeat across request streams);
+  it matches the request-trace file header. Its bounded queue can lag
+  independently of ordinary graph events. Stored request traces and the
+  `list_logs`/`get_log`/`query_log`/`search_logs`/`analyze_log`/
+  `delete_log`/`delete_logs` commands are listed in
+  [context-api](../../../context-api/README.md#commands); storage is
+  described in [context-daemon](../../../context-daemon/README.md#storage),
+  and trace formats in [context-telemetry](../../../context-telemetry/README.md).
+- Ordinary graph events come from a bounded broadcast channel (1024); a
+  subscriber that falls behind receives `{"event":"lagged","skipped":N}`
+  instead of slowing the server.
 - Malformed messages are answered with
   `{"id": <id or null>, "error": {"kind": "invalid_input", ...}}`.
 
@@ -296,8 +312,11 @@ not private).
   anonymous (an implicit lease for the request). A WebSocket of a tenant is
   its event channel: its requests' `progress` and the
   `graph_changed`/`saved`/`graph_busy` events of graphs it leases arrive
-  without subscribing. The daemon pings every 15 s and drops a peer silent
-  for two intervals.
+  without subscribing. A tenant can keep at most 16 event channels open;
+  another WebSocket is closed with a policy violation. Closing the last
+  channel caps its pinned leases at `--lease-idle`; an explicit `End` control
+  ends the tenant and releases its leases immediately. The daemon pings every
+  15 s and drops a peer silent for two intervals.
 - At most `--max-tenants-per-token` (64) live tenants per token, counting
   `hello` tenants and `/v1/mcp` sessions (one that never sends `initialize`
   counts for 60 s); `hello` and `initialize` over it fail with 429
@@ -315,6 +334,18 @@ not private).
 - The log (mode 0600; `--foreground` logs to stderr) records requests by
   command, graph, input size and tenant public id, never input text,
   headers or secrets.
+- Tenant display names are `<token name>:<clientInfo.name>` on `/v1/mcp`,
+  or `<clientInfo.name>` without a token; without a client name they fall
+  back to the token name or `unnamed`. Client names are printable ASCII,
+  at most 64 characters. Status and wait messages prefix the tenant kind,
+  e.g. `mcp-http:laptop:Visual Studio Code`. Use a separate token per
+  external client.
+
+Telemetry uses `CONTEXT_LOG`, `CONTEXT_TRACE`, `CONTEXT_CAPTURE`,
+`CONTEXT_PROFILE` and `CONTEXT_TELEMETRY`; `RUST_LOG` is the fallback log
+filter. A spawned daemon receives those variables and `RUST_LOG`.
+`LOG_FILTER`, `LOG_STDOUT*` and `TRACING_CONFIG` are removed. See
+[context-telemetry](../../../context-telemetry/README.md).
 
 ## MCP over HTTP (`/v1/mcp`)
 
@@ -329,7 +360,8 @@ what a call may do.
 ```
 
 - **Sessions.** `initialize` starts a session. It is a tenant of kind
-  `mcp-http` bound to the token, named `<token name>:<clientInfo.name>`
+  `mcp-http`; on a public listener it is bound to the token, named
+  `<token name>:<clientInfo.name>`
   (`<clientInfo.name>` without a token; `daemon status` and wait messages
   show it with the kind, `mcp-http:laptop:Visual Studio Code`)
   once `initialize` is parsed (the client name as printable ASCII, at most 64 characters; one

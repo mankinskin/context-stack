@@ -15,6 +15,11 @@ composed of and the larger vertices (parents) that contain it.
   `{"ok": {...}}` or `{"error": {"kind", "message", "hint"}}`. API errors are
   tool results with `isError: true` (not protocol errors).
 - stdout is reserved for MCP JSON-RPC; logs go to stderr (`CONTEXT_LOG` or `RUST_LOG`; default `context_mcp=info,warn`).
+- A public-listener token should be issued per external MCP client. `/v1/mcp`
+  names a tenant from the token name and `clientInfo.name`; its live-tenant
+  cap and lifecycle are in the [context-http README](../../http/context-http/README.md#store-daemon).
+- Telemetry settings and removed legacy logging variables are documented in
+  [context-telemetry](../../../context-telemetry/README.md).
 - Built on `rmcp` 3: clients may open with `initialize` or with the
   2026-07-28 `server/discover` lifecycle. A `server/discover` probe without
   request `_meta` gets an error and the connection stays open for
@@ -181,33 +186,28 @@ keys). If nothing can be shortened, the result is a `too_large` error.
 
 ### Progress
 
-A `tools/call` of `context_read`, `context_create_graph` (with texts) or
-`context_execute` (`read`/`create` commands) whose request carries a
-progress token (`"_meta": {"progressToken": ...}`) gets
-`notifications/progress` for that token while the inputs are read:
+A tool call that sends a progress token (`"_meta": {"progressToken": ...}`)
+forwards the daemon's request progress as `notifications/progress`:
 
 ```json
 {"method": "notifications/progress", "params": {"progressToken": 1,
- "progress": 1200, "total": 3601, "message": "input 2/5 chapter-02.txt · ETA 4m 10s"}}
+ "progress": 1.2, "total": 65.2, "message": "reading 2/5 chapter-02.txt · 1m 04s left"}}
 ```
 
-- Units are characters plus **one final unit** for saving the graph:
-  `total` = chars of all inputs + 1; while reading `progress` = chars read,
-  the saving notification has `progress` = `total` and the message
-  `saving graph` (`finishing` when no save follows). The ETA reads
-  `ETA estimating…` early on and `ETA ?` when no progress was made for 10 s;
-  `2/5` is omitted for a single input.
-- At most one notification every 250 ms (intermediate states are
-  coalesced), only when `progress` increased.
-- All notifications are sent **before** the tool result; none follows it,
-  and no terminal notification is synthesized (the result signals
-  completion).
-- Works for `texts` and `files` (totals then come from the reader's
-  events), in process and on the daemon. Waits behind another client are messages without a total (see
-  [Store daemon](#store-daemon)). Requests without a token get none.
-
-Note: the rmcp client attaches a progress token to every request by
-default.
+- `progress` is elapsed seconds; `total` is elapsed plus the daemon's
+  remaining-time estimate. The message is the shared `ProgressView` text.
+  The daemon phases are `loading`, `reading`, `running`, `saving` and
+  `blocked`; `starting` is client-side. Reading amounts are chars, and
+  loading/saving amounts are bytes. A blocked request reports why and who
+  holds it up; progress counts blocked time too.
+- At most one notification per 250 ms is sent; intermediate updates are
+  coalesced. `progress` is kept strictly increasing as required by MCP.
+  No terminal notification is synthesized; the tool result marks completion.
+- A tool call without a progress token gets no notifications. Request
+  progress is observed on a per-request WebSocket route with an
+  `ObserveToken`; it is not graph-wide or forwarded as a tenant event.
+  See [context-api](../../../context-api/README.md#daemon-files) for
+  `ProgressView` and the HTTP README for the wire protocol.
 
 ### Example calls
 

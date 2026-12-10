@@ -1,11 +1,10 @@
 # Plan: thin daemon, read-set API, unified telemetry
 
-**Date:** 2026-12-09 · **Status:** 📝 planned; all decisions locked (Q1–Q8
-accepted 2026-12-09; telemetry is one `tracing` mechanism, T23–T32) ·
+**Date:** 2026-12-09 · **Status:** ✅ done (A1–E4, F1/F2/F2b, V1–V4,
+C4, D4, E2b, S1 complete; **Live check: pending — coordinator**; all
+decisions locked, T1–T32) ·
 **Continues:** [20261207_PLAN_DAEMON_REDESIGN](../20261207_PLAN_DAEMON_REDESIGN/README.md)
-(Phases 1–4.3 done); its open step 4.4 and Phase 5 move to
-[05_PROGRESS_EVENT.md](05_PROGRESS_EVENT.md) and are sequenced with this
-plan's steps.
+(phases 1–3 and 4.1–4.3 done here; 4.4 and Phase 5 completed in this plan).
 
 | File | Content |
 |------|---------|

@@ -136,27 +136,43 @@ the daemon itself, which clients derive from the store
 (`context_api::daemon::paths`):
 
 ```text
-<store>/.daemon.lock           held for the whole life of the store daemon ("running")
-<store>/.daemon.sock           the daemon's socket, mode 0600 (under $XDG_RUNTIME_DIR/context-engine/
-                               for store paths too long for a socket address)
-<store>/.daemon.start.lock     held while a client starts the daemon
-<store>/.daemon.log            the daemon's log, mode 0600: no input text, tokens or secrets
+<store>/.daemon.lock                held for the daemon's life
+<store>/.daemon.start.lock          held while a client starts the daemon
+<store>/.daemon.sock                daemon socket (under $XDG_RUNTIME_DIR/context-engine/ if too long)
+<store>/.daemon.log                 daemon log
+<store>/.daemon.trace/<start>.jsonl maximal process trace
+<store>/.daemon.trace/measurements.jsonl (Dev debug builds)
+<store>/.daemon.telemetry.toml      optional telemetry configuration
 ```
 
-When other users can write to the store (it is not owned by the user, or
-its mode has `& 022`), the four daemon files are not in it, so that nobody
-can plant a symlink there: they are `<sha256(store)[..16]>.sock`, `.lock`,
-`.start.lock` and `.log` in `/tmp/context-engine-<uid>/` (mode 0700,
-refused if another user owns or can write to it). This directory never
-depends on the environment, so clients with and without `$XDG_RUNTIME_DIR`
-find the same daemon. Clients and new daemons look at both places, so a
-`chmod` of the store while a daemon runs hides nothing.
+For a store that another user can write to, these files are instead under
+`/tmp/context-engine-<uid>/`, named with the first 16 hex digits of the
+canonical store path's SHA-256 (`.sock`, `.lock`, `.start.lock`, `.log`,
+`.trace/`, `.telemetry.toml`). The directory is private (mode 0700) and
+refused if another user owns or can write to it. A private store with a
+socket path too long for Unix sockets uses
+`$XDG_RUNTIME_DIR/context-engine/<hash>.sock`; its other files stay in the
+store. Clients and new daemons look in both locations.
 
 - There is no discovery file: a client finds the daemon through its socket
   (derived from the store) or through an explicit server URL.
 - `util::file::write_atomic` replaces a file atomically (temporary file,
   fsync, rename); the daemon saves graphs and the CLI writes its outputs
   with it.
+
+Progress is a daemon `progress` event: phases are `loading`, `reading`,
+`running`, `saving`, and `blocked` (plus client-side `starting`). Reading
+amounts are chars; loading and saving amounts are bytes. `ProgressView`
+counts elapsed and remaining time from each event on the client's clock.
+For request-scoped progress, a client generates an `ObserveToken`, subscribes
+on a WebSocket with it, and sends it with that request; it observes only
+that request. The MCP mapping is documented in the
+[context-mcp README](../tools/mcp/context-mcp/README.md#progress).
+
+Public-listener credentials are sent in `Authorization: Bearer …` (or the
+WebSocket bearer subprotocol), never in a query string. A `?token=` value is
+not used for authentication; on a public listener it cannot replace the
+header credential.
 
 ## Store daemon and `connect`
 
@@ -174,8 +190,10 @@ idle unloads. Every front end reaches it through `context_api::connect`
   kind and the `Lifetime` (`OneShot` or `LongLived`). A daemon is running
   while a daemon lock is held, in either place (`connect::daemon_running`).
 - Mode `start` spawns `context-http daemon run --store <store>` (arguments
-  without a shell, a cleared environment but `PATH`, `HOME`,
-  `XDG_RUNTIME_DIR`, `RUST_LOG` and the telemetry `CONTEXT_LOG`/`TRACE`/`CAPTURE`/`PROFILE`/`TELEMETRY`, stderr in the `0600` daemon log): the
+  without a shell and a cleared environment except `PATH`, `HOME`,
+  `XDG_RUNTIME_DIR`, `RUST_LOG`, `CONTEXT_LOG`, `CONTEXT_TRACE`,
+  `CONTEXT_CAPTURE`, `CONTEXT_PROFILE` and `CONTEXT_TELEMETRY`; stderr goes
+  to the daemon log): the
   `context-http` next to the calling binary, else on `PATH`. No client
   binary hosts the daemon itself.
 - The `Connection` gives the `Backend` (on the daemon or on a server), its
@@ -184,7 +202,8 @@ idle unloads. Every front end reaches it through `context_api::connect`
 - A failing daemon is an `ErrorResponse` with hints (`context-cli daemon
   status`, the daemon log); there is no in-process fallback.
 - `context_api::daemon::{daemon_candidates, daemon_paths}` derive the
-  `DaemonPaths` (socket, lock, start lock, log) of a store.
+  `DaemonPaths` (socket, locks, log, process trace, measurements and config)
+  of a store.
 
 ## Features
 

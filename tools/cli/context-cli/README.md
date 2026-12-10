@@ -113,36 +113,20 @@ Removed options (`search --view contexts|occurrences`, `--width`,
 ### Progress
 
 A `read` or `create` whose text inputs are together at least 1 kB (1 000
-bytes, all inputs summed) draws one line on **stderr**, redrawn in place
-every 200 ms, when stderr is a terminal; `-q` suppresses it, and piped or
-redirected stderr never receives it (no `\r` or escape codes). The line is
-cleared before the result is printed. It shows the input being read
-(`N/M` in front when there are several items after `--split`), a bar and
-percentage of all characters of the command, characters read, elapsed time
-and an estimate of the remaining time:
+A `read` or `create` with at least 1 kB of combined input shows progress on
+stderr unless `-q` is set. On a terminal, a spinner redraws every 200 ms
+using the latest daemon `progress` event; the elapsed and remaining times
+count down between updates. For non-reading phases only `starting` and
+`blocked` are shown. Without a terminal, the CLI prints `starting` and each
+blocking phase/reason once. Reads below the threshold do not show their own
+work phase on a terminal, but can still report `starting` or `blocked`.
 
-```text
-⠹ notes.txt  [##########----------]  52%  260 000/500 000 chars  2m 10s  ETA 2m 05s
-⠋ notes.txt  [--------------------]   0%  0/500 000 chars  12s  ETA estimating…
-⠸ 2/5 chapter-02.txt  [######-------------]  30%  121 000/400 000 chars  1m 40s  ETA 4m 01s
-⠼ 3/5 chapter-03.txt  [#########----------]  49%  196 400/400 000 chars  3m 02s  ETA ?
-⠴ saving graph…  400 000 chars  6m 18s
-⠦ finishing…  400 000 chars  6m 18s
-```
-
-`ETA estimating…` is shown during the first 2 s and until there is progress,
-`ETA ?` after 10 s without progress (one long step). The estimate comes
-from the rate of the last 10 s. Times are exact, never rounded, and
-written as every client writes them: `0.4s` below a second (tenths), `47s`,
-`2m 03s`, `1h 02m 03s` (fractions of a second are cut off). `saving graph…` is shown while the graph is saved,
-`finishing…` when all characters are read and no save follows (manual
-save). The width comes from `COLUMNS` (default 80): on narrow
-terminals the bar shrinks and is dropped first, then the label is
-shortened in the middle (`ch…02.txt`), then counts and elapsed time go.
-
-Remote reads show the same line from the server's per-request `progress`
-events. Progress is observed with a request-scoped token, not through the
-graph-wide event subscription.
+The daemon owns the estimates and phase amounts: reading is measured in
+chars; loading and saving in bytes; blocked time is included. Each mutating
+request whose progress is displayed gets its own `ObserveToken` observer,
+not a graph-wide subscription. The same `ProgressView` text is used by MCP;
+see [context-api](../../../context-api/README.md#daemon-files) and the
+[context-mcp progress section](../../mcp/context-mcp/README.md#progress).
 
 | Exit code | Meaning |
 |---|---|

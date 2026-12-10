@@ -11,7 +11,7 @@ It has two parts:
   `context-format` (`src/graphs/`, `src/ops/`, graph files in `src/store/`,
   request traces (trace/v1) and their log commands in `src/logs/`).
 - **Hosting** — `context_daemon::Host` keeps one `Graphs` registry and adds tenants
-  (registered by `hello`), their event channels, leases per graph (shared
+  (each represented by a `TenantSession`, registered by `hello`), their event channels, leases per graph (shared
   or exclusive, implicit or pinned), FIFO writer queues, closes, idle
   unloads and waits with estimates (`src/host/`; the locking rules are in
   the doc comment of `src/host/mod.rs`).
@@ -63,12 +63,15 @@ if let CommandResult::Search(result) = graphs.execute(Request::new(search)).into
 <store>/notes.ctx              graph file: magic, version, JSON metadata
                                (input log, counts), bincode graph, crc32
 <store>/notes.ctx.lock         advisory lock (exclusive while a writer has it open)
-<store>/notes.ctx.logs/        request traces, one `.jsonl` per request (log commands: feature `logs`)
+<store>/notes.ctx.logs/        trace/v1 request traces, one `.jsonl` per captured request
 ```
 
 The daemon's own files (`.daemon.lock`, `.sock`, `.start.lock`, `.log`) are
 derived by `context_api::daemon::paths`
 ([context-api](../context-api/README.md#daemon-files)).
+Process traces and `measurements.jsonl` live in its trace directory
+(`.daemon.trace/` in a private store); request traces live beside each graph
+in `<graph>.ctx.logs/`.
 
 - Graphs are addressed by name (`<store>/<name>.ctx`) or, where allowed
   (`GraphsConfig::allow_graph_paths`, or below `allow_fs`), by a path
@@ -98,8 +101,21 @@ Clients never run a `Graphs` themselves: there is no in-process mode.
 per-graph writer slot, queries run concurrently. Every command runs on a
 thread with a large stack (the algorithms recurse over the nesting depth);
 an algorithm panic drops the graph's unsaved state and returns an
-`internal` error. Events (`progress`, `graph_changed`, `saved`) go to
-an `EventSink`.
+`internal` error. Client progress is a `progress` event with `loading`, `reading`, `running`,
+`saving` or `blocked` phases; a `ProgressView` counts down between daemon
+updates. Reading amounts are chars; loading/saving amounts are bytes. A
+client that needs progress for just one request observes it with an
+`ObserveToken`, without registering a tenant or receiving duplicate tenant
+events. Other graph events use bounded tenant event channels; each tenant
+may open at most 16. Slow consumers can lose queued events (`lagged`) but
+cannot stall graph work. See the [context-http WebSocket protocol](../tools/http/context-http/README.md#websocket-protocol-v1ws)
+and [context-api](../context-api/README.md#daemon-files).
+
+`Control::End` ends a registered tenant immediately and releases its leases;
+long-lived `Connection`s send it on close. `/v1/mcp` sessions end on
+`DELETE`, idle expiry, or token revocation. Public listener tokens have a
+configurable live-tenant cap (64 by default); details and tenant naming are
+in the [context-http README](../tools/http/context-http/README.md#store-daemon).
 
 ## Features
 

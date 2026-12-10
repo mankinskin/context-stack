@@ -99,9 +99,12 @@ the span's records, footer; spec in `08_TRACES.md`).
 | `CONTEXT_PROFILE` | `test`, `dev`, `production` or `client` |
 | `CONTEXT_TELEMETRY` | path of a telemetry TOML file |
 
-The legacy `LOG_*` and `TRACING_CONFIG` variables are no longer read.
-Use the `CONTEXT_*` variables above. `KEEP_SUCCESS_LOGS` remains a
-deprecated alias for `CONTEXT_TRACE=on`. The file has the
+`RUST_LOG` is the fallback console filter; the file and `CONTEXT_LOG`
+override it. The old `LOG_FILTER`, `LOG_STDOUT*` and `TRACING_CONFIG`
+variables are no longer read. A client that starts the daemon forwards
+`RUST_LOG` and the five `CONTEXT_*` variables above to it (not credentials
+such as `CONTEXT_TOKEN`). `KEEP_SUCCESS_LOGS` remains a deprecated alias for
+`CONTEXT_TRACE=on`. The file has the
 tables `[console]` (`filter`, `ansi`), `[trace]` (`enabled`, `dir`,
 `max_files`, `max_bytes`, `enter_exit`), `[capture]` (`level`, `retention`)
 and the key `measure`.

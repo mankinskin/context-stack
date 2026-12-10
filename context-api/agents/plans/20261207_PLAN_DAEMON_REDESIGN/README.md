@@ -1,7 +1,9 @@
 # Plan: daemon crate, pure clients and one progress model
 
-**Date:** 2026-12-07 · **Status:** ✅ Phases 1–3 and 4.1–4.3 done; step 4.4 and Phase 5 moved to
-[20261209_PLAN_THIN_DAEMON/05_PROGRESS_EVENT.md](../20261209_PLAN_THIN_DAEMON/05_PROGRESS_EVENT.md) ·
+**Date:** 2026-12-07 · **Status:** ✅ complete: Phases 1–3 and 4.1–4.3
+here; step 4.4 and Phase 5 finished by
+[20261209_PLAN_THIN_DAEMON](../20261209_PLAN_THIN_DAEMON/README.md)
+(the successor's coordinator live check is pending) ·
 **Replaces:** the open tasks of
 [20261204_PLAN_DAEMON_FOLLOWUPS](../20261204_PLAN_DAEMON_FOLLOWUPS.md)
 (M1–M3, DOC) and the progress model of
