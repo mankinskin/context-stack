@@ -209,4 +209,5 @@ Details and per-step files in [06_STEPS.md](06_STEPS.md).
 | Q6 | Request traces in `Production` | ✅ off, enabled by `--capture` or `configure` at run time (cost and disk); alternative: always on at `debug` (no `read.step`) | V1 |
 | Q7 | Traces in tests | ✅ recorded in memory per test, written on failure (`CONTEXT_TRACE=1` writes always) — keeps suites fast; alternative: always written | D2 |
 | Q8 | Names of the log commands | ✅ keep `list_logs`, `get_log`, … with trace/v1 content (protocol 1, additive); alternative: rename to `*_trace(s)` with a protocol bump | V1 |
+| Q9 | Validation during a multi-sequence read (C3 finding: committed sequence roots are not yet in `GraphMeta.inputs`) | ✅ pending inputs: the host passes the running read's finished sequence tokens to queries on the graph; retention treats them as inputs (step C4, before E1) | C4 |
 | — | Models | ✅ GPT 6.2 Sol, Claude Sonnet 5.5, GPT 6 Luna (no GPT 6.2 Luna) | all |
