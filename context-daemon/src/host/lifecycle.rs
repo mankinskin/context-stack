@@ -22,6 +22,12 @@ use super::{
     wait::assert_not_in_sink,
     work_context::graph_bytes,
 };
+use context_telemetry::emit;
+
+use crate::signals::{
+    Lifecycle,
+    Reap,
+};
 use context_api::{
     command::Command,
     control::WaitHolder,
@@ -45,7 +51,16 @@ impl Host {
     /// daemon calls this periodically.
     pub fn reap(&self) -> Reaped {
         assert_not_in_sink();
-        self.inner.reap()
+        let _host = self.inner.span.enter();
+        let reaped = self.inner.reap();
+        if !(reaped.tenants.is_empty() && reaped.unloaded.is_empty() && reaped.failed.is_empty()) {
+            emit!(Reap {
+                tenants: reaped.tenants.len(),
+                unloaded: reaped.unloaded.len(),
+                failed: reaped.failed.len(),
+            });
+        }
+        reaped
     }
 
     /// Save the dirty loaded graphs (`--save interval`) without counting as
@@ -54,6 +69,7 @@ impl Host {
     /// Nothing while the host drains.
     pub fn save_dirty(&self) -> Vec<(String, Result<SaveReport, ApiError>)> {
         assert_not_in_sink();
+        let _host = self.inner.span.enter();
         match self.inner.enter(None) {
             Ok(_call) => self.inner.graphs.save_dirty(),
             Err(_) => Vec::new(),
@@ -73,6 +89,7 @@ impl Host {
         force: bool,
     ) -> Result<bool, Vec<WaitHolder>> {
         assert_not_in_sink();
+        let _host = self.inner.span.enter();
         let mut state = self.inner.lock();
         let now = self.inner.clock.now();
         self.inner.sweep(&mut state, now);
@@ -103,6 +120,7 @@ impl Host {
         }
         drop(state);
         self.inner.changed.notify_all();
+        self.lifecycle("draining", 0);
         Ok(true)
     }
 
@@ -111,6 +129,7 @@ impl Host {
     /// before) otherwise.
     pub fn begin_idle_exit(&self) -> bool {
         assert_not_in_sink();
+        let _host = self.inner.span.enter();
         {
             let mut state = self.inner.lock();
             let now = self.inner.clock.now();
@@ -125,6 +144,7 @@ impl Host {
         }
         // No call runs, so none can load a graph now.
         if self.inner.graphs.open_graphs().is_empty() {
+            self.lifecycle("draining", 0);
             return true;
         }
         self.end_shutdown();
@@ -145,6 +165,7 @@ impl Host {
     /// changes and are returned with their errors.
     pub fn unload_all(&self) -> Vec<(String, ApiError)> {
         assert_not_in_sink();
+        let _host = self.inner.span.enter();
         let failed = self.inner.graphs.close_all();
         let open: HashSet<PathBuf> =
             self.inner.graphs.open_locations().into_iter().map(|location| location.path).collect();
@@ -154,13 +175,27 @@ impl Host {
         }
         drop(state);
         self.inner.changed.notify_all();
+        self.lifecycle("unloaded", failed.len());
         failed
     }
 
     /// Admit requests again after a shutdown that did not complete.
     pub fn end_shutdown(&self) {
+        let _host = self.inner.span.enter();
         self.inner.lock().draining = false;
         self.inner.changed.notify_all();
+        self.lifecycle("resumed", 0);
+    }
+
+    fn lifecycle(
+        &self,
+        phase: &str,
+        graphs: usize,
+    ) {
+        emit!(Lifecycle {
+            phase: phase.into(),
+            graphs,
+        });
     }
 
     /// Whether a shutdown drains the host.

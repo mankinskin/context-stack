@@ -110,10 +110,10 @@ impl Drop for SpanGuard {
             return;
         }
         match self.write_trace() {
-            Ok(Some(path)) => eprintln!("trace of `{}`: {}", self.name, path.display()),
-            Ok(None) if panicking => eprintln!("no trace directory for `{}`", self.name),
+            Ok(Some(path)) => tracing::warn!(test = %self.name, path = %path.display(), "trace written"),
+            Ok(None) if panicking => tracing::warn!(test = %self.name, "no trace directory"),
             Ok(None) => {},
-            Err(err) => eprintln!("cannot write the trace of `{}`: {err}", self.name),
+            Err(err) => tracing::warn!(test = %self.name, %err, "cannot write the trace"),
         }
     }
 }

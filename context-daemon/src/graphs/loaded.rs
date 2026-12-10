@@ -23,6 +23,7 @@ use super::{
     WriteAccess,
 };
 use context_render::GraphView;
+use context_telemetry::fields;
 
 use context_api::{
     error::ApiError,
@@ -152,6 +153,7 @@ impl Graphs {
         let mut graphs = lock(&self.loaded);
         if graphs.get(&slot.location.path).is_some_and(|open| Arc::ptr_eq(open, slot)) {
             graphs.remove(&slot.location.path);
+            tracing::info!({ fields::GRAPH } = %slot.location.name, "graph unloaded");
         }
     }
 

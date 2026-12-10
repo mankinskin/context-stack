@@ -1,6 +1,9 @@
 //! Open the request span and attach its progress observers.
 
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+    time::Instant,
+};
 
 use context_api::{
     command::{
@@ -13,11 +16,15 @@ use context_api::{
 use context_telemetry::{
     Interest,
     attach,
+    emit,
+    fields,
 };
 use tracing::{
     Level,
     Span,
 };
+
+use crate::signals::RequestFinished;
 
 use super::{
     ExecOptions,
@@ -49,7 +56,16 @@ impl Inner {
         request: Request,
     ) -> Response {
         match self.request_span(run, &request) {
-            Ok(span) => span.in_scope(|| self.graphs.execute(request)),
+            Ok(span) => span.in_scope(|| {
+                let started = Instant::now();
+                let response = self.graphs.execute(request);
+                emit!(RequestFinished {
+                    ok: response.is_ok(),
+                    ms: started.elapsed().as_millis() as u64,
+                });
+                run.admitted.progress.flush_transitions();
+                response
+            }),
             Err(error) => Response::from_result(request.id, Err(error)),
         }
     }
@@ -66,11 +82,13 @@ impl Inner {
         }).unwrap_or_default();
         let span = tracing::debug_span!(
             "request",
-            request = request.id,
-            tenant = tenant.as_deref(),
-            graph = %run.key.location.name,
-            command = request.command.name(),
+            { fields::HOST } = self.id,
+            { fields::REQUEST } = request.id,
+            { fields::TENANT } = tenant.as_deref(),
+            { fields::GRAPH } = %run.key.location.name,
+            { fields::COMMAND } = request.command.name(),
         );
+        span.follows_from(&self.span);
         let telemetry_error = |error| ApiError::Internal(format!("request telemetry: {error}"));
         attach(&span, INTEREST, Arc::new(run.admitted.progress.clone())).map_err(telemetry_error)?;
         if matches!(&request.command, Command::Read { .. } | Command::Create { .. }) {

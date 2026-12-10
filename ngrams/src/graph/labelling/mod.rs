@@ -117,7 +117,7 @@ impl LabellingImage {
         if CacheConfig::is_enabled() {
             let key = corpus.name.clone();
             if let Ok(image) = Self::read_from_storage(&key) {
-                eprintln!("Containment Pass already processed.");
+                tracing::info!("Containment Pass already processed.");
                 return Ok(image);
             }
         }
@@ -226,7 +226,7 @@ impl LabellingCtx {
             FrequencyCtx::new(&mut *self).run()?;
             let _ = self.image.write_to_target_file();
         } else {
-            eprintln!("Frequency Pass already processed.");
+            tracing::info!("Frequency Pass already processed.");
         }
         Ok(())
     }
@@ -238,7 +238,7 @@ impl LabellingCtx {
             WrapperCtx::new(&mut *self).run()?;
             let _ = self.image.write_to_target_file();
         } else {
-            eprintln!("Wrapper Pass already processed.");
+            tracing::info!("Wrapper Pass already processed.");
         }
         Ok(())
     }

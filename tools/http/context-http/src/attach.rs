@@ -4,6 +4,7 @@
 //! given); `serve` stays attached, shows the daemon's log, and on exit
 //! closes the listener and revokes the token.
 
+use context_telemetry::fields;
 use std::{
     future::Future,
     path::{
@@ -104,7 +105,7 @@ pub(crate) async fn attach(
     }
     .map_err(|err| Error::Daemon(ErrorResponse::from(&err)))?;
     let (socket, status) = wait_for(&sockets(candidates.clone())).await?;
-    tracing::info!(pid = status.daemon.pid, "attaching to the running daemon");
+    tracing::info!({ fields::PID } = status.daemon.pid, "attaching to the running daemon");
 
     let call = |control: Control| {
         let socket = socket.clone();

@@ -8,7 +8,10 @@ use std::{
     },
 };
 
-use crate::work::Work;
+use crate::{
+    signals::Decision,
+    work::Work,
+};
 
 use super::{
     ExecOptions,
@@ -82,7 +85,7 @@ impl Inner {
     ) -> Result<Admitted, ApiError> {
         let AdmitQuery { key, tenant, action, work, request } = query;
         let path = key.location.path.clone();
-        let mut waiter = Waiter::new(self, key, tenant, request, opts);
+        let mut waiter = Waiter::new(self, key, tenant, request, opts).admitting();
         let admission = Admission::new(self, key, tenant, None, matches!(action, LeaseAction::Pin(_)));
         let mut action = Some(action);
         self.wait_until(
@@ -182,7 +185,8 @@ impl Inner {
                     snapshots.entry(model_key).or_insert(models).clone(),
                     self.clock.clone(),
                     now,
-                );
+                )
+                .for_request(request);
                 graph.running.push(Running {
                     id,
                     tenant,
@@ -209,6 +213,7 @@ impl Inner {
         let AdmitRequest { key, tenant, access, work, lease, request } = request;
         let path = key.location.path.clone();
         let rollback = lease.is_some();
+        let mut waiter = Waiter::new(self, key, tenant, request, opts).admitting();
         let ticket = {
             let mut state = self.lock();
             let now = self.clock.now();
@@ -221,6 +226,7 @@ impl Inner {
                     .filter(|ticket| ticket.tenant == Some(tenant))
                     .count();
                 if queued >= self.max_queued {
+                    waiter.decide(Decision::Rejected, queued);
                     return Err(ApiError::Busy {
                         graph: key.location.name.clone(),
                         holder: None,
@@ -234,6 +240,7 @@ impl Inner {
             let models = state.models.get(&ModelKey::graph(&path)).cloned().unwrap_or_default();
             let graph = state.access.entry(path.clone()).or_insert_with(|| GraphAccess::new(key, now));
             if graph.closing.is_some() {
+                waiter.decide(Decision::Rejected, 0);
                 return Err(ApiError::Closed {
                     graph: graph.name().to_string(),
                     eta_ms: graph.close_estimate(now, &models).map(millis),
@@ -253,7 +260,6 @@ impl Inner {
             id
         };
         let admission = Admission::new(self, key, tenant, Some(ticket), rollback);
-        let mut waiter = Waiter::new(self, key, tenant, request, opts);
         self.wait_until(
             &mut waiter,
             |state, now, patient| {
@@ -403,7 +409,8 @@ impl Inner {
             snapshots.entry(model_key).or_insert(models).clone(),
             self.clock.clone(),
             now,
-        );
+        )
+        .for_request(ticket.request);
         graph.running.push(Running {
             id,
             tenant: me,

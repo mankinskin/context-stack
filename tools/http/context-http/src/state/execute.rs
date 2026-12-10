@@ -1,6 +1,7 @@
 //! Executing graph commands of a caller: permission checks, the log line
 //! and the host call.
 
+use context_telemetry::fields;
 use context_api::{
     types::Input,
     ApiError,
@@ -91,8 +92,8 @@ impl AppState {
         let id = request.id;
         if access.scope == Scope::Client && is_log_command(&request.command) {
             tracing::info!(
-                tenant = %self.caller_label(caller),
-                command = request.command.name(),
+                { fields::TENANT } = %self.caller_label(caller),
+                { fields::COMMAND } = request.command.name(),
                 "request refused: trace-log commands are served on the store socket only"
             );
             return Response {
@@ -105,8 +106,8 @@ impl AppState {
         }
         if let Err(error) = access.check(Some(command_permission(&request.command))) {
             tracing::info!(
-                tenant = %self.caller_label(caller),
-                command = request.command.name(),
+                { fields::TENANT } = %self.caller_label(caller),
+                { fields::COMMAND } = request.command.name(),
                 "request refused: the token lacks the permission"
             );
             return Response {
@@ -117,15 +118,20 @@ impl AppState {
         let label = self.caller_label(caller);
         let command = request.command.name();
         tracing::info!(
-            tenant = %label,
-            command,
-            graph = request.command.graph().unwrap_or("-"),
-            bytes = input_bytes(&request.command),
+            { fields::TENANT } = %label,
+            { fields::COMMAND } = command,
+            { fields::GRAPH } = request.command.graph().unwrap_or("-"),
+            { fields::BYTES } = input_bytes(&request.command),
             "request"
         );
         let mut response = self.inner.host.execute(caller, request, opts);
         if let context_api::Outcome::Error(error) = &mut response.outcome {
-            tracing::info!(tenant = %label, command, kind = ?error.kind, "request failed");
+            tracing::info!(
+                { fields::TENANT } = %label,
+                { fields::COMMAND } = command,
+                kind = ?error.kind,
+                "request failed"
+            );
             self.add_log_tail(access, error);
         }
         response

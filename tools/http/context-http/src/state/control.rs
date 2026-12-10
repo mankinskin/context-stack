@@ -1,5 +1,6 @@
 //! The `control` entry point and the dispatch of the controls.
 
+use context_telemetry::fields;
 use std::{
     sync::{
         atomic::Ordering,
@@ -75,7 +76,7 @@ impl AppState {
             access.check(needed)?;
         }
         let label = self.caller_label(caller);
-        tracing::info!(tenant = %label, control = control_name(&control), "control");
+        tracing::info!({ fields::TENANT } = %label, control = control_name(&control), "control");
         let host = self.inner.host.clone();
         let api = |err: ApiError| ErrorResponse::from(&err);
         match control {
@@ -86,7 +87,13 @@ impl AppState {
                 protocol,
             } => {
                 let registration = self.register(&name, kind, pid, protocol, access)?;
-                tracing::info!(tenant = %registration.public_id, %name, ?kind, pid, "tenant registered");
+                tracing::info!(
+                    { fields::TENANT } = %registration.public_id,
+                    %name,
+                    ?kind,
+                    { fields::PID } = pid,
+                    "tenant registered"
+                );
                 Ok(ControlReply::Hello {
                     tenant_secret: registration.secret,
                     public_id: registration.public_id,

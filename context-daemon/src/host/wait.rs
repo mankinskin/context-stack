@@ -18,6 +18,15 @@ use super::{
         millis,
     },
 };
+use context_telemetry::emit;
+use tracing::Span;
+
+use crate::signals::{
+    Admission,
+    Decision,
+    HostWait,
+    HostWaitEnd,
+};
 use context_api::{
     control::{
         WaitHolder,
@@ -86,6 +95,11 @@ pub(super) struct Waiter<'a> {
     on_event: Option<&'a EventSink>,
     deadline: Option<Instant>,
     since: Option<u64>,
+    /// Whether this wait is an admission (its decisions are signals).
+    admission: bool,
+    queued: bool,
+    /// The `host` span: the signals of the wait belong to it.
+    host: Span,
     /// When the last `wait` was sent, and its reason, position and eta.
     last: Option<(Instant, WaitReason, usize, Option<u64>)>,
 }
@@ -107,7 +121,33 @@ impl<'a> Waiter<'a> {
                 .wait_ms
                 .map(|ms| inner.clock.now() + Duration::from_millis(ms)),
             since: None,
+            admission: false,
+            queued: false,
+            host: inner.span.clone(),
             last: None,
+        }
+    }
+
+    /// Report the decisions of this wait as `Admission` signals.
+    pub(super) fn admitting(mut self) -> Self {
+        self.admission = true;
+        self
+    }
+
+    pub(super) fn decide(
+        &self,
+        decision: Decision,
+        position: usize,
+    ) {
+        if self.admission {
+            self.host.in_scope(|| {
+                emit!(Admission {
+                    request: self.request,
+                    graph: self.graph.clone(),
+                    decision,
+                    position,
+                })
+            });
         }
     }
 
@@ -141,6 +181,15 @@ impl<'a> Waiter<'a> {
             return None;
         }
         self.last = Some((now, pending.reason, pending.position, eta));
+        self.host.in_scope(|| {
+            emit!(HostWait {
+                request: self.request,
+                graph: self.graph.clone(),
+                reason: format!("{:?}", pending.reason),
+                position: pending.position,
+                eta_ms: eta,
+            })
+        });
         Some(Event::Wait {
             request_id: self.request,
             graph: self.graph.clone(),
@@ -153,9 +202,17 @@ impl<'a> Waiter<'a> {
     }
 
     fn end(&self) -> Option<Event> {
-        self.last.map(|_| Event::WaitEnd {
+        self.last.map(|_| {
+            self.host.in_scope(|| {
+                emit!(HostWaitEnd {
+                    request: self.request,
+                    graph: self.graph.clone(),
+                })
+            });
+            Event::WaitEnd {
             request_id: self.request,
             graph: self.graph.clone(),
+            }
         })
     }
 }
@@ -239,13 +296,18 @@ impl Inner {
             self.sweep(&mut state, now);
             let expired = waiter.deadline.is_some_and(|deadline| now >= deadline);
             match step(&mut state, now, waiter.patient()) {
-                Step::Done(value) => break Ok(value),
+                Step::Done(value) => {
+                    waiter.decide(Decision::Granted, 0);
+                    break Ok(value);
+                },
                 Step::Fail(err) => {
                     cleanup(&mut state);
+                    waiter.decide(Decision::Rejected, 0);
                     break Err(err);
                 },
                 Step::Wait(pending) if expired => {
                     cleanup(&mut state);
+                    waiter.decide(Decision::Rejected, pending.position);
                     break Err(ApiError::Busy {
                         graph: waiter.graph.clone(),
                         holder: pending.holder,
@@ -255,6 +317,9 @@ impl Inner {
                     });
                 },
                 Step::Wait(pending) => {
+                    if !std::mem::replace(&mut waiter.queued, true) {
+                        waiter.decide(Decision::Queued, pending.position);
+                    }
                     let interval = state.timing.wait_events;
                     if let Some(event) = waiter.update(&pending, now, self.clock.unix_ms(), interval) {
                         drop(state);

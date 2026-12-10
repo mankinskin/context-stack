@@ -1,5 +1,6 @@
 //! The daemon log, the lock and the private socket of the store.
 
+use context_telemetry::fields;
 use std::{
     fs::{
         File,
@@ -203,7 +204,7 @@ impl Daemon {
         match std::fs::symlink_metadata(&socket) {
             Ok(meta) if meta.file_type().is_socket() => {
                 // Its daemon is gone: we hold the lock.
-                tracing::info!(socket = %socket.display(), "removing a stale socket");
+                tracing::info!({ fields::SOCKET } = %socket.display(), "removing a stale socket");
                 std::fs::remove_file(&socket)?;
             },
             Ok(_) => {
@@ -233,9 +234,9 @@ impl Daemon {
             forge: config.forge_peer_uid,
         };
         tracing::info!(
-            socket = %socket.display(),
-            pid = std::process::id(),
-            version = %state.info().version,
+            { fields::SOCKET } = %socket.display(),
+            { fields::PID } = std::process::id(),
+            { fields::VERSION } = %state.info().version,
             "daemon listening"
         );
         Ok(Self {

@@ -115,7 +115,13 @@ impl FormatConfig {
             .map_err(|e| {
                 let msg = format!("Failed to parse config file: {}", e);
                 if msg.contains("unknown field") {
-                    eprintln!("\n[tracing.toml] ERROR: {}\n  -> Check for typos or misplaced options (global options must be before any [section])\n", msg);
+                    tracing::error!(
+                        %msg,
+                        "tracing.toml: check for typos or misplaced options (global options must be before any [section])"
+                    );
+                    return format!(
+                        "{msg}\n  -> Check for typos or misplaced options (global options must be before any [section])"
+                    );
                 }
                 msg
             })

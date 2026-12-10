@@ -283,7 +283,7 @@ impl TraversalPass for PartitionsCtx<'_> {
     }
     /// Announce partition construction on stderr.
     fn begin_run(&mut self) {
-        eprintln!("Partition Pass");
+        tracing::info!("Partition Pass");
     }
 
     /// Resolve root strings and mark construction finished, without a fixed-point rerun.

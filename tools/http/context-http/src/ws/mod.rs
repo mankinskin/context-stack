@@ -35,6 +35,7 @@
 mod channel;
 mod connection;
 
+use context_telemetry::fields;
 use std::{
     collections::{
         HashMap,
@@ -188,7 +189,7 @@ async fn run(
             },
             _ = closing.wait_for(|current| *current != generation) => break,
             _ = access.ended() => {
-                tracing::info!(tenant = %state.caller_label(caller), "websocket closed: its token was revoked or its listener closed");
+                tracing::info!({ fields::TENANT } = %state.caller_label(caller), "websocket closed: its token was revoked or its listener closed");
                 break;
             },
         };
@@ -210,7 +211,7 @@ async fn run(
     if let Some(Channel { tenant, id, task }) = channel {
         state.host().close_channel(tenant, id);
         task.abort();
-        tracing::info!(tenant = %state.caller_label(caller), "event channel closed");
+        tracing::info!({ fields::TENANT } = %state.caller_label(caller), "event channel closed");
     }
     forwarder.abort();
     // The writer ends (and closes the socket) once running requests have

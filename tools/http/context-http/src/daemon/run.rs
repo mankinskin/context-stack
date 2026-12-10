@@ -1,5 +1,6 @@
 //! Running the daemon: the serve loop, the timers and the exit sequence.
 
+use context_telemetry::fields;
 use std::{
     future::Future,
     path::Path,
@@ -8,6 +9,7 @@ use std::{
 
 use context_daemon::Caller;
 use fs2::FileExt;
+use tracing::Instrument;
 use tokio::{
     sync::oneshot,
     time::Instant,
@@ -68,7 +70,7 @@ impl Daemon {
                 })
                 .await
         });
-        let reaper = tokio::spawn(reap(state.clone()));
+        let reaper = tokio::spawn(reap(state.clone()).instrument(state.host().span().clone()));
         let autosave = state.spawn_autosave();
         let mut shutdown = std::pin::pin!(shutdown);
         let mut signalled = false;
@@ -220,7 +222,11 @@ async fn reap(state: AppState) {
             tracing::info!(graphs = ?reaped.unloaded, "idle graphs unloaded");
         }
         for (graph, error) in &reaped.failed {
-            tracing::warn!(%graph, kind = ?error.kind, "unloading an idle graph failed");
+            tracing::warn!(
+                { fields::GRAPH } = %graph,
+                kind = ?error.kind,
+                "unloading an idle graph failed"
+            );
         }
         // A daemon with a public listener (`serve`) stays up until it is
         // closed; after `unlisten` the normal idle exit applies again.

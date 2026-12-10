@@ -1,5 +1,6 @@
 //! The event channel of a tenant and the forwarding of subscribed events.
 
+use context_telemetry::fields;
 use std::{
     collections::VecDeque,
     sync::{
@@ -98,7 +99,7 @@ pub(super) fn open_channel(
         }
     });
     let id = state.host().open_channel(tenant, sink).ok()?;
-    tracing::info!(tenant = %state.caller_label(Caller::Tenant(tenant)), "event channel opened");
+    tracing::info!({ fields::TENANT } = %state.caller_label(Caller::Tenant(tenant)), "event channel opened");
     let tx = tx.clone();
     let recent = recent.clone();
     let task = tokio::spawn(async move {

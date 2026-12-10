@@ -22,6 +22,22 @@ pub const SEQUENCES: &str = "sequences";
 pub const CHARS: &str = "chars";
 pub const WIDTH: &str = "width";
 pub const BYTES: &str = "bytes";
+pub const MS: &str = "ms";
+pub const OK: &str = "ok";
+pub const GENERATION: &str = "generation";
+pub const POSITION: &str = "position";
+pub const DECISION: &str = "decision";
+pub const REASON: &str = "reason";
+pub const ETA_MS: &str = "eta_ms";
+pub const ACTION: &str = "action";
+pub const MODE: &str = "mode";
+pub const PHASE: &str = "phase";
+pub const PID: &str = "pid";
+pub const VERSION: &str = "version";
+pub const ATTEMPT: &str = "attempt";
+pub const SOCKET: &str = "socket";
+pub const PATH: &str = "path";
+pub const ERROR: &str = "error";
 
 pub type Fields = BTreeMap<&'static str, Field>;
 

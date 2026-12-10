@@ -90,9 +90,16 @@ use std::{
         Arc,
         Condvar,
         Mutex,
+        atomic::{
+            AtomicU64,
+            Ordering,
+        },
     },
     time::Duration,
 };
+
+use context_telemetry::fields;
+use tracing::Span;
 
 use self::{
     state::State,
@@ -226,7 +233,14 @@ pub struct Reaped {
     pub failed: Vec<(String, ErrorResponse)>,
 }
 
+/// Distinguishes the `host` spans of hosts in one process.
+static NEXT_HOST: AtomicU64 = AtomicU64::new(1);
+
 struct Inner {
+    /// The `host` span: the scope of the host's own signals (request spans
+    /// keep the caller's span as parent and follow from this one).
+    span: Span,
+    id: u64,
     graphs: Graphs,
     clock: Arc<dyn Clock>,
     daemon: DaemonInfo,
@@ -270,6 +284,8 @@ impl Host {
         );
         config.keep_open = true;
         config.lease = false;
+        let id = NEXT_HOST.fetch_add(1, Ordering::Relaxed);
+        let span = tracing::info_span!("host", { fields::HOST } = id);
         let inner = Arc::new_cyclic(|weak: &std::sync::Weak<Inner>| {
             let mut graphs = Graphs::new(config);
             let external = host.events.clone();
@@ -285,6 +301,8 @@ impl Host {
                 }
             }));
             Inner {
+                span,
+                id,
                 graphs,
                 clock,
                 daemon: host.daemon,
@@ -304,6 +322,13 @@ impl Host {
             }
         });
         Self { inner }
+    }
+
+    /// The `host` span. A thread or task the daemon runs for the host
+    /// (reaper, autosave) runs inside it, e.g. through
+    /// `context_telemetry::spawn_in`.
+    pub fn span(&self) -> &Span {
+        &self.inner.span
     }
 
     pub fn graphs(&self) -> &Graphs {

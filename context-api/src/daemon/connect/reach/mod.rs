@@ -13,6 +13,8 @@ use std::{
     },
 };
 
+use context_telemetry::fields;
+
 use self::{
     probe::probe,
     report::{
@@ -152,21 +154,33 @@ pub(super) fn route(options: ConnectOptions) -> Result<Connection, ErrorResponse
     let mut wait = StartWait::new(options.events.clone(), deadline);
     match probe(&options, deadline, &mut wait)? {
         Probe::Running(socket, health) => {
+            tracing::debug!(
+                { fields::SOCKET } = %socket.display(),
+                { fields::PID } = health.daemon().pid,
+                "a daemon runs; attaching"
+            );
             drop(wait);
             attach(options, socket, health, false)
         },
-        Probe::Stopped(last) if options.daemon != DaemonMode::Start => Err(stopped(&options, last)),
+        Probe::Stopped(last) if options.daemon != DaemonMode::Start => {
+            tracing::warn!({ fields::ERROR } = last.as_deref().unwrap_or("-"), "the daemon stopped while connecting");
+            Err(stopped(&options, last))
+        },
         Probe::Absent | Probe::Stopped(_) => match options.daemon {
-            DaemonMode::Connect => Err(unavailable(
-                &options,
-                "no daemon runs for this store",
-                vec![format!(
-                    "to start one: {} daemon start, or use --daemon start",
-                    options.program
-                )],
-                false,
-            )),
+            DaemonMode::Connect => {
+                tracing::debug!("no daemon runs for this store, and the mode is `connect`");
+                Err(unavailable(
+                    &options,
+                    "no daemon runs for this store",
+                    vec![format!(
+                        "to start one: {} daemon start, or use --daemon start",
+                        options.program
+                    )],
+                    false,
+                ))
+            },
             DaemonMode::Start => {
+                tracing::debug!("no daemon runs for this store; starting one");
                 let (socket, health) = start(&options, deadline, &mut wait)?;
                 drop(wait);
                 attach(options, socket, health, false)
@@ -221,6 +235,11 @@ fn attach(
     } else if daemon.protocol != PROTOCOL_VERSION {
         let busy = busy(&remote);
         if options.daemon == DaemonMode::Start && !replaced && busy.is_none() {
+            tracing::info!(
+                { fields::PID } = daemon.pid,
+                { fields::VERSION } = %daemon.version,
+                "replacing an idle daemon of another protocol"
+            );
             replace(&options, &remote, &daemon)?;
             let deadline = Instant::now() + options.start_timeout;
             let mut wait = StartWait::new(options.events.clone(), deadline);

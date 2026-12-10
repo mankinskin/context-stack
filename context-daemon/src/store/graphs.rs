@@ -305,7 +305,7 @@ impl GraphStore {
         }
         let lock = self.lock(&location, mode)?;
         let stamp = FileStamp::of(&location.path);
-        let (meta, graph) = file::read(&location.path)?;
+        let (meta, graph) = file::read(&location.name, &location.path)?;
         Ok(OpenGraph {
             location,
             meta,
@@ -329,7 +329,7 @@ impl GraphStore {
         let stamp = FileStamp::of(&location.path).ok_or_else(|| ApiError::GraphNotFound {
             graph: location.name.clone(),
         })?;
-        let (meta, graph) = file::read(&location.path)?;
+        let (meta, graph) = file::read(&location.name, &location.path)?;
         Ok(OpenGraph {
             location,
             meta,

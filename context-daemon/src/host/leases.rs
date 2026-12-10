@@ -26,10 +26,15 @@ use super::{
     },
     wait::assert_not_in_sink,
 };
-use crate::work::{
+use context_telemetry::emit;
+
+use crate::{
+    signals::LeaseChange,
+    work::{
     Event as WorkEvent,
     Fixed,
     Work,
+    },
 };
 use context_api::{
     control::{
@@ -129,9 +134,22 @@ impl Host {
         let mut state = self.inner.lock();
         let now = self.inner.clock.now();
         self.inner.sweep(&mut state, now);
-        state.sessions.get_mut(&tenant).ok_or(ApiError::UnknownTenant)?.last_active = now;
-        if let Some(graph) = state.access.get_mut(&key.location.path) {
-            graph.leases.remove(&tenant);
+        let session = state.sessions.get_mut(&tenant).ok_or(ApiError::UnknownTenant)?;
+        session.last_active = now;
+        let public_id = session.public_id.clone();
+        let removed = state
+            .access
+            .get_mut(&key.location.path)
+            .and_then(|graph| graph.leases.remove(&tenant));
+        if let Some(lease) = removed {
+            self.inner.span.in_scope(|| {
+                emit!(LeaseChange {
+                    tenant: public_id,
+                    graph: key.location.name.clone(),
+                    action: "released".into(),
+                    mode: format!("{:?}", lease.mode),
+                })
+            });
         }
         drop(state);
         self.inner.changed.notify_all();
@@ -293,7 +311,16 @@ impl Inner {
             .ok_or(ApiError::UnknownTenant)?;
         lease.expires_at = ttl.map(|ttl| now + ttl);
         lease.last_used = now;
+        let mode = lease.mode;
         let remaining = lease.expiry().map(|at| millis(at.saturating_duration_since(now)));
+        self.span.in_scope(|| {
+            emit!(LeaseChange {
+                tenant: state.sessions[&tenant].public_id.clone(),
+                graph: key.location.name.clone(),
+                action: "granted".into(),
+                mode: format!("{mode:?}"),
+            })
+        });
         Ok((remaining, capped))
     }
 

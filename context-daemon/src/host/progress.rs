@@ -15,9 +15,11 @@ use context_api::util::sync::lock;
 use context_telemetry::{
     Record,
     Sink,
+    emit,
 };
 
 use super::clock::Clock;
+use crate::signals::WorkTransition;
 use crate::work::{
     Event,
     Models,
@@ -32,6 +34,10 @@ use crate::work::{
 pub(super) struct RequestProgress {
     tracker: Arc<Mutex<WorkTracker>>,
     clock: Arc<dyn Clock>,
+    request: Option<u64>,
+    /// Transitions caused by signals. A subscriber cannot emit while it
+    /// dispatches, so the next host call reports them.
+    deferred: Arc<Mutex<Vec<Phase>>>,
 }
 
 impl RequestProgress {
@@ -44,7 +50,22 @@ impl RequestProgress {
         Self {
             tracker: Arc::new(Mutex::new(WorkTracker::new(work, now, models))),
             clock,
+            request: None,
+            deferred: Default::default(),
         }
+    }
+
+    pub(super) fn for_request(
+        mut self,
+        request: Option<u64>,
+    ) -> Self {
+        self.request = request;
+        self
+    }
+
+    /// Report the transitions that signals caused (inside the request span).
+    pub(super) fn flush_transitions(&self) {
+        self.report_transitions(None);
     }
 
     pub(super) fn with_tracker<T>(
@@ -60,7 +81,7 @@ impl RequestProgress {
         &self,
         event: Event,
     ) -> Option<Phase> {
-        self.with_tracker(|tracker| tracker.update(event, self.clock.now()))
+        self.apply_at(event, self.clock.now())
     }
 
     pub(super) fn apply_at(
@@ -68,7 +89,22 @@ impl RequestProgress {
         event: Event,
         now: Instant,
     ) -> Option<Phase> {
-        self.with_tracker(|tracker| tracker.update(event, now))
+        let phase = self.with_tracker(|tracker| tracker.update(event, now));
+        self.report_transitions(phase);
+        phase
+    }
+
+    fn report_transitions(
+        &self,
+        phase: Option<Phase>,
+    ) {
+        let deferred = std::mem::take(&mut *lock(&self.deferred));
+        for phase in deferred.into_iter().chain(phase) {
+            emit!(WorkTransition {
+                request: self.request,
+                phase: format!("{phase:?}"),
+            });
+        }
     }
 
     pub(super) fn remaining(&self) -> Duration {
@@ -114,14 +150,17 @@ impl RequestProgress {
     }
 
     pub(super) fn finish(&self, success: bool) -> Vec<Sample> {
+        self.report_transitions(None);
         self.with_tracker(|tracker| tracker.finish(self.clock.now(), success))
     }
 }
 
 impl Sink for RequestProgress {
     fn record(&self, record: &Record) {
-        if let Some(event) = Event::decode(record) {
-            self.apply(event);
+        if let Some(event) = Event::decode(record)
+            && let Some(phase) = self.with_tracker(|tracker| tracker.update(event, self.clock.now()))
+        {
+            lock(&self.deferred).push(phase);
         }
     }
 }

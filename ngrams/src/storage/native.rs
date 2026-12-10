@@ -77,7 +77,7 @@ impl Storage for NativeStorage {
     ) -> Result<(), StorageError> {
         let path = self.key_to_path(key);
 
-        eprintln!("Write to storage: {}", path.display());
+        tracing::info!(path = %path.display(), "Write to storage");
 
         // Remove existing file if present
         if path.exists() {
@@ -104,7 +104,7 @@ impl Storage for NativeStorage {
     ) -> Result<T, StorageError> {
         let path = self.key_to_path(key);
 
-        eprintln!("Read from storage: {}", path.display());
+        tracing::info!(path = %path.display(), "Read from storage");
 
         if !path.exists() {
             return Err(StorageError::NotFound(key.to_string()));

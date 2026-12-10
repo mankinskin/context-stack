@@ -24,6 +24,7 @@ use std::{
     time::Instant,
 };
 
+use context_telemetry::fields;
 use fs2::FileExt;
 
 use super::{
@@ -204,11 +205,20 @@ pub(super) fn start(
     // A daemon exits at once when its lock is taken; the lock is only
     // probed for an instant, so one retry covers that race. Any other
     // failure is a configuration error that a second start repeats.
-    for attempt in 0..2 {
+    for attempt in 0..2u64 {
+        if attempt > 0 {
+            tracing::info!({ fields::ATTEMPT } = attempt, "the daemon found its lock taken; starting it again");
+        }
         let mut child = spawn(&host, &store, &paths, options).map_err(|err| {
             unavailable(options, format!("cannot start {started}: {err}"), Vec::new(), false)
         })?;
         let pid = child.id();
+        tracing::debug!(
+            { fields::ATTEMPT } = attempt,
+            { fields::PID } = pid,
+            { fields::PATH } = %host.display(),
+            "daemon spawned"
+        );
         let mut last = None;
         let exited = loop {
             if let Ok(Some(status)) = child.try_wait() {
@@ -222,6 +232,11 @@ pub(super) fn start(
                 return Ok((socket, health));
             }
             if Instant::now() >= deadline {
+                tracing::warn!(
+                    { fields::ATTEMPT } = attempt,
+                    { fields::PID } = pid,
+                    "no answer from the daemon before the deadline"
+                );
                 std::thread::spawn(move || {
                     let _ = child.wait();
                 });
@@ -241,6 +256,12 @@ pub(super) fn start(
             return Ok((socket, health));
         }
         if attempt == 1 || exited.code() != Some(EXIT_ALREADY_RUNNING) || Instant::now() >= deadline {
+            tracing::warn!(
+                { fields::ATTEMPT } = attempt,
+                { fields::PID } = pid,
+                { fields::ERROR } = %exited,
+                "the daemon could not start"
+            );
             return Err(unavailable(
                 options,
                 format!("the daemon could not start: {started} (pid {pid}) exited ({exited})"),

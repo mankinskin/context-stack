@@ -214,7 +214,7 @@ impl TraversalPass for AccumulateCtx<'_> {
     }
     /// Print the scaffold's stage name to stdout.
     fn begin_run(&mut self) {
-        println!("Accumulate Pass");
+        tracing::info!("Accumulate Pass");
     }
 
     /// Attempt root string resolution, mark partitions status, and print the graph.
@@ -223,7 +223,7 @@ impl TraversalPass for AccumulateCtx<'_> {
             let _ = self.result.vertex_key_string(key);
         });
         *self.status.pass_mut() = ProcessStatus::Partitions;
-        println!("{:#?}", &self.result);
+        tracing::debug!("{:#?}", &self.result);
         Ok(())
     }
 }

@@ -1,6 +1,7 @@
 //! Exits, shutdown and drain, the periodic save, the preload and the idle
 //! time of the daemon.
 
+use context_telemetry::fields;
 use std::{
     sync::atomic::Ordering,
     time::Duration,
@@ -18,6 +19,7 @@ use context_api::{
     Request,
 };
 use context_daemon::Caller;
+use tracing::Instrument;
 use tokio::{
     sync::mpsc,
     task::JoinHandle,
@@ -191,6 +193,7 @@ impl AppState {
     pub(crate) fn spawn_autosave(&self) -> JoinHandle<()> {
         let host = self.inner.host.clone();
         let mut policy = self.inner.daemon.autosave.subscribe();
+        let span = host.span().clone();
         tokio::spawn(async move {
             loop {
                 let period = *policy.borrow_and_update();
@@ -218,13 +221,13 @@ impl AppState {
                                 .unwrap_or_default();
                             for (graph, result) in saved {
                                 if let Err(err) = result {
-                                    tracing::warn!(%graph, %err, "periodic save failed");
+                                    tracing::warn!({ fields::GRAPH } = %graph, %err, "periodic save failed");
                                 }
                             }
                         },
                     }
                 }
             }
-        })
+        }.instrument(span))
     }
 }

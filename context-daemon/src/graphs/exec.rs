@@ -10,7 +10,10 @@ use context_api::{
     },
     error::ApiError,
 };
-use context_telemetry::spawn_in;
+use context_telemetry::{
+    fields,
+    spawn_in,
+};
 
 /// Stack of the thread every command runs on.
 const COMMAND_STACK_SIZE: usize = 256 << 20;
@@ -36,7 +39,11 @@ impl Graphs {
             return Response::from_result(id, Err(err));
         }
         let span = match Span::current() {
-            span if span.is_none() => tracing::debug_span!("request", request = id, command = command.name()),
+            span if span.is_none() => tracing::debug_span!(
+                "request",
+                { fields::REQUEST } = id,
+                { fields::COMMAND } = command.name(),
+            ),
             span => span,
         };
         // The algorithms recurse over the nesting depth of the graph, which

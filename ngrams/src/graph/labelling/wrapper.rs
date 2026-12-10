@@ -118,6 +118,6 @@ impl TraversalPass for WrapperCtx<'_> {
     }
     /// Announce wrapper selection on stderr.
     fn begin_run(&mut self) {
-        eprintln!("Wrapper Pass");
+        tracing::info!("Wrapper Pass");
     }
 }

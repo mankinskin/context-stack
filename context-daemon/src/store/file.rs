@@ -10,7 +10,11 @@ use std::{
     },
     io::BufReader,
     path::Path,
+    time::Instant,
 };
+
+use context_telemetry::fields;
+use tracing::field::Empty;
 
 use context_format::native::{
     decode,
@@ -28,9 +32,24 @@ pub fn read_meta(path: &Path) -> Result<GraphMeta, ApiError> {
     read_meta_from(path, BufReader::new(File::open(path)?))
 }
 
-pub fn read(path: &Path) -> Result<(GraphMeta, PositionedGraph), ApiError> {
+/// Read and decode the file of graph `graph` (`load` span, `graph loaded`).
+pub fn read(
+    graph: &str,
+    path: &Path,
+) -> Result<(GraphMeta, PositionedGraph), ApiError> {
+    let span = tracing::debug_span!("load", { fields::GRAPH } = graph, { fields::BYTES } = Empty);
+    let _load = span.enter();
+    let started = Instant::now();
     let bytes = fs::read(path)?;
-    decode(path, &bytes)
+    span.record(fields::BYTES, bytes.len() as u64);
+    let loaded = decode(path, &bytes)?;
+    tracing::info!(
+        { fields::GRAPH } = graph,
+        { fields::BYTES } = bytes.len() as u64,
+        { fields::MS } = started.elapsed().as_millis() as u64,
+        "graph loaded"
+    );
+    Ok(loaded)
 }
 
 #[cfg(test)]
@@ -58,7 +77,7 @@ pub(crate) mod tests {
         let path = dir.path().join("g.ctx");
         let (meta, graph) = sample();
         write_atomic(&path, &encode(&meta, &graph).unwrap()).unwrap();
-        let (meta2, graph2) = read(&path).unwrap();
+        let (meta2, graph2) = read("sample", &path).unwrap();
         assert_eq!(meta, meta2);
         assert_eq!(encode(&meta2, &graph2).unwrap(), encode(&meta, &graph).unwrap());
         assert_eq!(read_meta(&path).unwrap(), meta);
@@ -75,7 +94,7 @@ pub(crate) mod tests {
         assert!(write_atomic(&path, &encode(&meta, &graph).unwrap()).is_err());
         fail_before_rename(false);
         assert_eq!(fs::read(&path).unwrap(), old);
-        assert!(read(&path).is_ok());
+        assert!(read("sample", &path).is_ok());
         let leftovers: Vec<_> = fs::read_dir(dir.path())
             .unwrap()
             .filter_map(|e| e.ok())

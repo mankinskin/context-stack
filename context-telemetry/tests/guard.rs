@@ -103,6 +103,121 @@ fn the_guard_recognizes_builders() {
     assert!(violations("a.rs", "// registry()\nself.fmt();\nx.fmt()").is_empty());
 }
 
+/// Output macros that library code replaces by tracing events.
+const OUTPUT: [&str; 5] = ["println!", "eprintln!", "print!", "eprint!", "dbg!"];
+
+/// Library lines that may print: `path` and a fragment of the line. The
+/// panic hook is the last resort: it must work when no subscriber is
+/// installed, is filtered, or when the panic comes from inside one, so its
+/// two lines (`show_stderr`, `show_backtrace`, both configurable) write to
+/// stderr directly after the `tracing::error!` of the same panic.
+const PRINT_ALLOWED: [(&str, &str); 2] = [
+    ("context-telemetry/src/tracing_utils/panic.rs", "eprintln!(\"\\n🔥 PANIC"),
+    ("context-telemetry/src/tracing_utils/panic.rs", "eprintln!(\"Backtrace"),
+];
+
+/// Library `src/` files: not a binary (`main.rs`, `bin/`, a crate without
+/// `lib.rs`) and not a test module file (`tests/`, `tests.rs`).
+fn is_library_file(
+    member: &str,
+    relative: &str,
+    root: &Path,
+) -> bool {
+    let in_src = relative.strip_prefix(member).and_then(|rest| rest.strip_prefix("/src/"));
+    let Some(in_src) = in_src else { return false };
+    root.join(member).join("src/lib.rs").exists()
+        && in_src != "main.rs"
+        && in_src != "tests.rs"
+        && !in_src.starts_with("bin/")
+        && !in_src.split('/').any(|part| part == "tests")
+}
+
+/// The lines of `text` outside `#[cfg(test)] mod name { … }` blocks (found
+/// by brace depth; `mod name;` declarations have no body), blanked so line
+/// numbers stay.
+fn without_test_modules(text: &str) -> Vec<&str> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut kept = Vec::new();
+    let mut index = 0;
+    while index < lines.len() {
+        let is_test_mod = lines[index].trim() == "#[cfg(test)]"
+            && lines.get(index + 1).is_some_and(|next| {
+                let next = next.trim_start();
+                next.starts_with("mod ") || next.starts_with("pub mod ") || next.starts_with("pub(crate) mod ")
+            });
+        if !is_test_mod {
+            kept.push(lines[index]);
+            index += 1;
+            continue;
+        }
+        kept.extend(["", ""]);
+        index += 2;
+        if lines[index - 1].trim_end().ends_with(';') {
+            continue;
+        }
+        let mut depth: i64 = 0;
+        let mut index_in_block = index - 1;
+        loop {
+            let line = lines[index_in_block];
+            depth += line.matches('{').count() as i64 - line.matches('}').count() as i64;
+            if index_in_block >= index {
+                kept.push("");
+            }
+            index_in_block += 1;
+            if depth <= 0 || index_in_block >= lines.len() {
+                break;
+            }
+        }
+        index = index_in_block;
+    }
+    kept
+}
+
+fn print_violations(
+    relative: &str,
+    text: &str,
+) -> Vec<String> {
+    without_test_modules(text)
+        .into_iter()
+        .enumerate()
+        .filter(|(_, line)| !line.trim_start().starts_with("//"))
+        .filter(|(_, line)| OUTPUT.iter().any(|output| line.contains(output)))
+        .filter(|(_, line)| !PRINT_ALLOWED.iter().any(|(path, text)| *path == relative && line.contains(text)))
+        .map(|(number, line)| format!("{relative}:{}: {}", number + 1, line.trim()))
+        .collect()
+}
+
+#[test]
+fn no_println_in_library_code() {
+    let root = root();
+    let mut found = Vec::new();
+    let mut scanned = 0;
+    for member in members().iter().filter(|member| !is_legacy(member)) {
+        let mut files = Vec::new();
+        rust_files(&root.join(member).join("src"), &mut files);
+        for file in files {
+            let relative = file.strip_prefix(&root).unwrap().to_string_lossy().into_owned();
+            if is_library_file(member, &relative, &root) {
+                found.extend(print_violations(&relative, &fs::read_to_string(&file).unwrap()));
+                scanned += 1;
+            }
+        }
+    }
+    assert!(scanned > 100, "the guard found only {scanned} library files");
+    assert!(found.is_empty(), "use tracing events in library code:\n{}", found.join("\n"));
+}
+
+#[test]
+fn the_print_guard_recognizes_prints() {
+    let text = "fn a() { println!(\"x\"); }\n// eprintln!(\"c\");\n#[cfg(test)]\nmod tests { fn t() { println!(); } }\n";
+    assert_eq!(print_violations("a.rs", text).len(), 1);
+    let declared = "#[cfg(test)]\nmod tests;\nfn a() { println!(\"x\"); }\n#[cfg(test)]\nmod more {\n    fn t() {\n        println!();\n    }\n}\nfn b() { eprintln!(\"y\"); }\n";
+    let found = print_violations("a.rs", declared);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(found[0].starts_with("a.rs:3:") && found[1].starts_with("a.rs:10:"));
+    assert_eq!(print_violations("a.rs", "dbg!(x);\neprint!(\"y\");").len(), 2);
+}
+
 #[test]
 fn no_max_level_features_of_tracing() {
     let mut manifests = vec![root().join("Cargo.toml")];

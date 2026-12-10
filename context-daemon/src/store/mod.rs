@@ -25,7 +25,10 @@ use std::{
         Path,
         PathBuf,
     },
+    time::Instant,
 };
+
+use context_telemetry::fields;
 
 use context_trace::positioned::{
     GraphRead,
@@ -238,7 +241,7 @@ impl OpenGraph {
                 graph: self.location.name.clone(),
             });
         }
-        let (meta, graph) = file::read(&self.location.path)?;
+        let (meta, graph) = file::read(&self.location.name, &self.location.path)?;
         *self.graph.write() = graph;
         self.meta = meta;
         self.stamp = stamp;
@@ -265,6 +268,9 @@ impl OpenGraph {
                 self.name()
             )));
         }
+        let span = tracing::debug_span!("save", { fields::GRAPH } = %self.location.name);
+        let _save = span.enter();
+        let started = Instant::now();
         self.update_counts();
         self.meta.modified_at = context_format::native::now();
         let bytes = {
@@ -274,6 +280,13 @@ impl OpenGraph {
         file::write_atomic(&self.location.path, &bytes)?;
         self.stamp = FileStamp::of(&self.location.path);
         self.dirty = false;
+        tracing::info!(
+            { fields::GRAPH } = %self.location.name,
+            { fields::BYTES } = bytes.len() as u64,
+            { fields::GENERATION } = self.meta.generation,
+            { fields::MS } = started.elapsed().as_millis() as u64,
+            "graph saved"
+        );
         Ok(SaveReport {
             path: self.location.path.display().to_string(),
             bytes: bytes.len() as u64,

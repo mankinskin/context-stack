@@ -25,6 +25,12 @@ use super::{
     },
     wait::assert_not_in_sink,
 };
+use context_telemetry::emit;
+
+use crate::signals::{
+    LeaseChange,
+    Session,
+};
 use context_api::{
     control::{
         Secret,
@@ -151,7 +157,14 @@ impl Host {
     ) {
         assert_not_in_sink();
         let mut state = self.inner.lock();
-        Inner::remove_tenant(&mut state, tenant);
+        if let Some(tenant) = Inner::remove_tenant(&mut state, tenant) {
+            self.inner.span.in_scope(|| {
+                emit!(Session {
+                    tenant,
+                    event: "ended".into(),
+                })
+            });
+        }
         drop(state);
         self.inner.changed.notify_all();
     }
@@ -209,6 +222,12 @@ impl Inner {
             }
         };
         let id = TenantId(state.next_id());
+        self.span.in_scope(|| {
+            emit!(Session {
+                tenant: public_id.clone(),
+                event: "hello".into(),
+            })
+        });
         state.secrets.insert(secret.clone(), id);
         state.sessions.insert(id, TenantSession {
             secret: secret.clone(),
@@ -258,8 +277,20 @@ impl Inner {
             .into_iter()
             .filter_map(|tenant| Self::remove_tenant(state, tenant))
             .collect();
+        let _host = self.span.enter();
+        for tenant in &ended {
+            emit!(Session {
+                tenant: tenant.clone(),
+                event: "expired".into(),
+            });
+        }
         let mut expired = false;
-        for graph in state.access.values_mut() {
+        let State {
+            sessions,
+            access,
+            ..
+        } = &mut *state;
+        for graph in access.values_mut() {
             let busy: HashSet<TenantId> = graph
                 .running
                 .iter()
@@ -267,9 +298,19 @@ impl Inner {
                 .chain(graph.queue.iter().filter_map(|ticket| ticket.tenant))
                 .collect();
             let before = graph.leases.len();
-            graph
-                .leases
-                .retain(|tenant, lease| busy.contains(tenant) || lease.valid(now, &timing));
+            let name = graph.name().to_string();
+            graph.leases.retain(|tenant, lease| {
+                let keep = busy.contains(tenant) || lease.valid(now, &timing);
+                if !keep {
+                    emit!(LeaseChange {
+                        tenant: sessions.get(tenant).map(|session| session.public_id.clone()).unwrap_or_default(),
+                        graph: name.clone(),
+                        action: "expired".into(),
+                        mode: format!("{:?}", lease.mode),
+                    });
+                }
+                keep
+            });
             expired |= graph.leases.len() != before;
         }
         state.access.retain(|_, graph| !graph.idle());
