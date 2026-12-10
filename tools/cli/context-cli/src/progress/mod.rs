@@ -43,7 +43,10 @@ use context_api::{
 pub const PROGRESS_THRESHOLD: usize = 1_000;
 
 /// Redraw interval of the line.
+#[cfg(not(test))]
 const TICK: Duration = Duration::from_millis(200);
+#[cfg(test)]
+const TICK: Duration = Duration::from_millis(20);
 
 const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 

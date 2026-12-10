@@ -25,7 +25,7 @@ fn a_queued_read_on_a_server_prints_its_blocked_line() {
     store.cmd().args(["new", "g"]).assert().success();
     let server = ServerProcess::start(store.path(), &["g"]);
     let text = store.path().join("long.txt");
-    fs::write(&text, words(3000)).unwrap();
+    fs::write(&text, words(2000)).unwrap();
     let on_server = |cmd: &mut std::process::Command| {
         cmd.env_remove("CONTEXT_SERVER")
             .env_remove("CONTEXT_TOKEN")

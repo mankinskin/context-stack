@@ -121,15 +121,15 @@ fn a_large_read_is_one_request() {
     let server = HttpServer::start(
         &built_host(),
         &dir.path().join("remote"),
-        &["--max-body", "16384"],
+        &["--max-body", "8192"],
     );
     let remote = RemoteBackend::new(server.url.clone(), Some(server.token().into()));
     let local = local_backend(dir.path().join("local"));
-    // The request is framed above 4 KiB; the server's 16 KiB body limit
+    // The request is framed above 4 KiB; the server's 8 KiB body limit
     // rejects the larger JSON envelope if framing is disabled.
     let big = |first: &str, last: &str| {
         let blank = "\u{3000}\n";
-        let fill = (8 << 10) - first.len() - last.len();
+        let fill = (4 << 10) + 128 - first.len() - last.len();
         format!("{first}\n{}{last}", blank.repeat(fill / blank.len()))
     };
     let inputs = vec![
@@ -181,10 +181,10 @@ fn a_framed_read_shows_one_progress_stream() {
     // (events in flight at the response are dropped).
     let inputs = vec![
         text(&long(1, 40), "a"),
-        text(&long(2, 500), "big1"),
+        text(&long(2, 200), "big1"),
         text("", "empty"),
         text(&long(4, 40), "c"),
-        text(&long(5, 300), "big2"),
+        text(&long(5, 150), "big2"),
     ];
     for caller in [Some(7), None] {
         let display = ProgressDisplay::start(Box::new(std::io::sink()), 80);

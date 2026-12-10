@@ -8,7 +8,7 @@ fn read_progress_reaches_its_reader_and_a_queued_read_reports_the_wait() {
     let mut a = Mcp::spawn(store.path(), &[]);
     let mut b = Mcp::spawn(store.path(), &[]);
     assert!(!a.call("context_create_graph", json!({"graph": "g", "texts": []})).is_error);
-    let first = a.start("context_read", read_args("g", &words(5000)));
+    let first = a.start("context_read", read_args("g", &words(2000)));
     store.wait_until("A's read runs", |store| {
         !store.status()["graphs"][0]["running"].is_null()
     });
@@ -19,10 +19,10 @@ fn read_progress_reaches_its_reader_and_a_queued_read_reports_the_wait() {
     assert!(!second.is_error, "{:?}", second.texts);
 
     // A's own progress: its read only, never blocked.
-    assert!(!first.progress.is_empty());
+    assert!(first.progress.len() >= 2);
     assert!(first.messages().iter().all(|m| !m.starts_with("blocked")), "{:?}", first.messages());
     // Each call sees only its own request's progress.
-    let is_big = |m: &String| m.starts_with("reading ") && m.contains("of 5.0k chars");
+    let is_big = |m: &String| m.starts_with("reading ") && m.contains("of 2.0k chars");
     assert!(first.messages().iter().any(is_big), "{:?}", first.messages());
     assert!(!second.messages().iter().any(is_big), "{:?}", second.messages());
 
@@ -39,6 +39,7 @@ fn read_progress_reaches_its_reader_and_a_queued_read_reports_the_wait() {
     assert!(waits.iter().all(|m| m.contains(" · 1 ahead")), "{waits:?}");
     assert!(waits[0].ends_with(" left"), "initial wait estimate: {waits:?}");
     let progress: Vec<f64> = second.progress.iter().map(|p| p["progress"].as_f64().unwrap()).collect();
+    assert!(progress.len() >= 2, "{progress:?}");
     assert!(progress.windows(2).all(|pair| pair[0] < pair[1]), "{progress:?}");
     assert!(second.progress.iter().all(|p| p["total"].as_f64() >= p["progress"].as_f64()));
 }
@@ -51,7 +52,7 @@ fn unloading_waits_for_the_other_servers_running_request() {
     assert!(!a.call("context_read", read_args("g", "abcabca")).is_error);
     assert!(!b.call("context_search", json!({"graph": "g", "query": "bca"})).is_error);
 
-    let running = b.start("context_read", read_args("g", &words(5000)));
+    let running = b.start("context_read", read_args("g", &words(2000)));
     store.wait_until("B's read runs", |store| {
         !store.status()["graphs"][0]["running"].is_null()
     });
@@ -83,12 +84,12 @@ fn read_progress_through_the_daemon_is_increasing() {
     let mut mcp = Mcp::spawn(store.path(), &[]);
     // The daemon runs and the graph exists: no start wait in the read.
     assert!(!mcp.call("context_create_graph", json!({"graph": "g", "texts": []})).is_error);
-    let text = words(5000);
+    let text = words(2000);
     let pending = mcp.start("context_read", json!({"graph": "g", "texts": [text]}));
     let read = mcp.finish(pending);
     assert!(!read.is_error, "{:?}", read.texts);
     assert!(read.value.get("id").is_none(), "{}", read.value);
-    assert!(!read.progress.is_empty());
+    assert!(read.progress.len() >= 2, "{:?}", read.progress);
     let progress: Vec<f64> = read.progress.iter().map(|p| p["progress"].as_f64().unwrap()).collect();
     assert!(read.progress.iter().all(|p| p["total"].as_f64() >= p["progress"].as_f64()), "{:?}", read.progress);
     assert!(progress.windows(2).all(|pair| pair[0] < pair[1]), "{progress:?}");
@@ -107,7 +108,7 @@ fn a_search_behind_a_running_write_reports_the_wait() {
     assert!(!a.call("context_create_graph", json!({"graph": "g", "texts": []})).is_error);
     let write = a.start(
         "context_create_graph",
-        json!({"graph": "g", "texts": [words(5000)], "overwrite": true}),
+        json!({"graph": "g", "texts": [words(2000)], "overwrite": true}),
     );
     store.wait_until("A's write runs", |store| {
         !store.status()["graphs"][0]["running"].is_null()

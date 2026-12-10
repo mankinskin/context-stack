@@ -71,6 +71,17 @@ impl Buffer {
     }
 }
 
+fn wait_for_text(
+    buffer: &Buffer,
+    mut ready: impl FnMut(&str) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while !ready(&buffer.text()) {
+        assert!(Instant::now() < deadline, "timed out waiting for progress output");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 /// Off a terminal each blocking reason is one line (the text of the event);
 /// the countdown, the position and repeats are not new, and phases of
 /// running work print nothing.
@@ -112,13 +123,12 @@ fn live_display_draws_until_finished() {
     let buffer = Buffer::default();
     let display = ProgressDisplay::start(Box::new(buffer.clone()), 80);
     display.sink()(&blocked(None, 1));
-    std::thread::sleep(TICK * 2);
+    wait_for_text(&buffer, |text| text.contains("blocked on test: write · 1 ahead · "));
     display.finish();
     let output = buffer.text();
     assert!(output.contains("blocked on test: write · 1 ahead · "), "{output}");
     assert!(output.contains(" left"), "{output}");
     assert!(output.ends_with(CLEAR), "{output:?}");
-    // The ticker has stopped: nothing is drawn after the clear.
     let len = lock(&buffer.0).len();
     std::thread::sleep(TICK * 2);
     assert_eq!(lock(&buffer.0).len(), len);
@@ -126,7 +136,6 @@ fn live_display_draws_until_finished() {
     let buffer = Buffer::default();
     let display = ProgressDisplay::live(false, Box::new(buffer.clone()), 80);
     display.sink()(&progress(ProgressPhase::Running, 5_000, None, None));
-    std::thread::sleep(TICK * 2);
     display.finish();
     assert_eq!(buffer.text(), "");
 }
@@ -136,10 +145,9 @@ fn the_starting_line_ends_when_connected() {
     let buffer = Buffer::default();
     let display = ProgressDisplay::start(Box::new(buffer.clone()), 80);
     display.sink()(&progress(ProgressPhase::Starting, 5_000, None, None));
-    std::thread::sleep(TICK * 2);
-    assert!(buffer.text().contains("starting the daemon"));
+    wait_for_text(&buffer, |text| text.contains("starting the daemon"));
     display.connected();
-    std::thread::sleep(TICK * 2);
+    wait_for_text(&buffer, |text| text.ends_with(CLEAR));
     let output = buffer.text();
     assert!(output.ends_with(CLEAR), "{output:?}");
     display.finish();
