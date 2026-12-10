@@ -1,10 +1,18 @@
 //! [`Reader`] reads sets of sequences and reports them through signals, and
 //! read graphs survive a serde round trip slot for slot.
 
+use std::sync::{
+    Arc,
+    Mutex,
+};
+
 use context_telemetry::{
     Field,
+    Interest,
     RecordKind,
     Signal,
+    attach,
+    from_fn,
     test,
 };
 use context_trace::{
@@ -26,6 +34,7 @@ use crate::{
     ReadSet,
     ReadStep,
     Reader,
+    StepKind,
     read,
 };
 
@@ -64,6 +73,45 @@ fn recording_does_not_change_the_graph() {
     assert!(!trace.recorder().signals::<ReadStep>().is_empty());
     assert_eq!(recorded_tokens, plain_tokens);
     assert_eq!(recorded.read().to_interchange(), plain.read().to_interchange());
+}
+
+#[test]
+fn the_committed_graph_changes_only_at_done() {
+    let graph = PositionedGraphRef::default();
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let sink = from_fn({
+        let graph = graph.clone();
+        let observed = observed.clone();
+        move |record| {
+            if ReadSet::decode(record).is_none()
+                && ReadSequence::decode(record).is_none()
+                && ReadStep::decode(record).is_none()
+                && ReadDone::decode(record).is_none()
+            {
+                return;
+            }
+            let generation = graph.read().generation().base;
+            let allowed_change = ReadStep::decode(record)
+                .is_some_and(|step| step.kind == StepKind::Unknown)
+                || ReadDone::decode(record).is_some();
+            observed.lock().unwrap().push((generation, allowed_change));
+        }
+    });
+    test::init();
+    let span = tracing::info_span!("committed_graph_generation");
+    attach(&span, Interest::signal::<ReadStep>(), Arc::new(sink)).unwrap();
+    span.in_scope(|| Reader::new(&graph).read_set(&["abab"]));
+
+    let observed = observed.lock().unwrap();
+    assert!(!observed.is_empty());
+    assert!(
+        observed.windows(2).any(|pair| pair[0].0 != pair[1].0),
+        "the read should change the committed generation"
+    );
+    assert!(
+        observed.windows(2).all(|pair| pair[0].0 == pair[1].0 || pair[1].1),
+        "generation changed outside an unknown step or read.done: {observed:?}"
+    );
 }
 
 #[test]

@@ -57,8 +57,9 @@ use crate::store::{
 /// An open graph shared by concurrent commands.
 ///
 /// Mutations hold `open` (the writer slot) for their whole duration;
-/// queries never take it: the reader writes the graph only to add atoms
-/// and to commit a finished sequence, so queries see the committed graph.
+/// queries never take it and may run during a read. The reader's stage is
+/// private until a sequence ends, so each query sees a consistent committed
+/// graph.
 struct LoadedGraph {
     location: GraphLocation,
     graph: PositionedGraphRef,
