@@ -125,11 +125,7 @@ fn spawn(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::from(log));
-    for key in SPAWN_ENV {
-        if let Some(value) = std::env::var_os(key) {
-            command.env(key, value);
-        }
-    }
+    forward_env(&mut command, |key| std::env::var_os(key));
     // SAFETY: setsid is async-signal-safe and touches no memory of the
     // parent.
     unsafe {
@@ -321,4 +317,40 @@ pub(super) fn replace(
         std::thread::sleep(POLL);
     }
     Ok(())
+}
+
+/// Gives `command` the [`SPAWN_ENV`] variables that `lookup` finds.
+fn forward_env(
+    command: &mut std::process::Command,
+    lookup: impl Fn(&str) -> Option<std::ffi::OsString>,
+) {
+    for key in SPAWN_ENV {
+        if let Some(value) = lookup(key) {
+            command.env(key, value);
+        }
+    }
+}
+
+#[cfg(test)]
+mod env_tests {
+    use super::*;
+
+    #[test]
+    fn a_spawned_daemon_gets_the_telemetry_variables_only() {
+        let mut command = std::process::Command::new("true");
+        command.env_clear();
+        forward_env(&mut command, |key| match key {
+            "CONTEXT_LOG" | "CONTEXT_TRACE" | "CONTEXT_CAPTURE" | "CONTEXT_PROFILE" | "CONTEXT_TELEMETRY" | "PATH" =>
+                Some(format!("{key}-value").into()),
+            _ => Some("other".into()),
+        });
+        let env: std::collections::HashMap<_, _> = command
+            .get_envs()
+            .map(|(key, value)| (key.to_string_lossy().into_owned(), value.unwrap().to_string_lossy().into_owned()))
+            .collect();
+        assert_eq!(env["CONTEXT_LOG"], "CONTEXT_LOG-value");
+        assert_eq!(env["CONTEXT_TELEMETRY"], "CONTEXT_TELEMETRY-value");
+        assert_eq!(env.len(), SPAWN_ENV.len());
+        assert!(!env.contains_key("CONTEXT_TOKEN"));
+    }
 }

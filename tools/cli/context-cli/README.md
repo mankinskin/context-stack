@@ -287,8 +287,9 @@ paths); files of `-f` are read by the CLI and sent as text.
   unavailable` and the install hint.
 - `--daemon start` (and `daemon start`) spawns `context-http daemon run --store <store>` in its own session (arguments are passed without a shell), with
   stdin/stdout on `/dev/null`, stderr in the daemon log (`<store>/.daemon.log`), the store as
-  working directory and only `PATH`, `HOME`, `XDG_RUNTIME_DIR` and `RUST_LOG`
-  in its environment. Clients starting at once start one daemon. The daemon
+  working directory and only `PATH`, `HOME`, `XDG_RUNTIME_DIR`, `RUST_LOG` and the telemetry
+  variables (`CONTEXT_LOG`, `CONTEXT_TRACE`, `CONTEXT_CAPTURE`, `CONTEXT_PROFILE`,
+  `CONTEXT_TELEMETRY`) in its environment (never `CONTEXT_TOKEN`). Clients starting at once start one daemon. The daemon
   exits when idle (`--idle-exit`, 15 min).
 - Failures are errors, never a fallback. `daemon unavailable` (no daemon in
   `connect`; a daemon that does not start or answer) and `daemon

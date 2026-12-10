@@ -86,8 +86,20 @@ pub const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(10);
 pub use crate::daemon::START_LOCK_FILE;
 /// The daemon host looked up next to the caller and on `PATH`.
 pub const HOST_BINARY: &str = "context-http";
-/// The only environment variables a spawned daemon gets.
-pub const SPAWN_ENV: [&str; 4] = ["PATH", "HOME", "XDG_RUNTIME_DIR", "RUST_LOG"];
+/// The only environment variables a spawned daemon gets: the process basics
+/// and the telemetry settings. `CONTEXT_TOKEN` and the other `CONTEXT_*`
+/// variables of a client are not forwarded.
+pub const SPAWN_ENV: [&str; 9] = [
+    "PATH",
+    "HOME",
+    "XDG_RUNTIME_DIR",
+    "RUST_LOG",
+    "CONTEXT_LOG",
+    "CONTEXT_TRACE",
+    "CONTEXT_CAPTURE",
+    "CONTEXT_PROFILE",
+    "CONTEXT_TELEMETRY",
+];
 
 /// How a front end uses the store daemon (`--daemon`, `CONTEXT_DAEMON`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

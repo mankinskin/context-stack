@@ -175,7 +175,7 @@ idle unloads. Every front end reaches it through `context_api::connect`
   while a daemon lock is held, in either place (`connect::daemon_running`).
 - Mode `start` spawns `context-http daemon run --store <store>` (arguments
   without a shell, a cleared environment but `PATH`, `HOME`,
-  `XDG_RUNTIME_DIR`, `RUST_LOG`, stderr in the `0600` daemon log): the
+  `XDG_RUNTIME_DIR`, `RUST_LOG` and the telemetry `CONTEXT_LOG`/`TRACE`/`CAPTURE`/`PROFILE`/`TELEMETRY`, stderr in the `0600` daemon log): the
   `context-http` next to the calling binary, else on `PATH`. No client
   binary hosts the daemon itself.
 - The `Connection` gives the `Backend` (on the daemon or on a server), its
