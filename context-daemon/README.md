@@ -9,7 +9,7 @@ It has two parts:
   `context_read::read` (the only mutation), searches them with
   `context-search`, presents them with `context-render` and encodes them with
   `context-format` (`src/graphs/`, `src/ops/`, graph files in `src/store/`,
-  trace logs in `src/logs/`).
+  request traces (trace/v1) and their log commands in `src/logs/`).
 - **Hosting** — `context_daemon::Host` keeps one `Graphs` registry and adds tenants
   (registered by `hello`), their event channels, leases per graph (shared
   or exclusive, implicit or pinned), FIFO writer queues, closes, idle
@@ -63,7 +63,7 @@ if let CommandResult::Search(result) = graphs.execute(Request::new(search)).into
 <store>/notes.ctx              graph file: magic, version, JSON metadata
                                (input log, counts), bincode graph, crc32
 <store>/notes.ctx.lock         advisory lock (exclusive while a writer has it open)
-<store>/notes.ctx.logs/        trace logs (feature `logs`)
+<store>/notes.ctx.logs/        request traces, one `.jsonl` per request (log commands: feature `logs`)
 ```
 
 The daemon's own files (`.daemon.lock`, `.sock`, `.start.lock`, `.log`) are
@@ -105,8 +105,8 @@ an `EventSink`.
 
 | Feature | Default | Purpose |
 |---|---|---|
-| `logs` | on | trace capture and log queries (`<graph>.ctx.logs/`); enables `context-api/logs` |
-| `ts-gen` | off | TypeScript bindings of the log types (`LogEntry`, `AssertionDiff`) in `packages/context-types/src/generated/` |
+| `logs` | on | the log commands over request traces (`<graph>.ctx.logs/`); enables `context-api/logs` |
+| `ts-gen` | off | TypeScript bindings of the log types (`TraceRecord`, `LogFileInfo`, …) in `packages/context-types/src/generated/` |
 
 ## Testing
 

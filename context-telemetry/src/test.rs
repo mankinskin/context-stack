@@ -28,7 +28,7 @@ use crate::{
     Recorder,
     Telemetry,
     attach,
-    layers::trace::record_json,
+    layers::envelope::Encoder,
 };
 
 static TELEMETRY: OnceLock<Telemetry> = OnceLock::new();
@@ -95,8 +95,9 @@ impl SpanGuard {
         let Some(path) = self.trace_file() else { return Ok(None) };
         fs::create_dir_all(path.parent().expect("a trace file has a directory"))?;
         let mut out = io::BufWriter::new(fs::File::create(&path)?);
+        let mut encoder = Encoder::new();
         for record in self.recorder.records() {
-            writeln!(out, "{}", record_json(&record))?;
+            writeln!(out, "{}", encoder.encode(&record))?;
         }
         out.flush()?;
         Ok(Some(path))

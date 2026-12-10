@@ -23,7 +23,7 @@ pub use self::load::{
 
 pub const DEFAULT_MAX_FILES: usize = 5;
 pub const DEFAULT_MAX_BYTES: u64 = 256 << 20;
-pub const DEFAULT_RETENTION: usize = 100;
+pub const DEFAULT_RETENTION: usize = 200;
 
 /// What kind of process this is; selects the defaults of every destination.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -1,4 +1,4 @@
-//! Log file types (trace capture and log queries).
+//! Types of the log commands: stored request traces in trace/v1.
 
 use std::collections::HashMap;
 
@@ -11,108 +11,174 @@ use crate::ts_export;
 
 
 ts_export! {
-    /// Information about a log file in a workspace.
+    /// One stored request trace (`<graph>.ctx.logs/*.jsonl`), from its
+    /// header and footer.
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
     pub struct LogFileInfo {
-        /// The log filename (not the full path).
+        /// The file name (not the full path).
         pub filename: String,
         /// File size in bytes.
         #[cfg_attr(feature = "ts-gen", ts(type = "number"))]
         pub size: u64,
         /// Last modified time as RFC 3339 string.
         pub modified: String,
-        /// The command name that produced this log.
+        /// The command of the traced request.
         pub command: String,
-        /// Whether the log contains graph snapshot data.
+        /// The tenant that made the request.
         #[serde(default)]
-        pub has_graph_snapshot: bool,
-        /// Whether the log contains search operations.
+        pub tenant: Option<String>,
+        /// When the request started (RFC 3339).
         #[serde(default)]
-        pub has_search_ops: bool,
-        /// Whether the log contains insert operations.
+        pub started: Option<String>,
+        /// Duration of the request; absent while it runs or if it was cut short.
         #[serde(default)]
-        pub has_insert_ops: bool,
-        /// Whether the log contains search path transitions.
+        #[cfg_attr(feature = "ts-gen", ts(type = "number | null"))]
+        pub ms: Option<u64>,
+        /// `ok` or `error`; absent without a footer.
         #[serde(default)]
-        pub has_search_paths: bool,
+        pub outcome: Option<String>,
+        /// Number of records (lines) in the file.
+        #[cfg_attr(feature = "ts-gen", ts(type = "number"))]
+        pub records: u64,
+        /// Signal groups present: `read`, `search`, `insert`, `graph`.
+        #[serde(default)]
+        pub groups: Vec<String>,
     }
 }
 
 ts_export! {
-    /// A parsed log entry — the simplified API view of a full `LogEntry`.
+    /// One line of a trace/v1 file (08_TRACES.md §2). `at` is RFC 3339 with
+    /// microseconds; span ids are unique within a file.
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-    pub struct LogEntryInfo {
-        /// Entry number (1-based).
-        pub entry_number: usize,
-        /// Log level (TRACE, DEBUG, INFO, WARN, ERROR).
-        pub level: String,
-        /// Timestamp string (if present).
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub timestamp: Option<String>,
-        /// The log message.
-        pub message: String,
-        /// Event type (event, span_enter, span_exit, span_new, span_close).
-        pub event_type: String,
-        /// Span name (if this is a span event).
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub span_name: Option<String>,
-        /// Indentation depth (number of parent spans).
-        pub depth: usize,
-        /// Additional fields as a JSON value.
-        #[schemars(with = "serde_json::Value")]
-        pub fields: serde_json::Value,
-        /// Source file location.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub source_file: Option<String>,
-        /// Source line number.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub source_line: Option<u32>,
+    #[serde(tag = "rec", rename_all = "snake_case")]
+    pub enum TraceRecord {
+        /// First line of a request trace.
+        Header {
+            v: u32,
+            at: String,
+            graph: String,
+            #[cfg_attr(feature = "ts-gen", ts(type = "number | null"))]
+            request: Option<u64>,
+            tenant: Option<String>,
+            command: String,
+            started: String,
+            daemon_version: String,
+            #[cfg_attr(feature = "ts-gen", ts(type = "number | null"))]
+            graph_generation_before: Option<u64>,
+        },
+        SpanNew {
+            v: u32,
+            at: String,
+            #[cfg_attr(feature = "ts-gen", ts(type = "number"))]
+            span: u64,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[cfg_attr(feature = "ts-gen", ts(type = "number", optional))]
+            parent: Option<u64>,
+            name: String,
+            target: String,
+            level: String,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[cfg_attr(feature = "ts-gen", ts(optional))]
+            thread: Option<String>,
+            #[schemars(with = "serde_json::Value")]
+            #[cfg_attr(feature = "ts-gen", ts(type = "Record<string, unknown>"))]
+            fields: serde_json::Value,
+        },
+        Enter {
+            v: u32,
+            at: String,
+            #[cfg_attr(feature = "ts-gen", ts(type = "number"))]
+            span: u64,
+        },
+        Event {
+            v: u32,
+            at: String,
+            /// The span the event happened in, if any.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[cfg_attr(feature = "ts-gen", ts(type = "number", optional))]
+            span: Option<u64>,
+            /// The signal name (`read.step`) or the tracing event name.
+            name: String,
+            target: String,
+            level: String,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[cfg_attr(feature = "ts-gen", ts(optional))]
+            file: Option<String>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[cfg_attr(feature = "ts-gen", ts(optional))]
+            line: Option<u32>,
+            #[schemars(with = "serde_json::Value")]
+            #[cfg_attr(feature = "ts-gen", ts(type = "Record<string, unknown>"))]
+            fields: serde_json::Value,
+        },
+        Exit {
+            v: u32,
+            at: String,
+            #[cfg_attr(feature = "ts-gen", ts(type = "number"))]
+            span: u64,
+        },
+        SpanClose {
+            v: u32,
+            at: String,
+            #[cfg_attr(feature = "ts-gen", ts(type = "number"))]
+            span: u64,
+            #[cfg_attr(feature = "ts-gen", ts(type = "number"))]
+            busy_ns: u64,
+            #[cfg_attr(feature = "ts-gen", ts(type = "number"))]
+            idle_ns: u64,
+        },
+        /// Last line of a finished request trace.
+        Footer {
+            v: u32,
+            at: String,
+            /// `ok` or `error`.
+            outcome: String,
+            #[cfg_attr(feature = "ts-gen", ts(type = "number"))]
+            ms: u64,
+            #[cfg_attr(feature = "ts-gen", ts(type = "number | null"))]
+            graph_generation_after: Option<u64>,
+            /// Lines in the file, header and footer included.
+            #[cfg_attr(feature = "ts-gen", ts(type = "number"))]
+            records: u64,
+            /// Signal groups present: `read`, `search`, `insert`, `graph`.
+            groups: Vec<String>,
+        },
     }
 }
 
 ts_export! {
-    /// Analysis summary of a log file.
+    /// Overview of a request trace.
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
     pub struct LogAnalysis {
-        /// Total number of log entries.
-        pub total_entries: usize,
-        /// Entry count by log level.
+        /// Number of records.
+        pub records: usize,
+        /// Record count by level (spans and events).
         pub by_level: HashMap<String, usize>,
-        /// Entry count by event type.
-        pub by_event_type: HashMap<String, usize>,
-        /// Span summaries.
-        pub spans: Vec<SpanSummary>,
-        /// Error entries (level == ERROR).
-        pub errors: Vec<LogEntryInfo>,
+        /// Event count by name (signals by their stable name).
+        pub by_name: HashMap<String, usize>,
+        /// The span tree, parents before children.
+        pub spans: Vec<SpanNode>,
+        /// Events of level ERROR.
+        pub errors: Vec<TraceRecord>,
     }
 }
 
 ts_export! {
-    /// Summary of a tracing span.
+    /// A span of a request trace with its place in the tree and its times.
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-    pub struct SpanSummary {
-        /// Span name.
-        pub name: String,
-        /// Number of times this span was entered.
-        pub count: usize,
-        /// Whether any error events occurred inside this span.
-        pub has_errors: bool,
-    }
-}
-
-ts_export! {
-    /// Brief trace summary for inclusion in execute responses.
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-    pub struct TraceSummary {
-        /// The log filename.
-        pub log_file: String,
-        /// Total number of entries captured.
-        pub entry_count: usize,
-        /// Event counts by category (e.g., "search": 12, "insert": 35).
-        pub event_summary: HashMap<String, usize>,
-        /// Duration of the captured execution in milliseconds.
+    pub struct SpanNode {
         #[cfg_attr(feature = "ts-gen", ts(type = "number"))]
-        pub duration_ms: u64,
+        pub span: u64,
+        #[cfg_attr(feature = "ts-gen", ts(type = "number | null"))]
+        pub parent: Option<u64>,
+        /// Number of ancestors in the trace.
+        pub depth: usize,
+        pub name: String,
+        pub target: String,
+        #[cfg_attr(feature = "ts-gen", ts(type = "number | null"))]
+        pub busy_ns: Option<u64>,
+        #[cfg_attr(feature = "ts-gen", ts(type = "number | null"))]
+        pub idle_ns: Option<u64>,
     }
 }
 
@@ -137,7 +203,7 @@ ts_export! {
         /// Number of matching entries in this file.
         pub matches: usize,
         /// The matching entries.
-        pub entries: Vec<LogEntryInfo>,
+        pub entries: Vec<TraceRecord>,
     }
 }
 

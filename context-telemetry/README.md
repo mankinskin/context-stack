@@ -87,6 +87,10 @@ Loading order: profile defaults, file (`CONTEXT_TELEMETRY`, else
 | request traces | on | on, `trace` | off | off |
 | measurements (`context::measure`, debug builds) | off | `.daemon.trace/measurements.jsonl` | off | off |
 
+Both traces are trace/v1 lines (`layers::envelope::Encoder`); a request
+trace is a `layers::RequestTrace` sink on the request span (header,
+the span's records, footer; spec in `08_TRACES.md`).
+
 | Variable | Meaning |
 |----------|---------|
 | `CONTEXT_LOG` | console filter (`EnvFilter` directives; `RUST_LOG` is the fallback) |

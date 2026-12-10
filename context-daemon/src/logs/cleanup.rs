@@ -1,73 +1,48 @@
 use std::{
     fs,
     path::Path,
+    time::{
+        Duration,
+        SystemTime,
+    },
 };
 
-use super::resolve_log_file;
 use context_api::{
     error::LogError,
     types::logs::LogDeleteResult,
 };
 
-/// Delete a specific log file.
+use super::{
+    resolve_log_file,
+    trace_files,
+};
+
+/// Delete one trace file.
 pub fn delete_log(
     log_dir: &Path,
     filename: &str,
-) -> Result<(), LogError> {
+) -> Result<LogDeleteResult, LogError> {
     let path = resolve_log_file(log_dir, filename)?;
-    fs::remove_file(&path).map_err(LogError::IoError)?;
-    Ok(())
+    let freed_bytes = fs::metadata(&path)?.len();
+    fs::remove_file(&path)?;
+    Ok(LogDeleteResult { deleted_count: 1, freed_bytes })
 }
 
-/// Delete log files, optionally only those older than the given number of days.
-///
-/// If `older_than_days` is `None`, all `.log` files in the directory are deleted.
+/// Delete the trace files of a graph, or only those not modified for
+/// `older_than_days`. Other files in the directory stay.
 pub fn delete_logs(
     log_dir: &Path,
     older_than_days: Option<u32>,
 ) -> Result<LogDeleteResult, LogError> {
-    let mut deleted_count: usize = 0;
-    let mut freed_bytes: u64 = 0;
-
-    if !log_dir.exists() {
-        return Ok(LogDeleteResult {
-            deleted_count: 0,
-            freed_bytes: 0,
-        });
-    }
-
-    let cutoff = older_than_days.map(|days| {
-        std::time::SystemTime::now()
-            - std::time::Duration::from_secs(u64::from(days) * 86400)
-    });
-
-    let entries = fs::read_dir(log_dir).map_err(LogError::IoError)?;
-
-    for entry in entries.filter_map(|e| e.ok()) {
-        let path = entry.path();
-        if path.extension().is_some_and(|ext| ext == "log") {
-            let should_delete = if let Some(cutoff_time) = cutoff {
-                entry
-                    .metadata()
-                    .and_then(|m| m.modified())
-                    .map(|modified| modified < cutoff_time)
-                    .unwrap_or(false)
-            } else {
-                true
-            };
-
-            if should_delete {
-                let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-                if fs::remove_file(&path).is_ok() {
-                    deleted_count += 1;
-                    freed_bytes += size;
-                }
-            }
+    let cutoff = older_than_days.map(|days| SystemTime::now() - Duration::from_secs(u64::from(days) * 86_400));
+    let mut result = LogDeleteResult { deleted_count: 0, freed_bytes: 0 };
+    for entry in trace_files(log_dir)? {
+        let Ok(metadata) = entry.metadata() else { continue };
+        let old = cutoff.is_none_or(|cutoff| metadata.modified().is_ok_and(|modified| modified < cutoff));
+        if old && fs::remove_file(entry.path()).is_ok() {
+            result.deleted_count += 1;
+            result.freed_bytes += metadata.len();
         }
     }
-
-    Ok(LogDeleteResult {
-        deleted_count,
-        freed_bytes,
-    })
+    Ok(result)
 }

@@ -10,6 +10,7 @@ use std::{
 };
 
 use super::Graphs;
+use context_trace::positioned::GraphRead;
 use context_api::{
     error::ApiError,
     event::Event,
@@ -164,6 +165,15 @@ impl Graphs {
     ) -> bool {
         // No clone of the slot: a clone would make `release` see it as busy.
         lock(&self.loaded).contains_key(&location.path)
+    }
+
+    /// The generation of a graph held in memory.
+    pub fn open_generation(
+        &self,
+        location: &GraphLocation,
+    ) -> Option<u64> {
+        let graphs = lock(&self.loaded);
+        graphs.get(&location.path).map(|slot| slot.graph.read().generation().base)
     }
 
     /// Vertices of a graph held in memory.

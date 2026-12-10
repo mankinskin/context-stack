@@ -25,7 +25,12 @@ trace layer (process trace) and the request-trace sink (one request):
 - `span` ids are unique within a file; the first line of a request
   trace is a `header` record: `{rec:"header", graph, request, tenant,
   command, started, daemon_version, graph_generation_before}`; the last
-  is `footer`: `{outcome, ms, graph_generation_after}`.
+  is `footer`: `{outcome, ms, graph_generation_after, records, groups}`
+  (`records` counts the lines, `groups` the signal groups present: the
+  count index of `list_logs`). The request span's own `span_new` follows
+  the header; span ids of a request trace are renumbered from 1 (the
+  dispatcher reuses ids), those of the process trace are the dispatcher's.
+  `enter`/`exit` have only `span`; `thread` is on `span_new` only.
 - Signals have stable `name`s (01 §3); their TS types are generated into
   `packages/context-types/src/generated/signals/` (feature `ts`). The
   record envelope has a TS type `TraceRecord`.
@@ -67,9 +72,9 @@ operators). Wire names stay (protocol 1, T13); the content changes:
 | Command | Serves | Returns |
 |---------|--------|---------|
 | `list_logs{graph, pattern, limit}` | viewer list, agents | per trace: file name, command, tenant, started, ms, outcome, record count, signal groups present (`read`/`search`/`insert`/`graph`) — from header/footer and a count index written at close |
-| `get_log{graph, filename, filter, limit, offset}` | viewer replay (paged) | `TraceRecord`s in order |
+| `get_log{graph, filename, filter, limit, offset}` | viewer replay (paged) | `TraceRecord`s in order; `filter` is a level, record kind (`event`), name or target |
 | `query_log{.., query}` (jq), `search_logs{query}` | agents | matching records |
-| `analyze_log` | agents, viewer overview | span tree with durations, counts by signal name, errors |
+| `analyze_log` | agents, viewer overview | span tree (flat, parents first, with `depth`) with durations, counts by signal name, errors |
 | `delete_log`, `delete_logs{older_than_days}` | retention | counts and bytes |
 
 - Live view: a subscription topic `trace{graph, request?, names?}` on
@@ -77,7 +82,8 @@ operators). Wire names stay (protocol 1, T13); the content changes:
   matching request spans and sends `Event::Trace { record }` batches
   (bounded, drops with `Lagged` as today).
 - Retention: request traces per graph are capped (default 200 files or
-  1 GiB, oldest removed at write); deleted with the graph.
+  1 GiB, oldest removed at write); deleted with the graph. Not traced: the
+  log commands and `delete`.
 - The parser (`context-daemon/src/logs/log_parser/`) reads trace/v1
   line by line; ANSI stripping, pretty-JSON reassembly and the
   `has_graph_snapshot`/`has_search_paths` flags of the legacy viewer are

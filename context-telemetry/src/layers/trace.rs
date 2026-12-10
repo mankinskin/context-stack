@@ -1,17 +1,10 @@
-//! The maximal trace: every event and span notification as a JSON line.
-//!
-//! A simple writer; the trace/v1 envelope (V1) extends [`record_json`].
+//! The maximal trace: every event and span notification as a trace/v1 line.
 
 use std::{
     io::Write,
     sync::Mutex,
-    time::UNIX_EPOCH,
 };
 
-use serde_json::{
-    Value,
-    json,
-};
 use tracing::{
     Event,
     Subscriber,
@@ -26,44 +19,22 @@ use tracing_subscriber::{
     registry::LookupSpan,
 };
 
+use super::envelope::Encoder;
 use crate::{
     Record,
     RecordKind,
     fields::FieldVisitor,
 };
 
-/// The JSON line of a record: `kind` is `new`, `enter`, `exit`, `close` or
-/// `event`; `span` is the span itself, or the parent span of an event.
-pub fn record_json(record: &Record) -> Value {
-    let kind = match record.kind {
-        RecordKind::SpanNew => "new",
-        RecordKind::Enter => "enter",
-        RecordKind::Exit => "exit",
-        RecordKind::SpanClose => "close",
-        RecordKind::Event => "event",
-    };
-    let micros = record
-        .at
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_micros() as u64);
-    json!({
-        "kind": kind,
-        "span": record.span,
-        "parent": record.parent,
-        "name": record.name,
-        "target": record.target,
-        "level": record.level.as_str(),
-        "fields": record.fields,
-        "at_us": micros,
-        "thread": record.thread,
-        "file": record.file,
-        "line": record.line,
-    })
+struct Output {
+    out: Box<dyn Write + Send>,
+    encoder: Encoder,
 }
 
-/// An unfiltered layer writing one line per notification.
+/// An unfiltered layer writing one line per notification. Span ids are the
+/// dispatcher's, which reuses them: they identify a span only while it lives.
 pub struct TraceLayer {
-    out: Mutex<Box<dyn Write + Send>>,
+    output: Mutex<Output>,
     enter_exit: bool,
 }
 
@@ -73,7 +44,10 @@ impl TraceLayer {
         enter_exit: bool,
     ) -> Self {
         Self {
-            out: Mutex::new(Box::new(out)),
+            output: Mutex::new(Output {
+                out: Box::new(out),
+                encoder: Encoder::new(),
+            }),
             enter_exit,
         }
     }
@@ -82,10 +56,16 @@ impl TraceLayer {
         &self,
         record: &Record,
     ) {
-        let mut line = record_json(record).to_string();
+        let mut output = self.output.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let skipped = !self.enter_exit && matches!(record.kind, RecordKind::Enter | RecordKind::Exit);
+        if skipped {
+            output.encoder.observe(record);
+            return;
+        }
+        let mut line = output.encoder.encode(record).to_string();
         line.push('\n');
         // A trace that cannot be written must not take the process down.
-        let _ = self.out.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).write_all(line.as_bytes());
+        let _ = output.out.write_all(line.as_bytes());
     }
 
     fn lifecycle<S>(
@@ -125,9 +105,7 @@ where
         id: &Id,
         cx: Context<'_, S>,
     ) {
-        if self.enter_exit {
-            self.lifecycle(RecordKind::Enter, id, &cx, |_| {});
-        }
+        self.lifecycle(RecordKind::Enter, id, &cx, |_| {});
     }
 
     fn on_exit(
@@ -135,9 +113,7 @@ where
         id: &Id,
         cx: Context<'_, S>,
     ) {
-        if self.enter_exit {
-            self.lifecycle(RecordKind::Exit, id, &cx, |_| {});
-        }
+        self.lifecycle(RecordKind::Exit, id, &cx, |_| {});
     }
 
     fn on_close(
@@ -179,6 +155,8 @@ mod tests {
         trace,
     };
     use tracing_subscriber::layer::SubscriberExt;
+
+    use serde_json::Value;
 
     use super::*;
 
@@ -224,10 +202,10 @@ mod tests {
     #[test]
     fn writes_lifecycle_and_events_with_parent_ids() {
         let lines = run(true);
-        let kinds: Vec<_> = lines.iter().map(|line| line["kind"].as_str().unwrap()).collect();
+        let kinds: Vec<_> = lines.iter().map(|line| line["rec"].as_str().unwrap()).collect();
         assert_eq!(
             kinds,
-            ["new", "enter", "new", "enter", "event", "exit", "close", "event", "exit", "close"],
+            ["span_new", "enter", "span_new", "enter", "event", "exit", "span_close", "event", "exit", "span_close"],
         );
         let outer = lines[0]["span"].as_u64().unwrap();
         let inner = lines[2]["span"].as_u64().unwrap();
@@ -245,7 +223,16 @@ mod tests {
 
     #[test]
     fn enter_exit_lines_can_be_left_out() {
-        let kinds: Vec<_> = run(false).iter().map(|line| line["kind"].as_str().unwrap().to_owned()).collect();
-        assert_eq!(kinds, ["new", "new", "event", "close", "event", "close"]);
+        let kinds: Vec<_> = run(false).iter().map(|line| line["rec"].as_str().unwrap().to_owned()).collect();
+        assert_eq!(kinds, ["span_new", "span_new", "event", "span_close", "event", "span_close"]);
+    }
+
+    #[test]
+    fn a_closed_span_reports_busy_and_idle_time() {
+        let lines = run(true);
+        let close = lines.iter().find(|line| line["rec"] == "span_close").unwrap();
+        assert!(close["busy_ns"].as_u64().unwrap() > 0);
+        assert!(close["idle_ns"].is_u64());
+        assert_eq!((lines[0]["v"].as_u64(), lines[0]["rec"].as_str()), (Some(1), Some("span_new")));
     }
 }

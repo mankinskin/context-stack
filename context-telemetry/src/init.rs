@@ -6,6 +6,7 @@ use std::{
     io,
     sync::{
         Mutex,
+        RwLock,
         atomic::{
             AtomicBool,
             Ordering,
@@ -40,6 +41,17 @@ use crate::{
 };
 
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
+static CAPTURE: RwLock<CaptureConfig> = RwLock::new(CaptureConfig::Off);
+
+/// The request-trace setting of the process: from `init`, then `configure`.
+/// `Off` before `init`.
+pub fn capture() -> CaptureConfig {
+    CAPTURE.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+}
+
+fn set_capture(capture: &CaptureConfig) {
+    *CAPTURE.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = capture.clone();
+}
 
 #[derive(Debug)]
 pub enum InitError {
@@ -117,6 +129,7 @@ impl Telemetry {
             *self.filter.lock().unwrap() = filter;
         }
         if let Some(capture) = change.capture {
+            set_capture(&capture);
             *self.capture.lock().unwrap() = capture;
         }
         Ok(())
@@ -154,6 +167,7 @@ fn build(config: TelemetryConfig) -> Result<Telemetry, InitError> {
             ..PanicConfig::default()
         });
     }
+    set_capture(&config.requests);
     for warning in &config.warnings {
         tracing::warn!(target: "context::telemetry", "{warning}");
     }

@@ -264,13 +264,8 @@ impl Graphs {
                     results,
                 }
             },
-            Command::DeleteLog { graph, filename } => {
-                logs::delete_log(&dir(&graph)?, &filename)?;
-                CommandResult::LogDeleteResult(context_api::types::logs::LogDeleteResult {
-                    deleted_count: 1,
-                    freed_bytes: 0,
-                })
-            },
+            Command::DeleteLog { graph, filename } =>
+                CommandResult::LogDeleteResult(logs::delete_log(&dir(&graph)?, &filename)?),
             Command::DeleteLogs {
                 graph,
                 older_than_days,

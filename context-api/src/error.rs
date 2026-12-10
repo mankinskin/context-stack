@@ -345,6 +345,13 @@ pub enum LogError {
     #[error("log I/O error: {0}")]
     IoError(#[from] std::io::Error),
 
+    #[error("'{filename}' is not a trace/v1 file (line {line}): {reason}")]
+    InvalidTrace {
+        filename: String,
+        line: usize,
+        reason: String,
+    },
+
     #[error("JQ query error: {0}")]
     QueryError(String),
 

@@ -82,7 +82,7 @@ fn init_installs_console_trace_measurements_and_sinks() {
     let files: Vec<_> = fs::read_dir(dir.join("trace")).unwrap().flatten().map(|entry| entry.path()).collect();
     let trace_file = files.iter().find(|path| path.file_name().unwrap() != "measurements.jsonl").unwrap();
     let trace = read(trace_file);
-    for text in ["\"kind\":\"new\"", "\"kind\":\"close\"", "\"hidden\"", "\"now visible\""] {
+    for text in ["\"rec\":\"span_new\"", "\"rec\":\"span_close\"", "\"hidden\"", "\"now visible\""] {
         assert!(trace.contains(text), "{text} in {trace}");
     }
     let measurements = read(&dir.join("trace/measurements.jsonl"));

@@ -11,7 +11,7 @@ name = "context_daemon"
 default = ["logs"]
 ts-gen = ["ts-rs"]
 # Trace capture and log queries (`<graph>.ctx.logs/`).
-logs = ["context-api/logs", "jaq-core", "jaq-std", "jaq-interpret", "jaq-syn", "regex", "once_cell"]
+logs = ["context-api/logs", "jaq-core", "jaq-std", "jaq-interpret", "jaq-syn"]
 
 [dependencies]
 context-api = { path = "../context-api", default-features = false }
@@ -33,8 +33,6 @@ tracing-subscriber = { version = "0.3", features = ["registry"] }
 schemars = "1"
 ts-rs = { version = "10", features = ["serde-json-impl"], optional = true }
 
-regex = { version = "1", optional = true }
-once_cell = { version = "1", optional = true }
 jaq-core = { version = "1", optional = true }
 jaq-std = { version = "1", optional = true }
 jaq-interpret = { version = "1", optional = true }

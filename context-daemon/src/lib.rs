@@ -16,6 +16,8 @@ pub mod signals;
 pub mod store;
 mod work;
 
+mod traces;
+
 #[cfg(feature = "logs")]
 pub mod logs;
 // The log tooling keeps its paths from before `logs/`.
@@ -23,7 +25,6 @@ pub mod logs;
 pub use self::logs::{
     jq,
     log_parser,
-    tracing_capture,
 };
 
 pub use self::{

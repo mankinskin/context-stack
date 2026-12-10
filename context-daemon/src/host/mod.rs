@@ -137,6 +137,9 @@ pub struct HostConfig {
     /// that are not tenants). Must not block or call back into the host
     /// (see the module docs).
     pub events: Option<EventSink>,
+    /// Request-trace setting; `None` follows the process's
+    /// (`context_telemetry::capture`, changed by `configure`).
+    pub capture: Option<context_telemetry::CaptureConfig>,
 }
 
 impl HostConfig {
@@ -146,6 +149,7 @@ impl HostConfig {
             daemon,
             max_queued_per_tenant: 4,
             events: None,
+            capture: None,
         }
     }
 
@@ -247,6 +251,7 @@ struct Inner {
     daemon: DaemonInfo,
     max_queued: usize,
     events: Option<EventSink>,
+    capture: Option<context_telemetry::CaptureConfig>,
     state: Mutex<State>,
     me: std::sync::Weak<Inner>,
     changed: Condvar,
@@ -311,6 +316,7 @@ impl Host {
                 daemon: host.daemon,
                 max_queued: host.max_queued_per_tenant,
                 events: host.events.clone(),
+                capture: host.capture,
                 state: Mutex::new(State {
                     timing: host.timing,
                     next_id: 0,

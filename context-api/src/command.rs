@@ -332,13 +332,13 @@ ts_export! {
             offset: usize,
             limit: usize,
             returned: usize,
-            entries: Vec<logs::LogEntryInfo>,
+            entries: Vec<logs::TraceRecord>,
         },
         #[cfg(feature = "logs")]
         LogQueryResult {
             query: String,
             matches: usize,
-            entries: Vec<logs::LogEntryInfo>,
+            entries: Vec<logs::TraceRecord>,
         },
         #[cfg(feature = "logs")]
         LogAnalysis(logs::LogAnalysis),

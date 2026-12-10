@@ -45,6 +45,7 @@ pub use init::{
     Configure,
     InitError,
     Telemetry,
+    capture,
     init,
 };
 pub use layer::{
