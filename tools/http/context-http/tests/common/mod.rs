@@ -48,6 +48,7 @@ pub struct TestServer {
     pub dir: TempDir,
     /// Sends the token `default`.
     pub client: reqwest::Client,
+    pub state: context_http::AppState,
     shutdown: Option<oneshot::Sender<()>>,
     task: Option<JoinHandle<Result<(), context_http::Error>>>,
 }
@@ -74,6 +75,7 @@ impl TestServer {
         let server = Serving::bind(config).await.expect("server binds");
         let url = server.url();
         let token = server.token().to_string();
+        let state = server.state().clone();
         let (tx, rx) = oneshot::channel::<()>();
         let task = tokio::spawn(server.run(async move {
             let _ = rx.await;
@@ -82,6 +84,7 @@ impl TestServer {
             url,
             dir,
             client: client_with(&token),
+            state,
             shutdown: Some(tx),
             task: Some(task),
         }

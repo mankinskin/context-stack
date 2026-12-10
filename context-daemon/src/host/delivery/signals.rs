@@ -15,20 +15,33 @@ signals! {
     #[signal(name = "request.progress", target = "context::request", level = DEBUG)]
     #[derive(Clone, Debug)]
     pub(crate) struct RequestProgressEvent {
+        #[cfg_attr(feature = "ts-gen", ts(type = "number"))]
         pub revision: u64,
+        #[cfg_attr(feature = "ts-gen", ts(type = "number", optional))]
         pub request_id: Option<u64>,
         pub graph: String,
         pub phase: String,
+        #[cfg_attr(feature = "ts-gen", ts(type = "number", optional))]
         pub done: Option<u64>,
+        #[cfg_attr(feature = "ts-gen", ts(type = "number", optional))]
         pub total: Option<u64>,
+        #[cfg_attr(feature = "ts-gen", ts(optional))]
         pub unit: Option<String>,
+        #[cfg_attr(feature = "ts-gen", ts(type = "number"))]
         pub elapsed_ms: u64,
+        #[cfg_attr(feature = "ts-gen", ts(type = "number"))]
         pub remaining_ms: u64,
+        #[cfg_attr(feature = "ts-gen", ts(optional))]
         pub item_index: Option<usize>,
+        #[cfg_attr(feature = "ts-gen", ts(optional))]
         pub item_count: Option<usize>,
+        #[cfg_attr(feature = "ts-gen", ts(optional))]
         pub item_label: Option<String>,
+        #[cfg_attr(feature = "ts-gen", ts(optional))]
         pub reason: Option<String>,
+        #[cfg_attr(feature = "ts-gen", ts(optional))]
         pub holder: Option<String>,
+        #[cfg_attr(feature = "ts-gen", ts(optional))]
         pub position: Option<usize>,
     }
 
@@ -36,7 +49,9 @@ signals! {
     #[derive(Clone, Debug)]
     pub(crate) struct GraphChanged {
         pub graph: String,
+        #[cfg_attr(feature = "ts-gen", ts(optional))]
         pub path: Option<String>,
+        #[cfg_attr(feature = "ts-gen", ts(type = "number"))]
         pub generation: u64,
         pub vertex_count: usize,
         pub new_inputs: String,
@@ -46,7 +61,9 @@ signals! {
     #[derive(Clone, Debug)]
     pub(crate) struct GraphSaved {
         pub graph: String,
+        #[cfg_attr(feature = "ts-gen", ts(optional))]
         pub path: Option<String>,
+        #[cfg_attr(feature = "ts-gen", ts(type = "number"))]
         pub generation: u64,
     }
 
@@ -54,9 +71,12 @@ signals! {
     #[derive(Clone, Debug)]
     pub(crate) struct GraphBusy {
         pub graph: String,
+        #[cfg_attr(feature = "ts-gen", ts(optional))]
         pub path: Option<String>,
+        #[cfg_attr(feature = "ts-gen", ts(type = "number", optional))]
         pub except: Option<u64>,
         pub holder: String,
+        #[cfg_attr(feature = "ts-gen", ts(type = "number"))]
         pub eta_ms: u64,
     }
 
@@ -70,7 +90,9 @@ signals! {
     #[derive(Clone, Debug)]
     pub(crate) struct FileWait {
         pub graph: String,
+        #[cfg_attr(feature = "ts-gen", ts(optional))]
         pub pid: Option<u32>,
+        #[cfg_attr(feature = "ts-gen", ts(type = "number"))]
         pub since: u64,
         pub ended: bool,
     }

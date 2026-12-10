@@ -4,8 +4,12 @@ use std::{
     sync::{
         Arc,
         Weak,
+        atomic::Ordering,
     },
-    time::Instant,
+    time::{
+        Instant,
+        SystemTime,
+    },
 };
 
 use context_api::{
@@ -31,6 +35,7 @@ use tracing::{
 use crate::{
     graphs::PendingInputs,
     signals::RequestFinished,
+    traces,
 };
 
 use super::{
@@ -98,10 +103,15 @@ impl Inner {
         let session = self.session_channels(tenant);
         let span = Arc::new(self.new_request_span(key, id, command, session.as_ref().map(|(name, _)| name.as_str())));
         let started = Instant::now();
+        let opened = SystemTime::now();
+        let stream = self.next_trace.fetch_add(1, Ordering::Relaxed);
         let trace = trace_result.and_then(|outcome| {
             let tenant = session.as_ref().map(|(name, _)| name.as_str());
-            self.start_trace(key, id, command, tenant, &span).map(|trace| (outcome, trace))
+            self.start_trace(key, id, command, tenant, &span, opened, stream).map(|trace| (outcome, trace))
         });
+        if trace_result.is_some() && traces::is_traced(command) {
+            self.start_live_trace(key, id, command, session.as_ref().map(|(name, _)| name.as_str()), &span, opened, stream);
+        }
         // A reentrant call from another tracing subscriber may not create
         // spans, but its functional result does not depend on telemetry.
         let _registration: Option<Registration<'_>> = span.id().map(|_| {
@@ -122,7 +132,7 @@ impl Inner {
         result
     }
 
-    fn public_graph(
+    pub(super) fn public_graph(
         &self,
         key: &GraphKey,
     ) -> bool {

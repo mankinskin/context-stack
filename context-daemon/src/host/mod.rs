@@ -61,6 +61,7 @@ mod execute;
 mod guards;
 mod leases;
 mod lifecycle;
+mod live_trace;
 mod list;
 mod pending;
 mod progress;
@@ -78,6 +79,7 @@ mod wait;
 
 pub use self::{
     backend::HostBackend,
+    live_trace::TraceWatch,
     clock::{
         Clock,
         HostTiming,
@@ -93,6 +95,7 @@ use std::{
         Mutex,
         atomic::{
             AtomicU64,
+            AtomicUsize,
             Ordering,
         },
     },
@@ -118,6 +121,12 @@ use context_api::{
     error::ErrorResponse,
 };
 
+#[cfg(all(test, feature = "ts-gen"))]
+pub(crate) use delivery::{
+    GraphBusy,
+    LegacyEvent,
+    RequestProgressEvent,
+};
 pub(crate) use delivery::{
     FileWait,
     GraphChanged,
@@ -144,6 +153,12 @@ pub struct HostConfig {
     pub max_event_channels_per_tenant: usize,
     /// Receives public graph and legacy events through a bounded channel.
     pub events: Option<Observer>,
+    /// Receives `Event::Trace` (and the `Lagged` of its queue), apart from
+    /// `events`; without it nothing is traced live.
+    pub trace_events: Option<Observer>,
+    /// `Event::Trace` records queued per host for `trace_events` before they
+    /// count as lagged (records come in bursts of thousands per read).
+    pub trace_queue: usize,
     /// Request-trace setting; `None` follows the process's
     /// (`context_telemetry::capture`, changed by `configure`).
     pub capture: Option<context_telemetry::CaptureConfig>,
@@ -157,6 +172,8 @@ impl HostConfig {
             max_queued_per_tenant: 4,
             max_event_channels_per_tenant: 16,
             events: None,
+            trace_events: None,
+            trace_queue: 8192,
             capture: None,
         }
     }
@@ -261,6 +278,9 @@ struct Inner {
     max_event_channels: usize,
     delivery: Arc<Delivery>,
     capture: Option<context_telemetry::CaptureConfig>,
+    /// Live consumers of `Event::Trace` (see [`Host::watch_traces`]).
+    trace_watchers: Arc<AtomicUsize>,
+    next_trace: AtomicU64,
     state: Mutex<State>,
     me: std::sync::Weak<Inner>,
     changed: Condvar,
@@ -312,8 +332,10 @@ impl Host {
             daemon: host.daemon,
             max_queued: host.max_queued_per_tenant,
             max_event_channels: host.max_event_channels_per_tenant,
-            delivery: Arc::new(Delivery::new(weak.clone(), host.events)),
+            delivery: Arc::new(Delivery::new(weak.clone(), host.events, host.trace_events, host.trace_queue)),
             capture: host.capture,
+            trace_watchers: Arc::default(),
+            next_trace: AtomicU64::new(1),
             state: Mutex::new(State {
                 timing: host.timing,
                 next_id: 0,
@@ -343,6 +365,15 @@ impl Host {
 
     pub fn graphs(&self) -> &Graphs {
         &self.inner.graphs
+    }
+
+    /// Declare a consumer of `Event::Trace` (sent to [`HostConfig::trace_events`]):
+    /// requests that start while the guard is held are traced live, in the
+    /// form of their trace file. The consumer must have checked that its
+    /// subscriber may read traces; records go to the host's subscribers, not
+    /// to tenant channels.
+    pub fn watch_traces(&self) -> TraceWatch {
+        self.inner.trace_watch()
     }
 
     pub fn timing(&self) -> HostTiming {

@@ -163,6 +163,8 @@ struct Inner {
     info: DaemonInfo,
     binary: Option<BinaryIdentity>,
     events: broadcast::Sender<Event>,
+    /// `Event::Trace` of live request traces.
+    traces: broadcast::Sender<Event>,
     /// Raised to close all WebSockets open at that moment.
     closing: watch::Sender<u64>,
     /// Open WebSockets.
@@ -205,6 +207,13 @@ impl AppState {
         host_config.events = Some(Arc::new(move |event: &Event| {
             let _ = sender.send(event.clone());
         }));
+        // Trace records come in bursts: their own channel, so that they lag
+        // only the trace subscribers.
+        let (traces, _) = broadcast::channel(host_config.trace_queue.max(1));
+        let trace_sender = traces.clone();
+        host_config.trace_events = Some(Arc::new(move |event: &Event| {
+            let _ = trace_sender.send(event.clone());
+        }));
         host_config.timing = setup.timing;
         host_config.max_queued_per_tenant = setup.max_queued_per_tenant;
         let (exits, exits_rx) = mpsc::unbounded_channel();
@@ -238,6 +247,7 @@ impl AppState {
                 info,
                 binary: setup.binary,
                 events,
+                traces,
                 closing,
                 connections: TaskTracker::new(),
                 requests: TaskTracker::new(),
@@ -287,6 +297,12 @@ impl AppState {
     /// Receive all session events and `graph_busy` broadcasts.
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
         self.inner.events.subscribe()
+    }
+
+    /// Receive the live `Event::Trace` records (and the `Lagged` of the
+    /// host's trace queue).
+    pub(crate) fn subscribe_traces(&self) -> broadcast::Receiver<Event> {
+        self.inner.traces.subscribe()
     }
 
     /// Changes when the WebSockets open at that moment are to close.

@@ -61,6 +61,7 @@ signals! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct RequestFinished {
         pub ok: bool,
+        #[cfg_attr(feature = "ts-gen", ts(type = "number"))]
         pub ms: u64,
     }
 
@@ -69,8 +70,10 @@ signals! {
     #[signal(name = "host.admission", target = "context::host", level = DEBUG)]
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct Admission {
+        #[cfg_attr(feature = "ts-gen", ts(type = "number", optional))]
         pub request: Option<u64>,
         pub graph: String,
+        #[cfg_attr(feature = "ts-gen", ts(type = "\"granted\" | \"queued\" | \"rejected\""))]
         pub decision: Decision,
         pub position: usize,
     }
@@ -79,10 +82,12 @@ signals! {
     #[signal(name = "host.wait", target = "context::host", level = DEBUG)]
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct HostWait {
+        #[cfg_attr(feature = "ts-gen", ts(type = "number", optional))]
         pub request: Option<u64>,
         pub graph: String,
         pub reason: String,
         pub position: usize,
+        #[cfg_attr(feature = "ts-gen", ts(type = "number", optional))]
         pub eta_ms: Option<u64>,
     }
 
@@ -90,6 +95,7 @@ signals! {
     #[signal(name = "host.wait_end", target = "context::host", level = DEBUG)]
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct HostWaitEnd {
+        #[cfg_attr(feature = "ts-gen", ts(type = "number", optional))]
         pub request: Option<u64>,
         pub graph: String,
     }
@@ -136,6 +142,7 @@ signals! {
     #[signal(name = "host.work", target = "context::host", level = TRACE)]
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct WorkTransition {
+        #[cfg_attr(feature = "ts-gen", ts(type = "number", optional))]
         pub request: Option<u64>,
         pub phase: String,
     }

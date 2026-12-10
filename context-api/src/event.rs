@@ -11,6 +11,7 @@ use crate::{
         WaitReason,
     },
     ts_export,
+    types::logs::TraceRecord,
 };
 
 ts_export! {
@@ -23,6 +24,9 @@ ts_export! {
         Progress,
         ReadProgress,
         Saved,
+        /// Live trace/v1 records of requests (`Event::Trace`); not part of
+        /// "all topics", and it needs what the log commands need.
+        Trace,
         /// `wait`, `wait_end` and `graph_busy`.
         Wait,
     }
@@ -195,6 +199,23 @@ ts_export! {
             #[cfg_attr(feature = "ts-gen", ts(optional))]
             blocked: Option<Blocked>,
         },
+        /// One trace/v1 line of a running request (08_TRACES.md §4): the line
+        /// its trace file gets, without the `header` and `footer`. The
+        /// `span_close` of the request's own span (`span` 1) ends the stream.
+        Trace {
+            graph: String,
+            /// The request id of the caller (not unique: HTTP routes have
+            /// none, WebSocket clients choose theirs).
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[cfg_attr(feature = "ts-gen", ts(type = "number | null"))]
+            request: Option<u64>,
+            /// Identifies the stream of one request; span ids of records
+            /// are unique only within it. Equals `trace` in the header of
+            /// the request's trace file.
+            #[cfg_attr(feature = "ts-gen", ts(type = "number"))]
+            trace: u64,
+            record: TraceRecord,
+        },
         /// An event this version does not know (a newer peer); ignore it.
         #[serde(other)]
         Unknown,
@@ -210,6 +231,7 @@ impl Event {
             Event::Saved { .. } => Some(Topic::Saved),
             Event::Wait { .. } | Event::WaitEnd { .. } | Event::GraphBusy { .. } =>
                 Some(Topic::Wait),
+            Event::Trace { .. } => Some(Topic::Trace),
             Event::Lagged { .. } | Event::Unknown => None,
         }
     }
@@ -222,7 +244,8 @@ impl Event {
             | Event::Saved { graph, .. }
             | Event::Wait { graph, .. }
             | Event::WaitEnd { graph, .. }
-            | Event::GraphBusy { graph, .. } => Some(graph),
+            | Event::GraphBusy { graph, .. }
+            | Event::Trace { graph, .. } => Some(graph),
             Event::Lagged { .. } | Event::Unknown => None,
         }
     }

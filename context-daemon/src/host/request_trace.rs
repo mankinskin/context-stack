@@ -3,7 +3,10 @@ use std::{
         Arc,
         Mutex,
     },
-    time::Duration,
+    time::{
+        Duration,
+        SystemTime,
+    },
 };
 
 use context_api::util::sync::lock;
@@ -60,6 +63,29 @@ impl Sink for Trace {
 }
 
 impl Inner {
+    /// The fields of the request span, for the `span_new` line the sinks
+    /// attached to it cannot observe.
+    pub(super) fn span_fields(
+        &self,
+        key: &GraphKey,
+        request: Option<u64>,
+        command: &str,
+        tenant: Option<&str>,
+    ) -> Fields {
+        let mut fields = Fields::from([
+            (fields::HOST, Field::U64(self.id)),
+            (fields::GRAPH, Field::Str(key.location.name.clone())),
+            (fields::COMMAND, Field::Str(command.to_owned())),
+        ]);
+        fields.extend(request.map(|id| (fields::REQUEST, Field::U64(id))));
+        fields.extend(tenant.map(|name| (fields::TENANT, Field::Str(name.to_owned()))));
+        fields
+    }
+
+    pub(super) fn capture_config(&self) -> CaptureConfig {
+        self.capture.clone().unwrap_or_else(context_telemetry::capture)
+    }
+
     pub(super) fn start_trace(
         &self,
         key: &GraphKey,
@@ -67,11 +93,13 @@ impl Inner {
         command: &str,
         tenant: Option<&str>,
         span: &Span,
+        opened: SystemTime,
+        stream: u64,
     ) -> Option<Arc<Trace>> {
         if span.is_disabled() || !traces::is_traced(command) {
             return None;
         }
-        let CaptureConfig::On { level, retention } = self.capture.clone().unwrap_or_else(context_telemetry::capture) else {
+        let CaptureConfig::On { level, retention } = self.capture_config() else {
             return None;
         };
         let graph = key.location.name.as_str();
@@ -81,16 +109,11 @@ impl Inner {
             tenant,
             command,
             daemon_version: &self.daemon.version,
+            trace: stream,
             generation_before: self.graphs.open_generation(&key.location),
         };
-        let mut fields = Fields::from([
-            (fields::HOST, Field::U64(self.id)),
-            (fields::GRAPH, Field::Str(graph.to_owned())),
-            (fields::COMMAND, Field::Str(command.to_owned())),
-        ]);
-        fields.extend(request.map(|id| (fields::REQUEST, Field::U64(id))));
-        fields.extend(tenant.map(|name| (fields::TENANT, Field::Str(name.to_owned()))));
-        let trace = traces::start(&key.location.logs_dir(), retention, span, header, fields)?;
+        let fields = self.span_fields(key, request, command, tenant);
+        let trace = traces::start(&key.location.logs_dir(), retention, span, header, fields, opened)?;
         let trace = Arc::new(Trace { trace, outcome: Mutex::default() });
         let interest = Interest { targets: &[], level, spans: true };
         attach(span, interest, trace.clone()).ok()?;

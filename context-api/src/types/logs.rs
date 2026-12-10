@@ -49,7 +49,7 @@ ts_export! {
 ts_export! {
     /// One line of a trace/v1 file (08_TRACES.md §2). `at` is RFC 3339 with
     /// microseconds; span ids are unique within a file.
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
     #[serde(tag = "rec", rename_all = "snake_case")]
     pub enum TraceRecord {
         /// First line of a request trace.
@@ -63,6 +63,11 @@ ts_export! {
             command: String,
             started: String,
             daemon_version: String,
+            /// Id of the live stream (`Event::Trace.trace`) of this request,
+            /// unique within one daemon run.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[cfg_attr(feature = "ts-gen", ts(type = "number", optional))]
+            trace: Option<u64>,
             #[cfg_attr(feature = "ts-gen", ts(type = "number | null"))]
             graph_generation_before: Option<u64>,
         },

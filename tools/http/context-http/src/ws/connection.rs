@@ -16,8 +16,18 @@ use serde_json::{
 };
 use tokio::sync::mpsc;
 
-use super::Connection;
-use crate::routes::error;
+use super::{
+    channel::TraceStream,
+    subscriptions::{
+        Subscription,
+        TraceFilter,
+    },
+    Connection,
+};
+use crate::{
+    routes::error,
+    state::Scope,
+};
 
 const ALL_TOPICS: [Topic; 3] =
     [Topic::GraphChanged, Topic::ReadProgress, Topic::Saved];
@@ -27,6 +37,8 @@ struct Subscribe {
     graph: String,
     #[serde(default)]
     topics: Vec<Topic>,
+    #[serde(default)]
+    names: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -67,7 +79,7 @@ impl Connection {
         };
         let id = value.get("id").cloned().unwrap_or(Value::Null);
         if let Some(subscribe) = value.get("subscribe") {
-            let Subscribe { graph, topics } =
+            let Subscribe { graph, topics, names } =
                 match Subscribe::deserialize(subscribe) {
                     Ok(subscribe) => subscribe,
                     Err(err) =>
@@ -84,6 +96,15 @@ impl Connection {
                 let reply = json!({ "id": id, "error": refused });
                 return send_text(tx, reply.to_string()).await;
             }
+            // Trace records carry graph content: served like the trace-log
+            // commands, on the store socket only.
+            if topics.contains(&Topic::Trace) && self.access.scope() == Scope::Client {
+                let refused = error(
+                    ErrorKind::Forbidden,
+                    "the trace topic is served on the store socket only (not on public listeners)",
+                );
+                return send_text(tx, json!({ "id": id, "error": refused }).to_string()).await;
+            }
             let topics: Vec<Topic> = if topics.is_empty() {
                 ALL_TOPICS.to_vec()
             } else {
@@ -92,7 +113,12 @@ impl Connection {
             lock(&subscriptions)
                 .entry(graph)
                 .or_default()
-                .extend(topics.iter().copied());
+                .add(&topics, TraceFilter { names });
+            if topics.contains(&Topic::Trace) {
+                lock(&self.trace_stream).get_or_insert_with(|| {
+                    TraceStream::start(&self.state, subscriptions.clone(), tx.clone())
+                });
+            }
             send_text(
                 tx,
                 json!({ "id": id, "ok": { "subscribed": topics } }).to_string(),
@@ -118,6 +144,9 @@ impl Connection {
                         subscriptions.remove(graph);
                     },
                     None => subscriptions.clear(),
+                }
+                if !subscriptions.values().any(Subscription::traces) {
+                    lock(&self.trace_stream).take();
                 }
             }
             send_text(

@@ -9,7 +9,13 @@ name = "context_daemon"
 
 [features]
 default = ["logs"]
-ts-gen = ["ts-rs"]
+ts-gen = [
+    "ts-rs",
+    "context-telemetry/ts",
+    "context-trace/ts",
+    "context-read/ts",
+    "dep:context-insert",
+]
 # Trace capture and log queries (`<graph>.ctx.logs/`).
 logs = ["context-api/logs", "jaq-core", "jaq-std", "jaq-interpret", "jaq-syn"]
 
@@ -19,6 +25,7 @@ context-trace = { path = "../context-trace", default-features = false, features 
 context-telemetry = { path = "../context-telemetry" }
 context-search = { path = "../context-search", default-features = false }
 context-read = { path = "../context-read", default-features = false }
+context-insert = { path = "../context-insert", optional = true }
 context-render = { path = "../context-render" }
 context-format = { path = "../context-format" }
 

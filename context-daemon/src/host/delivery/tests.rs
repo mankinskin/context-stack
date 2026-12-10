@@ -23,7 +23,7 @@ fn progress(phase: ProgressPhase) -> Event {
 
 #[test]
 fn newer_progress_cannot_overtake_an_in_flight_delivery() {
-    let delivery = Delivery::new(Weak::new(), None);
+    let delivery = Delivery::new(Weak::new(), None, None, 0);
     let _tracing = context_telemetry::test::span("delivery_order");
     let span = Arc::new(tracing::debug_span!("request"));
     let (entered, waiting) = mpsc::channel();

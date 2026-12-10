@@ -48,7 +48,7 @@ impl Shared {
         let own = lock(&self.own);
         match &event {
             // Not subscribed: progress is observed per request.
-            Event::ReadProgress { .. } | Event::Progress { .. } => return,
+            Event::ReadProgress { .. } | Event::Progress { .. } | Event::Trace { .. } => return,
             Event::GraphChanged {
                 graph,
                 generation,
@@ -113,6 +113,7 @@ fn event_line(event: &Event) -> String {
         Event::WaitEnd { graph, .. } => format!("[event] wait_end {graph}"),
         Event::GraphBusy { graph, .. } => format!("[event] graph_busy {graph}"),
         Event::Progress { graph, .. } => format!("[event] progress {graph}"),
+        Event::Trace { graph, .. } => format!("[event] trace {graph}"),
         Event::Unknown => "[event] unknown".into(),
     }
 }

@@ -2211,6 +2211,7 @@ dependencies = [
  "chrono",
  "context-api",
  "context-format",
+ "context-insert",
  "context-read",
  "context-render",
  "context-search",

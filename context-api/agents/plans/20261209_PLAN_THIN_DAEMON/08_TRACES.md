@@ -77,10 +77,31 @@ operators). Wire names stay (protocol 1, T13); the content changes:
 | `analyze_log` | agents, viewer overview | span tree (flat, parents first, with `depth`) with durations, counts by signal name, errors |
 | `delete_log`, `delete_logs{older_than_days}` | retention | counts and bytes |
 
-- Live view: a subscription topic `trace{graph, request?, names?}` on
-  the event channel (WebSocket); the host attaches a delivery sink to
-  matching request spans and sends `Event::Trace { record }` batches
-  (bounded, drops with `Lagged` as today).
+- Live view: a subscription topic `trace` on the event channel (WebSocket
+  `subscribe{graph, topics: ["trace"], names?}`) sends one
+  `Event::Trace { graph, request, trace, record }` per record of requests
+  that start after the subscription: the lines of the request trace file
+  (same `Encoder`, same order, ids renumbered from 1) from the request's
+  `span_new` to its `span_close`, without the `header` and `footer` (the
+  `at` of those is taken when they are written). `trace` is a host-unique
+  stream id, also `trace` in the file header: span ids repeat across
+  streams and `request` is the caller's (absent on HTTP routes, chosen by
+  WebSocket clients), so only `trace` separates concurrent requests. The
+  host attaches a live sink to the request span only while a subscriber
+  holds a `Host::watch_traces` guard; records go through a bounded
+  non-blocking queue of their own (`HostConfig::trace_queue`, default 8192)
+  to `HostConfig::trace_events`, a separate observer (context-http: a
+  separate broadcast, so only trace subscribers lag). A full queue drops
+  records and reports `Lagged` to trace subscribers only. Records contain graph
+  content: the topic is not part of "all topics", is served on the store
+  socket only (like the log commands), needs the query permission, and
+  reaches only subscribers (never tenant channels). `names` keeps spans and
+  events with those names (`enter`, `exit` and `span_close` always pass);
+  the level is that of the request trace files (all if they are off).
+  The TS types of all signals are generated into
+  `packages/context-types/src/generated/signals/` by `cargo test -p
+  context-daemon --features ts-gen ts_signals` (with an `index.ts` mapping
+  signal names to their types).
 - Retention: request traces per graph are capped (default 200 files or
   1 GiB, oldest removed at write); deleted with the graph. Not traced: the
   log commands and `delete`.

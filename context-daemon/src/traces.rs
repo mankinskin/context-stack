@@ -5,7 +5,10 @@ use std::{
     fs,
     path::Path,
     sync::Arc,
-    time::Duration,
+    time::{
+        Duration,
+        SystemTime,
+    },
 };
 
 use context_telemetry::{
@@ -33,6 +36,7 @@ pub(crate) struct Header<'a> {
     pub tenant: Option<&'a str>,
     pub command: &'a str,
     pub daemon_version: &'a str,
+    pub trace: u64,
     pub generation_before: Option<u64>,
 }
 
@@ -73,6 +77,7 @@ pub(crate) fn start(
     span: &Span,
     header: Header<'_>,
     fields: Fields,
+    at: SystemTime,
 ) -> Option<Arc<RequestTrace>> {
     prune(dir, keep.saturating_sub(1), MAX_BYTES);
     let now = chrono::Utc::now();
@@ -86,9 +91,10 @@ pub(crate) fn start(
         "command": header.command,
         "started": now.to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
         "daemon_version": header.daemon_version,
+        "trace": header.trace,
         "graph_generation_before": header.generation_before,
     });
-    match RequestTrace::create(&dir.join(&name), span, record, fields) {
+    match RequestTrace::create(&dir.join(&name), span, record, fields, at) {
         Ok(trace) => Some(trace),
         Err(err) => {
             tracing::warn!(target: "context::request", dir = %dir.display(), %err, "cannot create the request trace");

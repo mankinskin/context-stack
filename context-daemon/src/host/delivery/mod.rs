@@ -9,8 +9,6 @@ pub(crate) use signals::{
     GraphBusy,
     GraphChanged,
     GraphSaved,
-};
-pub(super) use signals::{
     LegacyEvent,
     RequestProgressEvent,
 };
@@ -66,6 +64,9 @@ pub(super) const INTEREST: Interest = Interest {
 pub(super) struct Delivery {
     inner: Weak<Inner>,
     pub(super) subscribers: Option<EventChannel>,
+    /// `Event::Trace` of the subscribers, with their own queue and observer
+    /// so that a burst of records cannot crowd out their other events.
+    traces: Option<EventChannel>,
     routes: Mutex<HashMap<u64, Arc<Route>>>,
 }
 
@@ -135,11 +136,31 @@ impl Delivery {
     pub(super) fn new(
         inner: Weak<Inner>,
         subscribers: Option<Observer>,
+        trace_events: Option<Observer>,
+        trace_queue: usize,
     ) -> Self {
         Self {
             inner,
+            traces: trace_events.map(|sink| {
+                EventChannel::with_capacity(sink, trace_queue.max(1)).expect("start host trace delivery")
+            }),
             subscribers: subscribers.map(|sink| EventChannel::new(sink).expect("start host event delivery")),
             routes: Mutex::default(),
+        }
+    }
+
+    pub(super) fn traces_enabled(&self) -> bool {
+        self.traces.is_some()
+    }
+
+    /// Never blocks: a full queue drops the record and the subscriber gets
+    /// `Lagged`.
+    pub(super) fn push_trace(
+        &self,
+        event: &Event,
+    ) {
+        if let Some(sink) = &self.traces {
+            sink.push(event);
         }
     }
 

@@ -106,7 +106,7 @@ an `EventSink`.
 | Feature | Default | Purpose |
 |---|---|---|
 | `logs` | on | the log commands over request traces (`<graph>.ctx.logs/`); enables `context-api/logs` |
-| `ts-gen` | off | TypeScript bindings of the log types (`TraceRecord`, `LogFileInfo`, …) in `packages/context-types/src/generated/` |
+| `ts-gen` | off | TypeScript types of all signals in `packages/context-types/src/generated/signals/` (`cargo test -p context-daemon --features ts-gen ts_signals`) |
 
 ## Testing
 

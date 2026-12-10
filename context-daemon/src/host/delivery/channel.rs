@@ -34,7 +34,14 @@ pub(in crate::host) struct EventChannel {
 
 impl EventChannel {
     pub(in crate::host) fn new(sink: Observer) -> std::io::Result<Self> {
-        let (events, queued) = sync_channel(CAPACITY);
+        Self::with_capacity(sink, CAPACITY)
+    }
+
+    pub(in crate::host) fn with_capacity(
+        sink: Observer,
+        capacity: usize,
+    ) -> std::io::Result<Self> {
+        let (events, queued) = sync_channel(capacity);
         let skipped = Arc::new(AtomicU64::new(0));
         let dropped = skipped.clone();
         let closed = Arc::new(AtomicBool::new(false));

@@ -78,6 +78,7 @@ impl RequestTrace {
         span: &Span,
         header: Value,
         fields: Fields,
+        at: SystemTime,
     ) -> io::Result<Arc<Self>> {
         if let Some(dir) = path.parent() {
             private_dir(dir)?;
@@ -96,10 +97,7 @@ impl RequestTrace {
             groups: BTreeSet::new(),
         };
         state.write(&bookend("header", SystemTime::now(), header));
-        if let (Some(meta), Some(id)) = (span.metadata(), span.id()) {
-            let mut record = Record::new(RecordKind::SpanNew, meta, Some(id.into_u64()));
-            record.fields = fields;
-            let line = state.encoder.encode(&record);
+        if let Some(line) = state.encoder.opening(span, fields, at) {
             state.write(&line);
         }
         Ok(Arc::new(Self { state: Mutex::new(state) }))
@@ -183,7 +181,7 @@ mod tests {
             let sibling = debug_span!("sibling");
             let request = debug_span!("request", command = "read");
             let fields = Fields::from([("command", crate::Field::Str("read".into()))]);
-            let trace = RequestTrace::create(&path, &request, json!({"graph": "g"}), fields).unwrap();
+            let trace = RequestTrace::create(&path, &request, json!({"graph": "g"}), fields, SystemTime::now()).unwrap();
             attach(&request, Interest::all(), trace.clone()).unwrap();
             sibling.in_scope(|| info!(target: "context::search", "not mine"));
             request.in_scope(|| {

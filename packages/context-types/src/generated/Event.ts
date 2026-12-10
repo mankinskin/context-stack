@@ -4,6 +4,7 @@ import type { Blocked } from "./Blocked";
 import type { ItemProgress } from "./ItemProgress";
 import type { ProgressPhase } from "./ProgressPhase";
 import type { ReadPhase } from "./ReadPhase";
+import type { TraceRecord } from "./TraceRecord";
 import type { WaitHolder } from "./WaitHolder";
 import type { WaitReason } from "./WaitReason";
 
@@ -58,4 +59,15 @@ eta_ms: number | null,
 /**
  * When the wait began (Unix milliseconds).
  */
-since: number, } | { "event": "wait_end", request_id: number | null, graph: string, } | { "event": "graph_busy", graph: string, holder: WaitHolder, eta_ms: number | null, } | { "event": "progress", request_id: number | null, graph: string, phase: ProgressPhase, elapsed_ms: number, remaining_ms: number, amount?: Amount, item?: ItemProgress, blocked?: Blocked, } | { "event": "unknown" };
+since: number, } | { "event": "wait_end", request_id: number | null, graph: string, } | { "event": "graph_busy", graph: string, holder: WaitHolder, eta_ms: number | null, } | { "event": "progress", request_id: number | null, graph: string, phase: ProgressPhase, elapsed_ms: number, remaining_ms: number, amount?: Amount, item?: ItemProgress, blocked?: Blocked, } | { "event": "trace", graph: string, 
+/**
+ * The request id of the caller (not unique: HTTP routes have
+ * none, WebSocket clients choose theirs).
+ */
+request: number | null, 
+/**
+ * Identifies the stream of one request; span ids of records
+ * are unique only within it. Equals `trace` in the header of
+ * the request's trace file.
+ */
+trace: number, record: TraceRecord, } | { "event": "unknown" };

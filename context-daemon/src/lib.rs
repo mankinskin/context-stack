@@ -13,6 +13,8 @@ pub mod host;
 mod ops;
 pub mod graphs;
 pub mod signals;
+#[cfg(all(test, feature = "ts-gen"))]
+mod ts_signals;
 pub mod store;
 mod work;
 
@@ -41,6 +43,7 @@ pub use self::{
         Registration,
         SystemClock,
         TenantId,
+        TraceWatch,
     },
     graphs::{
         SaveMode,

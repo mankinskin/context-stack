@@ -12,6 +12,15 @@
 //! - events of subscribed graphs and topics: `{"event": "graph_changed",
 //!   ...}`; a subscriber that falls behind gets `{"event": "lagged",
 //!   "skipped": N}`;
+//! - the topic `trace` (never in "all topics"; store socket only, and the
+//!   token permission of a query) sends `{"event": "trace", "graph",
+//!   "request", "trace", "record"}` with the trace/v1 lines of the requests
+//!   that start after the subscription, as their trace files get them;
+//!   `trace` identifies one request's stream (span ids repeat across
+//!   streams) and equals `trace` in the file header. The records have their
+//!   own queue: a subscriber that falls behind gets `lagged`, other
+//!   subscribers do not. `subscribe` takes the optional filter `names`
+//!   (span and event names);
 //! - `{"id": 4, "control": "lease", ...}` → a control response (the
 //!   daemon-wide controls only on the store socket); a command may carry
 //!   `"wait_ms"` next to `"id"`.
@@ -35,18 +44,10 @@
 
 mod channel;
 mod connection;
+mod subscriptions;
 
 use context_telemetry::fields;
-use std::{
-    collections::{
-        HashMap,
-        HashSet,
-    },
-    sync::{
-        Arc,
-        Mutex,
-    },
-};
+use std::sync::Mutex;
 
 use axum::{
     extract::{
@@ -62,7 +63,6 @@ use axum::{
     response::Response as HttpResponse,
     Extension,
 };
-use context_api::Topic;
 use context_daemon::Caller;
 use futures_util::{
     SinkExt,
@@ -80,8 +80,10 @@ use self::{
         open_channel,
         Channel,
         Recent,
+        TraceStream,
     },
     connection::send_error,
+    subscriptions::Subscriptions,
 };
 use crate::{
     routes::WS_PROTOCOL,
@@ -97,8 +99,6 @@ const OUTGOING_CAPACITY: usize = 256;
 
 /// How long a closing WebSocket waits for replies still being sent.
 const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
-
-type Subscriptions = Arc<Mutex<HashMap<String, HashSet<Topic>>>>;
 
 pub(crate) async fn handler(
     State(state): State<AppState>,
@@ -123,6 +123,8 @@ struct Connection {
     caller: Caller,
     access: Access,
     subscriptions: Subscriptions,
+    /// Held while a `trace` subscription exists: requests are traced live.
+    trace_stream: Mutex<Option<TraceStream>>,
     tx: mpsc::Sender<Message>,
 }
 
@@ -178,6 +180,7 @@ async fn run(
         caller,
         access: access.clone(),
         subscriptions,
+        trace_stream: Mutex::new(None),
         tx,
     };
     let keepalive = state.config().keepalive;

@@ -24,6 +24,7 @@ use context_daemon::{
     Caller,
     ChannelId,
     TenantId,
+    TraceWatch,
 };
 use tokio::{
     sync::{
@@ -139,13 +140,9 @@ pub(super) async fn forward_events(
                     let subscriptions =
                         lock(&subscriptions);
                     (matches!(&event, Event::Lagged { .. }) && !subscriptions.is_empty())
-                    || event.graph().zip(event.topic()).is_some_and(
-                        |(graph, topic)| {
-                            subscriptions
-                                .get(graph)
-                                .is_some_and(|topics| topics.contains(&topic))
-                        },
-                    )
+                    || event.graph().is_some_and(|graph| {
+                        subscriptions.get(graph).is_some_and(|subscription| subscription.admits(&event))
+                    })
                 };
                 if !wanted {
                     continue;
@@ -167,6 +164,63 @@ pub(super) async fn forward_events(
         if !recent.admit(Source::Subscription, &text) {
             continue;
         }
+        if tx.send(Message::Text(text.into())).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// The live trace records of a connection: the host traces requests while
+/// this is held, and a task forwards the records to the socket.
+pub(super) struct TraceStream {
+    _watch: TraceWatch,
+    task: JoinHandle<()>,
+}
+
+impl TraceStream {
+    pub(super) fn start(
+        state: &AppState,
+        subscriptions: Subscriptions,
+        tx: mpsc::Sender<Message>,
+    ) -> Self {
+        let events = state.subscribe_traces();
+        Self {
+            _watch: state.host().watch_traces(),
+            task: tokio::spawn(forward_traces(events, subscriptions, tx)),
+        }
+    }
+}
+
+impl Drop for TraceStream {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Only this connection lags when it cannot keep up with the records.
+async fn forward_traces(
+    mut events: broadcast::Receiver<Event>,
+    subscriptions: Subscriptions,
+    tx: mpsc::Sender<Message>,
+) {
+    loop {
+        let event = match events.recv().await {
+            Ok(event @ Event::Lagged { .. }) => event,
+            Ok(event) => {
+                let wanted = event.graph().is_some_and(|graph| {
+                    lock(&subscriptions).get(graph).is_some_and(|subscription| subscription.admits(&event))
+                });
+                if !wanted {
+                    continue;
+                }
+                event
+            },
+            Err(broadcast::error::RecvError::Lagged(skipped)) => Event::Lagged { skipped },
+            Err(broadcast::error::RecvError::Closed) => return,
+        };
+        let Ok(text) = serde_json::to_string(&event) else {
+            continue;
+        };
         if tx.send(Message::Text(text.into())).await.is_err() {
             return;
         }

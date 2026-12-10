@@ -4,7 +4,12 @@
  * One line of a trace/v1 file (08_TRACES.md §2). `at` is RFC 3339 with
  * microseconds; span ids are unique within a file.
  */
-export type TraceRecord = { "rec": "header", v: number, at: string, graph: string, request: number | null, tenant: string | null, command: string, started: string, daemon_version: string, graph_generation_before: number | null, } | { "rec": "span_new", v: number, at: string, span: number, parent?: number, name: string, target: string, level: string, thread?: string, fields: Record<string, unknown>, } | { "rec": "enter", v: number, at: string, span: number, } | { "rec": "event", v: number, at: string, 
+export type TraceRecord = { "rec": "header", v: number, at: string, graph: string, request: number | null, tenant: string | null, command: string, started: string, daemon_version: string, 
+/**
+ * Id of the live stream (`Event::Trace.trace`) of this request,
+ * unique within one daemon run.
+ */
+trace?: number, graph_generation_before: number | null, } | { "rec": "span_new", v: number, at: string, span: number, parent?: number, name: string, target: string, level: string, thread?: string, fields: Record<string, unknown>, } | { "rec": "enter", v: number, at: string, span: number, } | { "rec": "event", v: number, at: string, 
 /**
  * The span the event happened in, if any.
  */

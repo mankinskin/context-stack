@@ -14,8 +14,10 @@ use serde_json::{
     Value,
     json,
 };
+use tracing::Span;
 
 use crate::{
+    Fields,
     Record,
     RecordKind,
 };
@@ -90,6 +92,22 @@ impl Encoder {
             renumber: Some((0, HashMap::new())),
             ..Self::default()
         }
+    }
+
+    /// The `span_new` line of a span the encoder could not observe because
+    /// its sinks attached afterwards (a request span); sinks of one span
+    /// pass the same `at` to write the same line.
+    pub fn opening(
+        &mut self,
+        span: &Span,
+        fields: Fields,
+        at: SystemTime,
+    ) -> Option<Value> {
+        let (meta, id) = (span.metadata()?, span.id()?);
+        let mut record = Record::new(RecordKind::SpanNew, meta, Some(id.into_u64()));
+        record.fields = fields;
+        record.at = at;
+        Some(self.encode(&record))
     }
 
     /// Follow `record` without encoding it.
