@@ -13,10 +13,10 @@ name = "context-http"
 path = "src/main.rs"
 
 [dependencies]
-context-telemetry = { path = "../../../context-telemetry" }
-context-api = { path = "../../../context-api" }
-context-daemon = { path = "../../../context-daemon" }
-context-mcp = { path = "../../mcp/context-mcp" }
+context-telemetry = { path = "../../context-telemetry" }
+context-api = { path = "../../context-api" }
+context-daemon = { path = "../../context-daemon" }
+context-mcp = { path = "../context-mcp" }
 
 axum = { version = "0.8", features = ["json", "ws", "query"] }
 clap = { version = "4", features = ["derive", "env"] }
@@ -34,7 +34,7 @@ tracing = "0.1"
 tower-http = { version = "0.6", features = ["cors", "fs", "limit"] }
 
 [dev-dependencies]
-context-api = { path = "../../../context-api", features = ["test-api"] }
+context-api = { path = "../../context-api", features = ["test-api"] }
 rmcp = { version = "3.12", features = ["client", "transport-streamable-http-client-reqwest", "transport-streamable-http-client-unix-socket"] }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1"] }

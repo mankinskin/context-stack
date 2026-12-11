@@ -16,10 +16,10 @@ members = [
   "context-trace-legacy",
   "context-trace-macros",
   "ngrams",
-  "tools/bench",
-  "tools/cli/context-cli",
-  "tools/mcp/context-mcp",
-  "tools/http/context-http",
+  "tools/context-bench",
+  "tools/context-cli",
+  "tools/context-mcp",
+  "tools/context-http",
 ]
 # `cargo build`/`test` without `-p` or `--workspace` builds only these: the
 # frozen legacy crates (only their libraries, as dependencies of `ngrams`)
@@ -36,10 +36,10 @@ default-members = [
   "context-trace",
   "context-trace-macros",
   "ngrams",
-  "tools/bench",
-  "tools/cli/context-cli",
-  "tools/mcp/context-mcp",
-  "tools/http/context-http",
+  "tools/context-bench",
+  "tools/context-cli",
+  "tools/context-mcp",
+  "tools/context-http",
 ]
 
 [profile.dev]
@@ -76,10 +76,10 @@ members = [
   "context-trace-legacy",
   "context-trace-macros",
   "ngrams",
-  "tools/bench",
-  "tools/cli/context-cli",
-  "tools/mcp/context-mcp",
-  "tools/http/context-http",
+  "tools/context-bench",
+  "tools/context-cli",
+  "tools/context-mcp",
+  "tools/context-http",
 ]
 ticket_workspace = ".workflow-tools/ticket"
 submodule_path = "context-stack"

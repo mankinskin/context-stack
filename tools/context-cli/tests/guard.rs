@@ -7,7 +7,7 @@ use std::path::Path;
 
 #[test]
 fn clients_and_the_api_do_not_reach_the_graphs() {
-    let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+    let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").canonicalize().unwrap();
     let metadata = std::process::Command::new(env!("CARGO"))
         .args(["metadata", "--format-version", "1", "--no-deps", "--offline"])
         .current_dir(&tools)

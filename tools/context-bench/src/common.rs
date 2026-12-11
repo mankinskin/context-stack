@@ -47,7 +47,7 @@ pub fn parse_positive_usize(raw: &str) -> Result<usize, String> {
     Ok(value)
 }
 
-/// Workspace root derived from `CARGO_MANIFEST_DIR` (`tools/bench`).
+/// Workspace root derived from `CARGO_MANIFEST_DIR` (`tools/context-bench`).
 pub fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
