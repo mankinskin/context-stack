@@ -1,0 +1,11 @@
+{
+  "name": "@context-stack/context-types",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Generated TypeScript protocol and trace signal bindings for context-stack",
+  "type": "module",
+  "exports": {
+    "./signals": "./src/generated/signals/index.ts",
+    "./*": "./src/generated/*.ts"
+  }
+}

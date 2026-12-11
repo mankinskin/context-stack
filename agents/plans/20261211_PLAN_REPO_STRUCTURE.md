@@ -1,7 +1,7 @@
 # Plan: Repository Structure Reorganization (`context-stack`)
 
 - **Date:** 2026-12-11
-- **Status:** Planned
+- **Status:** ✅ Done (2026-12-11)
 - **Scope:** Workspace-wide (`context-stack` root, all workspace crates, `tools/`, `packages/`, `README.md`, and extraction handoff for `tools/context-editor`)
 
 ---

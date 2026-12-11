@@ -285,7 +285,7 @@ pub fn create_csv(path: &Path) -> BufWriter<fs::File> {
     BufWriter::new(fs::File::create(path).expect("creating CSV file"))
 }
 
-/// Fixture scenario entry from `context-read/tests/fixtures/v3/scenarios.json`
+/// Fixture scenario entry from `crates/context-read/tests/fixtures/v3/scenarios.json`
 /// (loaded directly without `context-trace/test-api`).
 #[derive(Clone, Debug, Deserialize)]
 pub struct FixtureScenario {
@@ -294,7 +294,7 @@ pub struct FixtureScenario {
 }
 
 pub fn load_fixture_scenarios() -> Vec<FixtureScenario> {
-    let path = workspace_root().join("context-read/tests/fixtures/v3/scenarios.json");
+    let path = workspace_root().join("crates/context-read/tests/fixtures/v3/scenarios.json");
     let bytes = fs::read(&path)
         .unwrap_or_else(|e| panic!("reading fixture manifest `{}`: {e}", path.display()));
     let scenarios: Vec<FixtureScenario> = serde_json::from_slice(&bytes)
