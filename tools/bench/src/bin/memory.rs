@@ -1,11 +1,9 @@
-//! Heap memory of a read (staging plan §7.1): peak
-//! heap growth during the read and the heap retained by the committed graph
-//! afterwards, measured with a counting global allocator. Separate from the
-//! `staging` bench so the allocator does not change its timings.
+//! Heap memory benchmark: peak heap growth during a read and heap retained by
+//! the committed graph afterwards, measured with a counting `#[global_allocator]`
+//! without `test-api` validation overhead.
 //!
-//! ```sh
-//! cargo bench -p context-read --bench staging_memory --no-default-features --features test-api
-//! ```
+//! Kept as a separate binary (`--bin memory`) so the counting allocator never
+//! perturbs wall-clock timings of `context-bench`.
 
 use std::{
     alloc::{
@@ -19,14 +17,10 @@ use std::{
     },
 };
 
+use clap::Parser;
+use context_bench::common::load_fixture_scenarios;
 use context_read::read;
-use context_trace::positioned::{
-    PositionedGraphRef,
-    fixtures::{
-        fixtures_dir,
-        manifest,
-    },
-};
+use context_trace::positioned::PositionedGraphRef;
 
 struct Counting;
 
@@ -49,6 +43,7 @@ unsafe impl GlobalAlloc for Counting {
         }
         pointer
     }
+
     unsafe fn dealloc(
         &self,
         pointer: *mut u8,
@@ -57,6 +52,7 @@ unsafe impl GlobalAlloc for Counting {
         unsafe { System.dealloc(pointer, layout) };
         CURRENT.fetch_sub(layout.size(), Relaxed);
     }
+
     unsafe fn realloc(
         &self,
         pointer: *mut u8,
@@ -75,8 +71,20 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;
 
-/// Peak heap growth while reading `inputs` into a fresh graph, and the heap
-/// the graph retains afterwards (bytes).
+#[derive(Debug, Parser)]
+#[command(
+    name = "memory",
+    about = "Peak and retained heap bytes during reads (counting global allocator)"
+)]
+struct Args {
+    /// Periodic `abc^n x` sizes to measure.
+    #[arg(long, value_delimiter = ',', default_values_t = [64, 256, 512])]
+    periodic: Vec<usize>,
+    /// Skip the fixture corpus aggregate row.
+    #[arg(long)]
+    no_corpus: bool,
+}
+
 fn measure(inputs: &[String]) -> (usize, usize) {
     let before = CURRENT.load(Relaxed);
     PEAK.store(before, Relaxed);
@@ -108,16 +116,18 @@ fn row(
 }
 
 fn main() {
-    let corpus: Vec<Vec<String>> = manifest(&fixtures_dir())
-        .into_iter()
-        .map(|scenario| scenario.inputs)
-        .collect();
-    let periodic = |n: usize| vec![vec![format!("{}x", "abc".repeat(n))]];
+    let args = Args::parse();
     println!("| Input | Peak growth (KiB) | Retained (KiB) |");
     println!("|---|---|---|");
-    row("corpus (max peak, total retained)", &corpus);
-    for n in [64, 256, 512] {
+    if !args.no_corpus {
+        let corpus: Vec<Vec<String>> = load_fixture_scenarios()
+            .into_iter()
+            .map(|scenario| scenario.inputs)
+            .collect();
+        row("corpus (max peak, total retained)", &corpus);
+    }
+    for n in args.periodic {
         let case = format!("abc^{n} x");
-        row(&case, &periodic(n));
+        row(&case, &[vec![format!("{}x", "abc".repeat(n))]]);
     }
 }

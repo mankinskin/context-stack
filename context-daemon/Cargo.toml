@@ -54,6 +54,3 @@ ngrams = { path = "../ngrams" }
 
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2"
-
-[[bin]]
-name = "read_chunking"

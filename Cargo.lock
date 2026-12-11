@@ -2185,6 +2185,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "context-bench"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "context-api",
+ "context-daemon",
+ "context-read",
+ "context-telemetry",
+ "context-trace",
+ "ngrams",
+ "rand 0.9.4",
+ "serde",
+ "serde_json",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "context-cli"
 version = "0.1.0"
 dependencies = [
@@ -2381,7 +2399,6 @@ dependencies = [
  "context-search",
  "context-telemetry",
  "context-trace",
- "criterion",
  "csv",
  "derivative",
  "derive-into-owned",
@@ -2551,7 +2568,6 @@ dependencies = [
  "charify",
  "context-telemetry",
  "context-trace-macros",
- "criterion",
  "dashmap",
  "derivative",
  "derive-new",

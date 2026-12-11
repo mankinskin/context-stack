@@ -1,30 +1,9 @@
-//! Daemon request-level chunking benchmark (B2): compares reading the same
-//! ordered corpus through `Host::execute` as:
-//! - `D1_contiguous`: one `Read` request with the full corpus
-//! - `D2_seq_chunks`: sequential `Read` requests, one per chunk
-//! - `D3_read_set_diag`: one `Read` request containing all chunks (diagnostic;
-//!   multi-input read order is unspecified)
-//!
-//! Primary comparison uses `SavePolicy::Defer` during the timed section and
-//! saves once afterwards (`final_save_ms`). A separate production-style run
-//! uses `SavePolicy::Auto` (saves after every request).
-//!
-//! ```sh
-//! cargo run --release -p context-daemon --bin read_chunking -- \
-//!     --corpus target/bench-results/repo_docs_corpus.txt --chars 32000 --chunks 1000,4000,16000 --runs 3
-//! ```
-//!
-//! Built as a `[[bin]]` rather than a `[[bench]]` so Cargo does not enable
-//! `[dev-dependencies]` (`context-trace/test-api`), which turns on per-edit
-//! content validation in release builds.
+//! Daemon request-level benchmarks: `daemon chunking` (D1–D3, defer/auto save).
 
 use std::{
     collections::BTreeMap,
     fs,
-    io::{
-        BufWriter,
-        Write,
-    },
+    io::Write,
     path::{
         Path,
         PathBuf,
@@ -42,6 +21,11 @@ use std::{
     },
 };
 
+use clap::{
+    Args,
+    Subcommand,
+    ValueEnum,
+};
 use context_api::{
     Command,
     CommandResult,
@@ -66,44 +50,54 @@ use context_telemetry::{
 };
 use tracing_subscriber::layer::SubscriberExt;
 
-const DEFAULT_CHARS: usize = 16_000;
-const DEFAULT_CHUNKS: &[usize] = &[1000, 4000, 16000, 64000];
-const DEFAULT_CSV: &str = "target/bench-results/daemon_read_chunking.csv";
+use crate::common::{
+    CorpusArgs,
+    create_csv,
+    default_chunk_sizes,
+    load_corpus,
+    median,
+    resolve_output_path,
+    results_dir,
+    sibling_csv,
+    spread,
+    verified_partitions,
+};
+
 const GRAPH_NAME: &str = "bench";
 
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from("."))
-}
-
-fn resolve_input_path(path: &Path) -> PathBuf {
-    if path.is_absolute() || path.exists() {
-        path.to_path_buf()
-    } else {
-        let candidate = workspace_root().join(path);
-        if candidate.exists() {
-            candidate
-        } else {
-            path.to_path_buf()
-        }
-    }
-}
-
-fn resolve_output_path(path: &Path) -> PathBuf {
-    if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        workspace_root().join(path)
-    }
-}
-
-const USAGE: &str = "\
-read_chunking [--corpus <path>] [--chars <n>] [--chunks <c1,c2,...>] [--runs <k>] \
-[--save defer|normal|both] [--no-d3] [--csv <path>]";
-
 static TELEMETRY_INIT: Once = Once::new();
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Subcommand)]
+pub enum DaemonCommand {
+    /// Compare contiguous (D1), sequential chunked (D2), and multi-input (D3) Read requests.
+    Chunking(ChunkingArgs),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SaveModeArg {
+    Defer,
+    Normal,
+    Both,
+}
+
+#[derive(Debug, Args)]
+pub struct ChunkingArgs {
+    #[command(flatten)]
+    pub corpus: CorpusArgs,
+    /// Save policy to benchmark.
+    #[arg(long, value_enum, default_value_t = SaveModeArg::Both)]
+    pub save: SaveModeArg,
+    /// Skip the diagnostic D3 (single multi-input Read request) case.
+    #[arg(long)]
+    pub no_d3: bool,
+}
+
+pub fn run(cmd: DaemonCommand) {
+    match cmd {
+        DaemonCommand::Chunking(args) => run_chunking(args),
+    }
+}
 
 fn init_minimal_telemetry() {
     TELEMETRY_INIT.call_once(|| {
@@ -112,235 +106,13 @@ fn init_minimal_telemetry() {
     });
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SaveModeArg {
-    Defer,
-    Normal,
-    Both,
-}
-
-struct Config {
-    corpus_path: Option<PathBuf>,
-    chars: usize,
-    chunks: Option<Vec<usize>>,
-    runs: usize,
-    save: SaveModeArg,
-    include_d3: bool,
-    csv_path: PathBuf,
-}
-
-fn parse_args() -> Config {
-    let args: Vec<String> = std::env::args()
-        .skip(1)
-        .filter(|a| a != "--bench")
-        .collect();
-    let mut cfg = Config {
-        corpus_path: None,
-        chars: DEFAULT_CHARS,
-        chunks: None,
-        runs: 3,
-        save: SaveModeArg::Both,
-        include_d3: true,
-        csv_path: PathBuf::from(DEFAULT_CSV),
-    };
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--corpus" => {
-                i += 1;
-                cfg.corpus_path = Some(PathBuf::from(args.get(i).expect(USAGE)));
-            },
-            "--chars" => {
-                i += 1;
-                cfg.chars = args.get(i).expect(USAGE).parse().expect(USAGE);
-            },
-            "--chunks" => {
-                i += 1;
-                cfg.chunks = Some(parse_usize_list(args.get(i).expect(USAGE)));
-            },
-            "--runs" => {
-                i += 1;
-                cfg.runs = args.get(i).expect(USAGE).parse().expect(USAGE);
-                assert!(cfg.runs > 0, "--runs must be >= 1");
-            },
-            "--save" => {
-                i += 1;
-                cfg.save = match args.get(i).expect(USAGE).as_str() {
-                    "defer" => SaveModeArg::Defer,
-                    "normal" => SaveModeArg::Normal,
-                    "both" => SaveModeArg::Both,
-                    other => panic!("unknown --save value `{other}`\n{USAGE}"),
-                };
-            },
-            "--no-d3" => cfg.include_d3 = false,
-            "--csv" => {
-                i += 1;
-                cfg.csv_path = PathBuf::from(args.get(i).expect(USAGE));
-            },
-            "--help" | "-h" => {
-                println!("{USAGE}");
-                std::process::exit(0);
-            },
-            other => panic!("unexpected argument `{other}`\n{USAGE}"),
-        }
-        i += 1;
-    }
-    cfg
-}
-
-fn parse_usize_list(spec: &str) -> Vec<usize> {
-    let list: Vec<usize> = spec
-        .split(',')
-        .filter(|s| !s.trim().is_empty())
-        .map(|s| s.trim().parse::<usize>().expect(USAGE))
-        .collect();
-    assert!(!list.is_empty(), "empty --chunks list");
-    list
-}
-
-fn default_chunk_sizes(n: usize) -> Vec<usize> {
-    let sizes: Vec<usize> = DEFAULT_CHUNKS.iter().copied().filter(|&c| c < n).collect();
-    if !sizes.is_empty() {
-        return sizes;
-    }
-    let mut fallback = Vec::new();
-    for div in [4usize, 2] {
-        let c = (n / div).max(1);
-        if c < n && !fallback.contains(&c) {
-            fallback.push(c);
-        }
-    }
-    if fallback.is_empty() {
-        fallback.push(n.max(1));
-    }
-    fallback
-}
-
-/// Partition `text` into consecutive chunks of at most `chunk_chars` Unicode
-/// scalar values. Concatenating the returned chunks reproduces `text` exactly.
-fn partition_chars(
-    text: &str,
-    chunk_chars: usize,
-) -> Vec<String> {
-    assert!(chunk_chars > 0, "chunk_chars must be > 0");
-    if text.is_empty() {
-        return Vec::new();
-    }
-    let mut chunks = Vec::new();
-    let mut start = 0;
-    let mut count = 0;
-    for (byte_idx, _) in text.char_indices() {
-        if count == chunk_chars {
-            chunks.push(text[start..byte_idx].to_string());
-            start = byte_idx;
-            count = 0;
-        }
-        count += 1;
-    }
-    if start < text.len() {
-        chunks.push(text[start..].to_string());
-    }
-    chunks
-}
-
-/// Deterministic natural-looking repetitive corpus used when `--corpus` is not
-/// supplied so `cargo bench -p context-daemon --bench read_chunking` works
-/// standalone.
-fn builtin_corpus(target_chars: usize) -> String {
-    const PARAGRAPHS: &[&str] = &[
-        "The context graph learns frequent sequence patterns as it reads text and reuses them to recognize recurring substrings quickly. ",
-        "Splitting a large document into sequential requests introduces chunk boundaries that remove cross-boundary overlaps while preserving per-chunk structure. ",
-        "Request execution in the daemon separates graph mutation from persistence so deferred saves can isolate algorithm and request overhead from disk writes. ",
-        "Measuring both contiguous and chunked reads on the exact same ordered corpus reveals how chunk size, graph growth, and save policy affect throughput. ",
-    ];
-    let mut out = String::new();
-    let mut i = 0usize;
-    while out.chars().count() < target_chars {
-        out.push_str(PARAGRAPHS[i % PARAGRAPHS.len()]);
-        if i % 7 == 6 {
-            out.push('\n');
-        }
-        i += 1;
-    }
-    out.chars().take(target_chars).collect()
-}
-
-fn load_corpus(cfg: &Config) -> (String, String, usize) {
-    match &cfg.corpus_path {
-        Some(path) => {
-            let resolved = resolve_input_path(path);
-            let raw = fs::read_to_string(&resolved).unwrap_or_else(|e| {
-                panic!("reading --corpus file `{}`: {e}", resolved.display())
-            });
-            let chars: Vec<char> = raw.chars().collect();
-            assert!(
-                cfg.chars <= chars.len(),
-                "corpus has only {} chars, requested {}",
-                chars.len(),
-                cfg.chars
-            );
-            let text: String = chars[..cfg.chars].iter().collect();
-            let label = resolved
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("corpus")
-                .to_string();
-            (label, text, cfg.chars)
-        },
-        None => {
-            let text = builtin_corpus(cfg.chars);
-            let len = text.chars().count();
-            ("builtin".to_string(), text, len)
-        },
-    }
-}
-
-fn sibling_csv(
-    csv_path: &Path,
-    suffix: &str,
-) -> PathBuf {
-    let stem = csv_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("results");
-    let mut name = format!("{stem}_{suffix}");
-    if let Some(ext) = csv_path.extension().and_then(|e| e.to_str()) {
-        name.push('.');
-        name.push_str(ext);
-    }
-    csv_path.with_file_name(name)
-}
-
-fn create_csv(path: &Path) -> BufWriter<fs::File> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).expect("creating CSV parent directory");
-        }
-    }
-    BufWriter::new(fs::File::create(path).expect("creating CSV file"))
-}
-
-fn median(values: &[f64]) -> f64 {
-    assert!(!values.is_empty());
-    let mut sorted = values.to_vec();
-    sorted.sort_by(|a, b| a.total_cmp(b));
-    let mid = sorted.len() / 2;
-    if sorted.len() % 2 == 1 {
-        sorted[mid]
-    } else {
-        (sorted[mid - 1] + sorted[mid]) / 2.0
-    }
-}
-
-static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
-
 struct TempStoreDir(PathBuf);
 
 impl TempStoreDir {
     fn new() -> Self {
         let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
-            "context-daemon-read-chunking-{}-{seq}",
+            "context-bench-daemon-{}-{seq}",
             std::process::id()
         ));
         if dir.exists() {
@@ -373,7 +145,6 @@ impl BenchHost {
         host_cfg.capture = Some(CaptureConfig::Off);
         host_cfg.events = None;
         host_cfg.trace_events = None;
-        // Suppress periodic progress timer emissions during uninstrumented timing.
         host_cfg.timing.progress = Duration::from_secs(3600);
         let host = Host::new(GraphsConfig::new(dir.path()), host_cfg);
         let res = host
@@ -466,6 +237,7 @@ struct ReqRow {
     vertices_after: usize,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_policy(
     text: &str,
     total_chars: usize,
@@ -580,47 +352,42 @@ fn run_policy(
     }
 }
 
-fn main() {
+fn run_chunking(args: ChunkingArgs) {
     init_minimal_telemetry();
-    let cfg = parse_args();
-    let (corpus_id, text, total_chars) = load_corpus(&cfg);
-    let chunk_sizes = cfg
+    let loaded = load_corpus(args.corpus.corpus.as_deref(), args.corpus.chars);
+    let chunk_sizes = args
+        .corpus
         .chunks
-        .unwrap_or_else(|| default_chunk_sizes(total_chars));
-    let partitions: Vec<(usize, Vec<String>)> = chunk_sizes
-        .iter()
-        .map(|&chunk_size| {
-            let chunks = partition_chars(&text, chunk_size);
-            assert_eq!(
-                chunks.concat(),
-                text,
-                "partition of chunk_size={chunk_size} did not reconstruct corpus"
-            );
-            (chunk_size, chunks)
-        })
-        .collect();
+        .unwrap_or_else(|| default_chunk_sizes(loaded.chars));
+    let partitions = verified_partitions(&loaded.text, &chunk_sizes);
+    let csv_path = args
+        .corpus
+        .csv
+        .map(|p| resolve_output_path(&p))
+        .unwrap_or_else(|| results_dir().join("daemon_chunking.csv"));
 
     let mut rows = Vec::new();
     let mut req_rows = Vec::new();
+    let include_d3 = !args.no_d3;
 
-    match cfg.save {
+    match args.save {
         SaveModeArg::Defer => run_policy(
-            &text,
-            total_chars,
+            &loaded.text,
+            loaded.chars,
             &partitions,
-            cfg.runs,
-            cfg.include_d3,
+            args.corpus.runs,
+            include_d3,
             SavePolicy::Defer,
             "defer",
             &mut rows,
             &mut req_rows,
         ),
         SaveModeArg::Normal => run_policy(
-            &text,
-            total_chars,
+            &loaded.text,
+            loaded.chars,
             &partitions,
-            cfg.runs,
-            cfg.include_d3,
+            args.corpus.runs,
+            include_d3,
             SavePolicy::Auto,
             "auto",
             &mut rows,
@@ -628,22 +395,22 @@ fn main() {
         ),
         SaveModeArg::Both => {
             run_policy(
-                &text,
-                total_chars,
+                &loaded.text,
+                loaded.chars,
                 &partitions,
-                cfg.runs,
-                cfg.include_d3,
+                args.corpus.runs,
+                include_d3,
                 SavePolicy::Defer,
                 "defer",
                 &mut rows,
                 &mut req_rows,
             );
             run_policy(
-                &text,
-                total_chars,
+                &loaded.text,
+                loaded.chars,
                 &partitions,
-                cfg.runs,
-                cfg.include_d3,
+                args.corpus.runs,
+                include_d3,
                 SavePolicy::Auto,
                 "auto",
                 &mut rows,
@@ -652,8 +419,6 @@ fn main() {
         },
     }
 
-    // Write aggregate CSV.
-    let csv_path = resolve_output_path(&cfg.csv_path);
     let mut csv = create_csv(&csv_path);
     writeln!(
         csv,
@@ -664,8 +429,8 @@ fn main() {
         writeln!(
             csv,
             "{},{},{},{},{},{},{},{},{:.3},{:.3},{:.1},{}",
-            corpus_id,
-            total_chars,
+            loaded.label,
+            loaded.chars,
             r.trial,
             r.case,
             r.save_policy,
@@ -681,7 +446,6 @@ fn main() {
     }
     csv.flush().unwrap();
 
-    // Write per-request CSV for D2.
     let req_csv_path = sibling_csv(&csv_path, "requests");
     let mut req_csv = create_csv(&req_csv_path);
     writeln!(
@@ -693,8 +457,8 @@ fn main() {
         writeln!(
             req_csv,
             "{},{},{},D2_seq_chunks,{},{},{},{},{:.3},{:.1},{}",
-            corpus_id,
-            total_chars,
+            loaded.label,
+            loaded.chars,
             r.trial,
             r.save_policy,
             r.chunk_size,
@@ -708,7 +472,6 @@ fn main() {
     }
     req_csv.flush().unwrap();
 
-    // Print summary table grouped by (save_policy, case, chunk_size).
     let mut groups: BTreeMap<(&'static str, &'static str, usize, usize, usize), Vec<&BenchRow>> =
         BTreeMap::new();
     for r in &rows {
@@ -719,8 +482,8 @@ fn main() {
     }
 
     println!(
-        "daemon read_chunking: corpus={} total_chars={} runs={}",
-        corpus_id, total_chars, cfg.runs
+        "daemon chunking: corpus={} total_chars={} runs={}",
+        loaded.label, loaded.chars, args.corpus.runs
     );
     println!(
         "{:<6} {:<18} {:>10} {:>6} {:>5} {:>11} {:>21} {:>10} {:>11} {:>9}",
@@ -738,11 +501,9 @@ fn main() {
     for ((save_policy, case, chunk_size, chunk_count, req_count), group) in groups {
         let times: Vec<f64> = group.iter().map(|r| r.elapsed_ms).collect();
         let saves: Vec<f64> = group.iter().map(|r| r.final_save_ms).collect();
-        let med_ms = median(&times);
-        let min_ms = times.iter().copied().fold(f64::INFINITY, f64::min);
-        let max_ms = times.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let (med_ms, min_ms, max_ms) = spread(&times);
         let med_save = median(&saves);
-        let med_cps = total_chars as f64 / (med_ms / 1e3).max(1e-9);
+        let med_cps = loaded.chars as f64 / (med_ms / 1e3).max(1e-9);
         let vertices = group.last().unwrap().vertices;
         println!(
             "{:<6} {:<18} {:>10} {:>6} {:>5} {:>11.2} {:>9.2}..{:<10.2} {:>10.2} {:>11.0} {:>9}",

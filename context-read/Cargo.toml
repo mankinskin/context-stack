@@ -18,11 +18,7 @@ ts = [
     "context-search/ts",
     "context-insert/ts",
 ]
-# `read_scaling` binary (reader scaling plan S0): dumps need `interchange`.
-scaling = ["context-trace/interchange"]
 async = ["dep:tokio", "dep:tokio-stream"]
-# `oracle_speedup` bench: no per-run time budget by default.
-long-bench = []
 
 
 
@@ -124,28 +120,6 @@ context-search = { path = "../context-search", default-features = false, feature
 context-insert = { path = "../context-insert", default-features = false, features = ["test-api"] }
 bincode = "1"
 ngrams = { path = "../ngrams" }
-criterion = { version = "0.5", features = ["html_reports"] }
-
-[[bin]]
-name = "read_scaling"
-required-features = ["scaling"]
-
-[[bench]]
-name = "staging"
-harness = false
-
-[[bench]]
-name = "staging_commit"
-harness = false
-
-[[bench]]
-name = "staging_memory"
-harness = false
-
-[[bench]]
-name = "oracle_speedup"
-harness = false
-required-features = ["test-api"]
 
 #[dev-dependencies.graph_app]
 #path = "../"
