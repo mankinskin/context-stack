@@ -85,5 +85,5 @@ members = [
   "tools/context-editor/kernel",
   "tools/context-editor/sandbox-app",
 ]
-ticket_workspace = ".ticket"
+ticket_workspace = ".workflow-tools/ticket"
 submodule_path = "context-stack"

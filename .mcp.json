@@ -2,14 +2,12 @@
 	"mcpServers": {
 		"context": {
 			"type": "stdio",
-			"command": "/home/codespace/.cargo/bin/context-mcp",
+			"command": "context-mcp",
 			"args": [
 				"--store",
-				"/workspaces/context-stack/.context-engine",
+				".context-engine",
 				"--daemon",
-				"start",
-				"--allow-fs",
-				"/workspaces/context-stack"
+				"start"
 			],
 			"tools": [
 				"*"

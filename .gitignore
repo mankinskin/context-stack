@@ -1,5 +1,9 @@
 target/
 .DS_Store
+.idea/
+__pycache__/
+*.pyc
+**/bindings/
 
 # Raw workstation telemetry; curated reports remain trackable.
 **/.feedback/entries/
