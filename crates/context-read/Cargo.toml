@@ -1,6 +1,6 @@
 [package]
 authors = ["Linus Behrbohm <linusbehrbohm@web.de>"]
-edition = "2024"
+edition.workspace = true
 name = "context-read"
 version = "0.1.0"
 resolver = "2"
@@ -29,10 +29,10 @@ lazy_static = "^1.4"
 maplit = "^1"
 num-traits = "^0.2"
 
-serde_json = "^1"
-rand = "^0.9"
+serde_json.workspace = true
+rand.workspace = true
 rand_distr = "^0.5"
-itertools = "^0.14"
+itertools.workspace = true
 function_name = "^0.3"
 indicatif = "^0.18"
 histo = "^1"
@@ -52,12 +52,12 @@ derivative = "^2.2"
 # No `test-api` here: it turns on the debug graph validation, which release
 # builds of downstream crates must not run. Tests and benches get it through
 # the dev-dependencies below.
-context-trace = { path = "../context-trace", default-features = false, features = ["edit"] }
-context-search = { path = "../context-search", default-features = false }
-context-insert = { path = "../context-insert", default-features = false }
+context-trace = { workspace = true, features = ["edit"] }
+context-search.workspace = true
+context-insert.workspace = true
 derive_builder = "^0.20"
-context-telemetry = { path = "../../runtime/context-telemetry" }
-tracing = { version = "^0.1", features = ["attributes", "valuable"] }
+context-telemetry.workspace = true
+tracing = { workspace = true, features = ["attributes", "valuable"] }
 uuid = { version = "^1.10", features = ["v4", "fast-rng", "serde", "js"] }
 derive-into-owned = "0.2"
 one-of = "0.2"
@@ -91,21 +91,21 @@ version = "^0.34"
 git = "https://github.com/mankinskin/petgraph"
 
 [dependencies.pretty_assertions]
+workspace = true
 features = ["unstable"]
-version = "^1"
 
 [dependencies.serde]
+workspace = true
 features = ["derive"]
-version = "^1"
 
 [dependencies.tokio]
-version = "^1"
+workspace = true
 optional = true
 features = ["sync", "rt", "macros", "time"]
 
 # Multi-thread runtime only on native
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies.tokio]
-version = "^1"
+workspace = true
 optional = true
 features = ["rt-multi-thread"]
 
@@ -115,11 +115,11 @@ optional = true
 features = ["sync", "time", "io-util"]
 
 [dev-dependencies]
-context-trace = { path = "../context-trace", default-features = false, features = ["serde", "test-api", "edit"] }
-context-search = { path = "../context-search", default-features = false, features = ["test-api"] }
-context-insert = { path = "../context-insert", default-features = false, features = ["test-api"] }
-bincode = "1"
-ngrams = { path = "../../ngrams" }
+context-trace = { workspace = true, features = ["serde", "test-api", "edit"] }
+context-search = { workspace = true, features = ["test-api"] }
+context-insert = { workspace = true, features = ["test-api"] }
+bincode.workspace = true
+ngrams.workspace = true
 
 #[dev-dependencies.graph_app]
 #path = "../"

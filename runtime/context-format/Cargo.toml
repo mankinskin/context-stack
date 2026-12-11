@@ -1,23 +1,23 @@
 [package]
 name = "context-format"
 version = "0.1.0"
-edition = "2024"
+edition.workspace = true
 description = "Graph file formats of the context stack: the `.ctx` codec and the interchange export and import"
 
 [lib]
 name = "context_format"
 
 [dependencies]
-context-api = { path = "../context-api", default-features = false }
-context-trace = { path = "../../crates/context-trace", default-features = false, features = ["serde", "interchange"] }
-context-render = { path = "../context-render" }
+context-api.workspace = true
+context-trace = { workspace = true, features = ["serde", "interchange"] }
+context-render.workspace = true
 
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-bincode = "1"
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+bincode.workspace = true
 crc32fast = "1"
-chrono = { version = "0.4", features = ["serde"] }
+chrono = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
-context-render = { path = "../context-render", features = ["test-api"] }
-context-read = { path = "../../crates/context-read", default-features = false }
+context-render = { workspace = true, features = ["test-api"] }
+context-read.workspace = true

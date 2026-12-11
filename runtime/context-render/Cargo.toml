@@ -1,7 +1,7 @@
 [package]
 name = "context-render"
 version = "0.1.0"
-edition = "2024"
+edition.workspace = true
 description = "Presentation of a graph as protocol types: labels, text, render, vertex info, search result"
 
 [lib]
@@ -13,12 +13,12 @@ name = "context_render"
 test-api = ["dep:context-read"]
 
 [dependencies]
-context-api = { path = "../context-api", default-features = false }
-context-trace = { path = "../../crates/context-trace", default-features = false, features = ["serde", "interchange"] }
-context-search = { path = "../../crates/context-search", default-features = false }
-context-read = { path = "../../crates/context-read", default-features = false, optional = true }
+context-api.workspace = true
+context-trace = { workspace = true, features = ["serde", "interchange"] }
+context-search.workspace = true
+context-read = { workspace = true, optional = true }
 ascii-dag = "0.9"
-thiserror = "2"
+thiserror.workspace = true
 
 [dev-dependencies]
-context-read = { path = "../../crates/context-read", default-features = false }
+context-read.workspace = true

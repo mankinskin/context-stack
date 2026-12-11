@@ -42,6 +42,44 @@ default-members = [
   "tools/context-http",
 ]
 
+[workspace.package]
+edition = "2024"
+
+[workspace.dependencies]
+# Internal workspace crates
+context-trace = { path = "crates/context-trace", default-features = false }
+context-trace-macros = { path = "crates/context-trace-macros" }
+context-search = { path = "crates/context-search", default-features = false }
+context-insert = { path = "crates/context-insert", default-features = false }
+context-read = { path = "crates/context-read", default-features = false }
+context-telemetry = { path = "runtime/context-telemetry" }
+context-api = { path = "runtime/context-api", default-features = false }
+context-render = { path = "runtime/context-render" }
+context-format = { path = "runtime/context-format" }
+context-daemon = { path = "runtime/context-daemon", default-features = false }
+context-mcp = { path = "tools/context-mcp" }
+ngrams = { path = "ngrams" }
+
+# Shared external crates
+bincode = "1"
+chrono = "0.4"
+clap = "4"
+fs2 = "0.4"
+itertools = "0.14"
+pretty_assertions = "1.4"
+rand = "0.9"
+rmcp = "3.12"
+schemars = "1"
+serde = "1"
+serde_json = "1"
+sha2 = "0.11"
+tempfile = "3"
+thiserror = "2"
+tokio = "1"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+ts-rs = "10"
+
 [profile.dev]
 debug = true
 opt-level = 0

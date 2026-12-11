@@ -9,10 +9,10 @@ test-api = ["context-trace/test-api"]
 ts = ["context-telemetry/ts", "context-trace/ts"]
 
 [dependencies]
-itertools = "^0.14"
+itertools.workspace = true
 indexmap = { version = "^2.7", features = ["serde"] }
-tracing = { version = "^0.1", features = ["attributes", "valuable"] }
-tracing-subscriber = { version = "0.3", features = [
+tracing = { workspace = true, features = ["attributes", "valuable"] }
+tracing-subscriber = { workspace = true, features = [
     "env-filter",
     "fmt",
     "ansi",
@@ -35,20 +35,20 @@ maplit = "1.0"
 
 # No `test-api` here (release builds of downstream crates must not validate);
 # tests get it through the dev-dependency below.
-context-trace = { path = "../context-trace", default-features = false }
-context-telemetry = { path = "../../runtime/context-telemetry" }
+context-trace.workspace = true
+context-telemetry.workspace = true
 strum = {version="0.27.2", features=["derive"]}
 
 [dependencies.pretty_assertions]
+workspace = true
 features = ["unstable"]
-version = "^1.4"
 
 [dependencies.petgraph]
 git = "https://github.com/mankinskin/petgraph"
 
 [dependencies.serde]
+workspace = true
 features = ["derive"]
-version = "^1"
 
 [dev-dependencies]
-context-trace = { path = "../context-trace", default-features = false, features = ["test-api"] }
+context-trace = { workspace = true, features = ["test-api"] }
