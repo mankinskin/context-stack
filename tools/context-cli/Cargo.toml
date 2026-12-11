@@ -15,7 +15,7 @@ clap = { workspace = true, features = ["derive", "env"] }
 serde_json.workspace = true
 globset = "0.4"
 base64 = "0.22"
-rustyline = { version = "19", default-features = false, features = ["with-file-history"] }
+rustyline = { version = "17", default-features = false, features = ["with-file-history"] }
 
 [dev-dependencies]
 context-api = { workspace = true, default-features = true, features = ["test-api", "client"] }
