@@ -20,12 +20,10 @@ members = [
   "tools/cli/context-cli",
   "tools/mcp/context-mcp",
   "tools/http/context-http",
-  "tools/context-editor/kernel",
-  "tools/context-editor/sandbox-app",
 ]
 # `cargo build`/`test` without `-p` or `--workspace` builds only these: the
 # frozen legacy crates (only their libraries, as dependencies of `ngrams`)
-# and the winit-based editor crates stay out of everyday builds.
+# stay out of everyday builds.
 default-members = [
   "context-api",
   "context-daemon",
@@ -82,8 +80,6 @@ members = [
   "tools/cli/context-cli",
   "tools/mcp/context-mcp",
   "tools/http/context-http",
-  "tools/context-editor/kernel",
-  "tools/context-editor/sandbox-app",
 ]
 ticket_workspace = ".workflow-tools/ticket"
 submodule_path = "context-stack"
