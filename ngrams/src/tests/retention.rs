@@ -104,7 +104,7 @@ fn sweep(
 fn retention_is_monotone_across_inputs_of_reader_scenarios() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../context-read/tests/fixtures/v3/scenarios.json"
+        "/../crates/context-read/tests/fixtures/v3/scenarios.json"
     );
     let scenarios: Vec<Scenario> =
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();

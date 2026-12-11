@@ -12,8 +12,8 @@ name = "context-mcp"
 path = "src/main.rs"
 
 [dependencies]
-context-telemetry = { path = "../../context-telemetry" }
-context-api = { path = "../../context-api", features = ["client"] }
+context-telemetry = { path = "../../runtime/context-telemetry" }
+context-api = { path = "../../runtime/context-api", features = ["client"] }
 
 rmcp = { version = "3.12", features = ["server", "transport-io", "macros"] }
 schemars = "1"
@@ -24,8 +24,8 @@ tracing = "0.1"
 clap = { version = "4", features = ["derive", "env"] }
 
 [dev-dependencies]
-context-api = { path = "../../context-api", features = ["test-api", "client"] }
-context-daemon = { path = "../../context-daemon" }
-context-telemetry = { path = "../../context-telemetry" }
+context-api = { path = "../../runtime/context-api", features = ["test-api", "client"] }
+context-daemon = { path = "../../runtime/context-daemon" }
+context-telemetry = { path = "../../runtime/context-telemetry" }
 rmcp = { version = "3.12", features = ["client"] }
 tempfile = "3"

@@ -7,11 +7,11 @@ description = "Consolidated release benchmarks for the context stack (zero test-
 
 [dependencies]
 clap = { version = "4", features = ["derive", "env"] }
-context-api = { path = "../../context-api", default-features = false }
-context-daemon = { path = "../../context-daemon", default-features = false }
-context-read = { path = "../../context-read", default-features = false }
-context-telemetry = { path = "../../context-telemetry" }
-context-trace = { path = "../../context-trace", default-features = false, features = ["interchange"] }
+context-api = { path = "../../runtime/context-api", default-features = false }
+context-daemon = { path = "../../runtime/context-daemon", default-features = false }
+context-read = { path = "../../crates/context-read", default-features = false }
+context-telemetry = { path = "../../runtime/context-telemetry" }
+context-trace = { path = "../../crates/context-trace", default-features = false, features = ["interchange"] }
 ngrams = { path = "../../ngrams" }
 rand = "0.9"
 serde = { version = "1", features = ["derive"] }

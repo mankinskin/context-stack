@@ -57,10 +57,10 @@ version = "0.3"
 features = ["wasm_js"]
 
 [dependencies.context-trace]
-path = "../context-trace"
+path = "../crates/context-trace"
 
 [dependencies.context-trace-legacy]
-path = "../context-trace-legacy"
+path = "../legacy/context-trace-legacy"
 
 #[dev-dependencies.ngrams]
 #path = "."

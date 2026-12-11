@@ -1,0 +1,36 @@
+[package]
+name = "context-insert"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+
+[features]
+test-api = ["context-trace/test-api", "context-search/test-api"]
+# Derive TypeScript types of the insert signals.
+ts = ["context-telemetry/ts", "context-trace/ts", "context-search/ts"]
+
+[dependencies]
+derive-new = "0.7.0"
+derive_more = { version = "2", features = ["full"] }
+itertools = "0.14"
+linked-hash-map = "0.5"
+linked_hash_set = "0.1"
+derivative = "2.2"
+maplit = "1.0"
+pretty_assertions = "1.4"
+tracing = { version = "^0.1", features = ["attributes", "valuable"] }
+tracing-subscriber = "0.3"
+
+context-search = { path = "../context-search", default-features = false }
+context-telemetry = { path = "../../runtime/context-telemetry" }
+context-trace = { path = "../context-trace", default-features = false, features = ["edit"] }
+
+[dev-dependencies]
+serde_json = "^1"
+context-search = { path = "../context-search", default-features = false, features = ["test-api"] }
+context-trace = { path = "../context-trace", default-features = false, features = ["test-api", "edit"] }
+
+[[example]]
+name = "insert_manifest"
+required-features = ["test-api"]
