@@ -379,7 +379,7 @@ mod tests {
                 scope.spawn(|| {
                     dispatcher::with_default(&dispatch, || {
                         unrelated.in_scope(|| {
-                            trace!(target: "context::test", parent: &request, n = 3_u64);
+                            emit!(parent: &request, Ping { n: 3 });
                         });
                     });
                 });

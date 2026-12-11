@@ -180,7 +180,7 @@ impl Encoder {
         match record.kind {
             RecordKind::SpanNew => {
                 if let Some(thread) = &record.thread {
-                    line.insert("thread".into(), thread.as_str().into());
+                    line.insert("thread".into(), thread.as_ref().into());
                 }
             },
             RecordKind::Event => {

@@ -19,6 +19,7 @@ use context_api::{
 };
 use context_telemetry::{
     Interest,
+    Signal,
     attach,
     emit,
     fields,
@@ -69,6 +70,14 @@ pub(super) fn labels(inputs: &[Input]) -> Vec<String> {
 
 const INTEREST: Interest = Interest {
     targets: &["context::read", "context::request"],
+    names: &[
+        context_read::ReadSet::NAME,
+        context_read::ReadSequence::NAME,
+        context_read::ReadStep::NAME,
+        context_read::ReadDone::NAME,
+        crate::signals::RequestCreated::NAME,
+        crate::signals::RequestSaving::NAME,
+    ],
     level: Level::TRACE,
     spans: false,
 };

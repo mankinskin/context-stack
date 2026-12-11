@@ -45,9 +45,13 @@ pub struct Record {
     pub parent: Option<u64>,
     pub fields: Fields,
     pub at: SystemTime,
-    pub thread: Option<String>,
+    pub thread: Option<Arc<str>>,
     pub file: Option<&'static str>,
     pub line: Option<u32>,
+}
+
+thread_local! {
+    static THREAD_NAME: Option<Arc<str>> = thread::current().name().map(Arc::from);
 }
 
 impl Record {
@@ -65,7 +69,7 @@ impl Record {
             parent: None,
             fields: Fields::new(),
             at: SystemTime::now(),
-            thread: thread::current().name().map(str::to_owned),
+            thread: THREAD_NAME.with(Clone::clone),
             file: meta.file(),
             line: meta.line(),
         }
@@ -82,17 +86,20 @@ pub trait Sink: Send + Sync {
 pub struct Interest {
     /// Exact target names. An empty list matches every target.
     pub targets: &'static [&'static str],
+    /// Exact event/span names. An empty list matches every name.
+    pub names: &'static [&'static str],
     /// The most verbose level to collect.
     pub level: Level,
     pub spans: bool,
 }
 
 impl Interest {
-    /// Subscribe to the signal's target and level. Use `Signal::decode`
-    /// to identify the specific signal among the matching events.
+    /// Subscribe to the signal's target, name, and level. Use `Signal::decode`
+    /// to decode the matching event.
     pub fn signal<S: Signal>() -> Self {
         Self {
             targets: &[S::TARGET],
+            names: &[S::NAME],
             level: S::LEVEL,
             spans: false,
         }
@@ -101,6 +108,7 @@ impl Interest {
     pub const fn all() -> Self {
         Self {
             targets: &[],
+            names: &[],
             level: Level::TRACE,
             spans: true,
         }
@@ -113,6 +121,7 @@ impl Interest {
         (metadata.is_event() || self.spans)
             && *metadata.level() <= self.level
             && (self.targets.is_empty() || self.targets.contains(&metadata.target()))
+            && (self.names.is_empty() || self.names.contains(&metadata.name()))
     }
 }
 

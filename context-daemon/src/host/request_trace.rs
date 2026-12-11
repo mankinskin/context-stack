@@ -115,7 +115,7 @@ impl Inner {
         let fields = self.span_fields(key, request, command, tenant);
         let trace = traces::start(&key.location.logs_dir(), retention, span, header, fields, opened)?;
         let trace = Arc::new(Trace { trace, outcome: Mutex::default() });
-        let interest = Interest { targets: &[], level, spans: true };
+        let interest = Interest { targets: &[], names: &[], level, spans: true };
         attach(span, interest, trace.clone()).ok()?;
         Some(trace)
     }

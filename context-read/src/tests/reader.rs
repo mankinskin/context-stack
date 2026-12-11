@@ -100,7 +100,17 @@ fn the_committed_graph_changes_only_at_done() {
     });
     test::init();
     let span = tracing::info_span!("committed_graph_generation");
-    attach(&span, Interest::signal::<ReadStep>(), Arc::new(sink)).unwrap();
+    attach(
+        &span,
+        Interest {
+            targets: &[ReadStep::TARGET],
+            names: &[ReadSet::NAME, ReadSequence::NAME, ReadStep::NAME],
+            level: ReadStep::LEVEL,
+            spans: false,
+        },
+        Arc::new(sink),
+    )
+    .unwrap();
     span.in_scope(|| Reader::new(&graph).read_set(&["abab", "ab"]));
 
     let observed = observed.lock().unwrap();

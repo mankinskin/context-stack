@@ -125,7 +125,7 @@ impl Inner {
             request,
             trace: stream,
         });
-        let interest = Interest { targets: &[], level, spans: true };
+        let interest = Interest { targets: &[], names: &[], level, spans: true };
         if let Some(line) = opening {
             live.send(line);
         }

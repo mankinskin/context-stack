@@ -1,11 +1,16 @@
 //! Shared field names and flat, owned tracing values.
 
 use std::{
-    collections::BTreeMap,
     fmt,
+    ops::Index,
 };
 
-use serde::Serialize;
+use serde::{
+    Serialize,
+    Serializer,
+    ser::SerializeMap,
+};
+use smallvec::SmallVec;
 use tracing::field::{
     Field as TracingField,
     Value,
@@ -39,7 +44,98 @@ pub const SOCKET: &str = "socket";
 pub const PATH: &str = "path";
 pub const ERROR: &str = "error";
 
-pub type Fields = BTreeMap<&'static str, Field>;
+/// Stack-backed field map for up to 8 signal fields without heap allocation.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Fields(SmallVec<[(&'static str, Field); 8]>);
+
+impl Fields {
+    pub fn new() -> Self {
+        Self(SmallVec::new())
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn get(
+        &self,
+        key: &str,
+    ) -> Option<&Field> {
+        self.0.iter().find_map(|(k, v)| (*k == key).then_some(v))
+    }
+
+    pub fn contains_key(
+        &self,
+        key: &str,
+    ) -> bool {
+        self.0.iter().any(|(k, _)| *k == key)
+    }
+
+    pub fn insert(
+        &mut self,
+        key: &'static str,
+        value: Field,
+    ) -> Option<Field> {
+        if let Some((_, existing)) = self.0.iter_mut().find(|(k, _)| *k == key) {
+            return Some(std::mem::replace(existing, value));
+        }
+        self.0.push((key, value));
+        None
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&'static str, &Field)> {
+        self.0.iter().map(|(k, v)| (*k, v))
+    }
+}
+
+impl<const N: usize> From<[(&'static str, Field); N]> for Fields {
+    fn from(items: [(&'static str, Field); N]) -> Self {
+        let mut fields = Self::new();
+        for (k, v) in items {
+            fields.insert(k, v);
+        }
+        fields
+    }
+}
+
+impl Extend<(&'static str, Field)> for Fields {
+    fn extend<I: IntoIterator<Item = (&'static str, Field)>>(
+        &mut self,
+        iter: I,
+    ) {
+        for (k, v) in iter {
+            self.insert(k, v);
+        }
+    }
+}
+
+impl Index<&str> for Fields {
+    type Output = Field;
+
+    fn index(
+        &self,
+        key: &str,
+    ) -> &Self::Output {
+        self.get(key).unwrap_or_else(|| panic!("no field named `{key}`"))
+    }
+}
+
+impl Serialize for Fields {
+    fn serialize<S: Serializer>(
+        &self,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (k, v) in &self.0 {
+            map.serialize_entry(k, v)?;
+        }
+        map.end()
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(untagged)]

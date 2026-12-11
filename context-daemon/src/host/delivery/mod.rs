@@ -55,6 +55,12 @@ use super::{
 
 pub(super) const INTEREST: Interest = Interest {
     targets: &["context::request", "context::delivery"],
+    names: &[
+        RequestProgressEvent::NAME,
+        GraphChanged::NAME,
+        GraphSaved::NAME,
+        GraphBusy::NAME,
+    ],
     level: Level::DEBUG,
     spans: false,
 };

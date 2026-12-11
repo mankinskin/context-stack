@@ -23,7 +23,9 @@ use context_read::{
     ReadStep,
 };
 use context_telemetry::{
+    FieldValue,
     Record,
+    RecordKind,
     Signal,
 };
 
@@ -134,10 +136,18 @@ impl Event {
                 index: item.sequence,
                 chars: item.chars,
             }),
-            ReadStep::NAME => ReadStep::decode(record).map(|step| Self::Chars {
-                index: step.sequence,
-                done: step.root,
-            }),
+            ReadStep::NAME => {
+                if record.kind != RecordKind::Event
+                    || record.target != ReadStep::TARGET
+                    || record.level != ReadStep::LEVEL
+                {
+                    return None;
+                }
+                Some(Self::Chars {
+                    index: usize::decode(record.fields.get("sequence"))?,
+                    done: usize::decode(record.fields.get("root"))?,
+                })
+            },
             ReadDone::NAME => ReadDone::decode(record).map(|item| Self::ItemEnd {
                 index: item.sequence,
             }),

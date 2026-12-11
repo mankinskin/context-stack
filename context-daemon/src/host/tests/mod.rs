@@ -354,6 +354,10 @@ fn timed_stepper(
         host.span(),
         context_telemetry::Interest {
             targets: &["context::read"],
+            names: &[
+                context_read::ReadStep::NAME,
+                context_read::ReadSequence::NAME,
+            ],
             level: tracing::Level::TRACE,
             spans: false,
         },

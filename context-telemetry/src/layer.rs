@@ -4,15 +4,20 @@ use std::{
     any::TypeId,
     sync::{
         Arc,
+        RwLock,
         atomic::{
+            AtomicU8,
+            AtomicU64,
             AtomicUsize,
             Ordering,
         },
     },
 };
 
+use smallvec::SmallVec;
 use tracing::{
     Event,
+    Level,
     Metadata,
     Span,
     Subscriber,
@@ -152,6 +157,161 @@ where
 #[derive(Default)]
 struct RoutingState {
     attached_spans: AtomicUsize,
+    span_sinks: AtomicUsize,
+    max_event_level: AtomicU8,
+    wildcard_level: AtomicU8,
+    target_mask: AtomicU64,
+    name_mask: AtomicU64,
+    active: RwLock<ActiveInterests>,
+}
+
+#[derive(Default)]
+struct ActiveInterests {
+    entries: Vec<(Interest, usize)>,
+}
+
+fn level_rank(level: Level) -> u8 {
+    match level {
+        Level::ERROR => 1,
+        Level::WARN => 2,
+        Level::INFO => 3,
+        Level::DEBUG => 4,
+        Level::TRACE => 5,
+    }
+}
+
+fn str_bit(s: &str) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in s.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    1u64 << ((hash ^ (hash >> 32)) & 63)
+}
+
+impl ActiveInterests {
+    fn matches(
+        &self,
+        metadata: &Metadata<'_>,
+    ) -> bool {
+        self.entries
+            .iter()
+            .any(|(interest, _)| interest.matches(metadata))
+    }
+
+    fn summary(&self) -> (usize, u8, u8, u64, u64) {
+        let mut span_sinks = 0usize;
+        let mut max_event_level = 0u8;
+        let mut wildcard_level = 0u8;
+        let mut target_mask = 0u64;
+        let mut name_mask = 0u64;
+        for &(interest, count) in &self.entries {
+            if interest.spans {
+                span_sinks += count;
+            }
+            let rank = level_rank(interest.level);
+            if rank > max_event_level {
+                max_event_level = rank;
+            }
+            if interest.targets.is_empty() && interest.names.is_empty() && rank > wildcard_level {
+                wildcard_level = rank;
+            }
+            if interest.targets.is_empty() {
+                target_mask = u64::MAX;
+            } else {
+                for &t in interest.targets {
+                    target_mask |= str_bit(t);
+                }
+            }
+            if interest.names.is_empty() {
+                name_mask = u64::MAX;
+            } else {
+                for &n in interest.names {
+                    name_mask |= str_bit(n);
+                }
+            }
+        }
+        (span_sinks, max_event_level, wildcard_level, target_mask, name_mask)
+    }
+}
+
+impl RoutingState {
+    fn sync_summary(
+        &self,
+        active: &ActiveInterests,
+    ) {
+        let (span_sinks, max_event_level, wildcard_level, target_mask, name_mask) = active.summary();
+        self.span_sinks.store(span_sinks, Ordering::Release);
+        self.target_mask.store(target_mask, Ordering::Release);
+        self.name_mask.store(name_mask, Ordering::Release);
+        self.wildcard_level.store(wildcard_level, Ordering::Release);
+        self.max_event_level.store(max_event_level, Ordering::Release);
+    }
+
+    fn add_interest(
+        &self,
+        interest: Interest,
+        new_span: bool,
+    ) {
+        let mut active = self.active.write().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, count)) = active.entries.iter_mut().find(|(i, _)| *i == interest) {
+            *count += 1;
+        } else {
+            active.entries.push((interest, 1));
+        }
+        self.sync_summary(&active);
+        if new_span {
+            self.attached_spans.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    fn remove_interests(
+        &self,
+        attachments: &[Attachment],
+    ) {
+        let mut active = self.active.write().unwrap_or_else(|e| e.into_inner());
+        for attachment in attachments {
+            if let Some(pos) = active
+                .entries
+                .iter()
+                .position(|(i, _)| *i == attachment.interest)
+            {
+                if active.entries[pos].1 > 1 {
+                    active.entries[pos].1 -= 1;
+                } else {
+                    active.entries.swap_remove(pos);
+                }
+            }
+        }
+        self.sync_summary(&active);
+        self.attached_spans.fetch_sub(1, Ordering::AcqRel);
+    }
+
+    fn event_admitted(
+        &self,
+        metadata: &Metadata<'_>,
+    ) -> bool {
+        if self.attached_spans.load(Ordering::Acquire) == 0 {
+            return false;
+        }
+        let rank = level_rank(*metadata.level());
+        if rank > self.max_event_level.load(Ordering::Acquire) {
+            return false;
+        }
+        if rank <= self.wildcard_level.load(Ordering::Acquire) {
+            return true;
+        }
+        if (self.target_mask.load(Ordering::Acquire) & str_bit(metadata.target())) == 0 {
+            return false;
+        }
+        if (self.name_mask.load(Ordering::Acquire) & str_bit(metadata.name())) == 0 {
+            return false;
+        }
+        self.active
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .matches(metadata)
+    }
 }
 
 struct Attachment {
@@ -180,14 +340,17 @@ pub fn attach(
         let span = registry.span(id).ok_or(TelemetryError::DisabledSpan)?;
         let mut extensions = span.extensions_mut();
         let attachment = Attachment { interest, sink };
-        if let Some(sinks) = extensions.get_mut::<SpanSinks>() {
+        let new_span = if let Some(sinks) = extensions.get_mut::<SpanSinks>() {
             sinks.attachments.push(attachment);
-            return Ok(());
-        }
-        extensions.insert(SpanSinks {
-            attachments: vec![attachment],
-        });
-        layer.0.attached_spans.fetch_add(1, Ordering::AcqRel);
+            false
+        } else {
+            extensions.insert(SpanSinks {
+                attachments: vec![attachment],
+            });
+            true
+        };
+        drop(extensions);
+        layer.0.add_interest(interest, new_span);
         Ok(())
     })
     .unwrap_or_else(|| {
@@ -213,7 +376,7 @@ where
             CallsiteInterest::always()
         } else {
             // Concurrent registrations and rebuilds can cache stale interest.
-            // Check the changing attachment count in `enabled` instead.
+            // Check the active interest summary in `enabled` instead.
             CallsiteInterest::sometimes()
         }
     }
@@ -225,7 +388,7 @@ where
     ) -> bool {
         // The parent is not known until on_event, and may be outside the
         // emitting thread's current span.
-        metadata.is_span() || self.0.attached_spans.load(Ordering::Acquire) != 0
+        metadata.is_span() || self.0.event_admitted(metadata)
     }
 }
 
@@ -283,8 +446,8 @@ where
     ) {
         self.span_record(RecordKind::SpanClose, &id, &cx, |_| {});
         let Some(span) = cx.span(&id) else { return };
-        let Some(_sinks) = span.extensions_mut().remove::<SpanSinks>() else { return };
-        self.0.attached_spans.fetch_sub(1, Ordering::AcqRel);
+        let Some(sinks) = span.extensions_mut().remove::<SpanSinks>() else { return };
+        self.0.remove_interests(&sinks.attachments);
     }
 }
 
@@ -298,7 +461,7 @@ impl RoutingLayer {
     ) where
         S: Subscriber + for<'a> LookupSpan<'a>,
     {
-        if self.0.attached_spans.load(Ordering::Acquire) == 0 {
+        if self.0.span_sinks.load(Ordering::Acquire) == 0 {
             return;
         }
         let Some(span) = cx.span(id) else { return };
@@ -321,7 +484,7 @@ fn dispatch_to_scope<'a, S>(
 ) where
     S: LookupSpan<'a>,
 {
-    let mut sinks = Vec::new();
+    let mut sinks = SmallVec::<[Arc<dyn Sink>; 4]>::new();
     for ancestor in span.scope() {
         if let Some(attached) = ancestor.extensions().get::<SpanSinks>() {
             sinks.extend(
